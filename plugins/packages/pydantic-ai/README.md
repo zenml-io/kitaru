@@ -20,7 +20,7 @@ from pydantic_ai import Agent
 from kitaru_pydantic_ai import KitaruAgent
 
 agent = KitaruAgent(
-    Agent("openai:gpt-5-nano"),
+    Agent("openai:gpt-6-luna"),
     agent_id=uuid.UUID("018f0000-0000-7000-8000-000000000100"),
 )
 result = agent.run_sync("Hello")

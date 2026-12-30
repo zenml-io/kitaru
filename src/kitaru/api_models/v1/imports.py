@@ -267,6 +267,9 @@ class ImportStats(ResponseModel):
             "selected, null when it read the whole source."
         ),
     )
+    fatal_error: str | None = Field(
+        default=None, description="Error that aborted the import."
+    )
 
 
 class ImportResponse(OwnedResponseModel):

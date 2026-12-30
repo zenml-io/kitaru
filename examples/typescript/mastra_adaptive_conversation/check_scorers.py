@@ -39,7 +39,7 @@ from kitaru.client.api_client import KitaruAPIClient
 
 EVALUATOR = "adaptive-conversation-scorers"
 JUDGE_PARAMS = {
-    "judge_model": "gpt-5-nano",
+    "judge_model": "gpt-6-luna",
     "judge_instructions": (
         "Evaluate the complete ordered fictional parcel conversation. Check that "
         "the assistant asked for the order reference before the user supplied "

@@ -7694,6 +7694,11 @@ export interface components {
              */
             failures?: components["schemas"]["ImportFailure"][];
             /**
+             * Fatal Error
+             * @description Error that aborted the import.
+             */
+            fatal_error?: string | null;
+            /**
              * Incomplete Reason
              * @description Why the import stopped before reading everything its source selected, null when it read the whole source.
              */

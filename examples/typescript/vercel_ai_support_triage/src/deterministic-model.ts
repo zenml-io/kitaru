@@ -8,7 +8,7 @@ import {
 
 // A provider serves its own model id, never the "provider/model" id Kitaru
 // records as the requested model, so the fixture is shaped the same way.
-const FIXTURE_MODEL_ID = "gpt-5-nano-fixture";
+const FIXTURE_MODEL_ID = "gpt-6-luna-fixture";
 
 const TEST_USAGE = {
   inputTokens: {

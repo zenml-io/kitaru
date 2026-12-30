@@ -73,7 +73,7 @@ An override changes one thing about the re-run and leaves everything else alone:
 from kitaru.api_models.v1.replay_config import ReplayOverride
 
 override = ReplayOverride(
-    model={"openai:gpt-5.4": "openai:gpt-5-nano"},  # or just "openai:gpt-5-nano"
+    model={"openai:gpt-5.4": "openai:gpt-6-luna"},  # or just "openai:gpt-6-luna"
     # system_prompt="...",   # replace the system prompt
     # prompt="...",          # replace the user prompt
     # model_params={"temperature": 0.0},

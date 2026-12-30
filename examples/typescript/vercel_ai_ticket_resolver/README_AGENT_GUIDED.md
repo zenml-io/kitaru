@@ -2,7 +2,7 @@
 
 This path asks a coding agent to conduct the same evidence-first walkthrough through Kitaru's standard-mode MCP server and the CLI. You do not choose session IDs or write evaluator code. The coding agent explains concepts as they become useful, asks one question at a time, persists your judgment, and reports exact resource identities.
 
-All commerce data and actions are synthetic and each invocation has a fresh in-memory store. The default model is scripted integration proof, not evidence that prompting caused a real model to improve. Its recordings use requested model ID `openai/gpt-5-nano` and fixed synthetic token counts. Token figures are scripted rather than measured, while cost remains unavailable because this example does not configure a price calculator. Optional OpenAI calls are paid and require separate approval.
+All commerce data and actions are synthetic and each invocation has a fresh in-memory store. The default model is scripted integration proof, not evidence that prompting caused a real model to improve. Its recordings use requested model ID `openai/gpt-6-luna` and fixed synthetic token counts. Token figures are scripted rather than measured, while cost remains unavailable because this example does not configure a price calculator. Optional OpenAI calls are paid and require separate approval.
 
 ## Prepare the checkout and baseline
 

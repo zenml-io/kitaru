@@ -389,7 +389,7 @@ async def test_auth_failure_stops_fetch_without_retries(fake_langfuse, status_co
     fake_langfuse.trace_builders = [
         ApiError(status_code=status_code, body={"secret": "hidden"})
     ]
-    with pytest.raises(api_module.LangfuseAuthError, match=str(status_code)) as exc:
+    with pytest.raises(api_module.LangfuseAuthError, match="Langfuse") as exc:
         await collect_payloads(fetch({"trace_ids": ["a", "b"], "concurrency": 1}))
     assert "hidden" not in str(exc.value)
     assert fake_langfuse.requested == ["a"]
@@ -400,7 +400,7 @@ async def test_discovery_failure_hides_provider_response(fake_langfuse):
     fake_langfuse.window_errors = [
         ApiError(status_code=404, headers={"x-secret": "hidden"}, body={"a": "hidden"})
     ]
-    with pytest.raises(api_module.LangfuseReadError, match="HTTP 404") as exc:
+    with pytest.raises(api_module.LangfuseReadError, match="returned 404") as exc:
         await collect_payloads(fetch({"since": "2020-01-01T00:00:00Z"}))
     assert "hidden" not in str(exc.value)
     assert fake_langfuse.requested == []

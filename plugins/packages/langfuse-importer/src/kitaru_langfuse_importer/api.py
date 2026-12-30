@@ -15,6 +15,7 @@
 
 import asyncio
 import json
+import sys
 from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
 from contextlib import aclosing
@@ -32,8 +33,13 @@ from pydantic import BaseModel, ConfigDict
 from kitaru.api_models.v1.imports import ImportFailure, ImportQuery
 from kitaru.task.import_context import get_import_context
 from kitaru.task.import_progress import waits_out_rate_limits
-from kitaru.task.importer import retry_rate_limited, stream_bounded
+from kitaru.task.importer import (
+    FetchError,
+    retry_rate_limited,
+    stream_bounded,
+)
 
+from .errors import is_auth_error, is_connection_error, translate_langfuse_error
 from .importer import InvalidImport, get_source_instance
 
 __all__ = [
@@ -74,10 +80,9 @@ _RATE_LIMIT_RETRIES = 30
 # Request timeouts and lock conflicts, which the SDK used to retry.
 _TRANSIENT_STATUS_CODES = frozenset({408, 409})
 _TRANSIENT_BACKOFF_SECONDS = 1.0
-_AUTH_STATUS_CODES = frozenset({401, 403})
 
 
-class LangfuseAuthError(Exception):
+class LangfuseAuthError(FetchError):
     """Raised when Langfuse rejects the API credentials."""
 
 
@@ -85,7 +90,7 @@ class CursorLoopError(Exception):
     """Raised when observation pagination returns a cursor it already returned."""
 
 
-class LangfuseReadError(Exception):
+class LangfuseReadError(FetchError):
     """Raised when a Langfuse read fails in a way no retry or skip can recover."""
 
 
@@ -103,11 +108,6 @@ def _describe_error(exc: Exception) -> str:
     if exc.status_code == 429:
         return f"HTTP {exc.status_code} (rate limit retries exhausted)"
     return f"HTTP {exc.status_code}"
-
-
-def _is_auth_error(exc: BaseException) -> bool:
-    """Tell whether an exception is Langfuse rejecting the credentials."""
-    return isinstance(exc, ApiError) and exc.status_code in _AUTH_STATUS_CODES
 
 
 def _is_transient(exc: Exception) -> bool:
@@ -635,15 +635,14 @@ class _TraceReadFailure(BaseModel):
 async def _read_or_fail(
     trace_id: str, read: Callable[[str], Awaitable[FetchedTrace]]
 ) -> FetchedTrace | _TraceReadFailure:
-    """Read a trace, returning its failure instead of raising unless auth failed.
+    """Read a trace, returning a failure unless the connection cannot be used.
 
     Args:
         trace_id: Langfuse trace id.
         read: Trace read to run.
 
     Raises:
-        Exception: Langfuse rejected the credentials, which no other trace
-            read can get past either.
+        Exception: Langfuse is unreachable or rejected the credentials.
 
     Returns:
         Fetched trace, or the reason it could not be read.
@@ -651,7 +650,7 @@ async def _read_or_fail(
     try:
         return await read(trace_id)
     except (ApiError, httpx.TransportError, CursorLoopError) as exc:
-        if _is_auth_error(exc):
+        if is_auth_error(exc) or is_connection_error(exc):
             raise
         return _TraceReadFailure(trace_id=trace_id, error=_describe_error(exc))
 
@@ -660,15 +659,14 @@ async def _read_batch_or_fail(
     trace_ids: list[str],
     read: Callable[[list[str]], Awaitable[list[FetchedTrace]]],
 ) -> list[FetchedTrace | _TraceReadFailure]:
-    """Read several traces, failing each of them instead of raising unless auth failed.
+    """Read several traces, failing each unless the connection cannot be used.
 
     Args:
         trace_ids: Langfuse trace ids.
         read: Batched trace read to run.
 
     Raises:
-        Exception: Langfuse rejected the credentials, which no other read can
-            get past either.
+        Exception: Langfuse is unreachable or rejected the credentials.
 
     Returns:
         Fetched traces in the given order, or the reason none could be read.
@@ -676,7 +674,7 @@ async def _read_batch_or_fail(
     try:
         return list(await read(trace_ids))
     except (ApiError, httpx.TransportError, CursorLoopError) as exc:
-        if _is_auth_error(exc):
+        if is_auth_error(exc) or is_connection_error(exc):
             raise
         error = _describe_error(exc)
         return [_TraceReadFailure(trace_id=item, error=error) for item in trace_ids]
@@ -759,16 +757,15 @@ async def fetch(
     session, because a later rerun skips a stored session as a duplicate and
     could never complete it. A failed batched read fails the sessions of all
     its traces. Exact ids carry no session membership before their
-    read, so a failed exact id is reported alone. Scan failures and rejected
-    credentials still end the fetch.
+    read, so a failed exact id is reported alone. Scan failures and unusable
+    connections still end the fetch.
 
     Args:
         query: Exact trace ids or a since/until window, and concurrency.
 
     Raises:
         LangfuseAuthError: Langfuse rejected the API credentials.
-        LangfuseReadError: The scan failed after rate-limit waits and
-            transient retries, so no session could be selected.
+        LangfuseReadError: The scan failed or the configured host is unreachable.
 
     Yields:
         Parser trace-list payloads, each containing one complete session, and
@@ -779,13 +776,14 @@ async def fetch(
         async with aclosing(_fetch_parsed(parsed)) as items:
             async for item in items:
                 yield item
-    except ApiError as exc:
-        if not _is_auth_error(exc):
+    except Exception as exc:
+        mapped = translate_langfuse_error(exc)
+        if mapped is exc:
             raise
-        raise LangfuseAuthError(
-            f"Langfuse rejected the API credentials (HTTP {exc.status_code}). "
-            "Check the connection's public key, secret key, and host."
-        ) from exc
+        original = str(exc).replace("\x00", "")
+        print(f"{type(exc).__name__}: {original}", file=sys.stderr)
+        error_type = LangfuseAuthError if is_auth_error(exc) else LangfuseReadError
+        raise error_type(str(mapped)) from exc
 
 
 async def _fetch_parsed(
@@ -855,9 +853,7 @@ async def _fetch_window(
     window = parsed.get_window()
     try:
         scan = await _scan_window(*window)
-    except (ApiError, httpx.TransportError, CursorLoopError) as exc:
-        if _is_auth_error(exc):
-            raise
+    except CursorLoopError as exc:
         # SDK exception text carries the provider response and headers.
         raise LangfuseReadError(
             f"Langfuse observation discovery failed: {_describe_error(exc)}"

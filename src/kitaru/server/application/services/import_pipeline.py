@@ -81,11 +81,12 @@ async def record_import_outcome(
     """Record the import's outcome and append its evaluator and analyzer tasks.
 
     A no-op when the terminal task is not an import task or its import row
-    is gone. A completed task stamps the import's stats from its result, any
-    other terminal status stamps the task's error and keeps the stats its
-    result or last progress report carried, without a running phase. Evaluator
-    and analysis tasks are appended only for a completed import not requested to
-    cancel and that names evaluators or analyzers, skipping sessions still in
+    is gone. A completed task stamps the import's stats from its result. Any
+    other terminal status prefers the result's fatal error over the task's
+    error and retains the result or last progress report without a running
+    phase. Evaluator and analysis tasks are appended only for a completed
+    import not requested to cancel and that names evaluators or analyzers, skipping
+    sessions still in
     progress: one evaluator task per imported session and evaluator, and
     one analysis task per analyzer scoped to the import. Analyzers below
     their minimum session count are recorded as skipped without execution.
@@ -112,8 +113,12 @@ async def record_import_outcome(
         stats = ImportStats.model_validate(task.result)
         import_.record_stats(stats)
     else:
-        import_.record_error(task.error)
-        partial_stats = _parse_stats(task.result) or import_.stats
+        result_stats = _parse_stats(task.result)
+        # Prefer the importer's fatal abort error over the worker's process
+        # exit and stderr tail, which keep the raw log on the task for debugging.
+        error = result_stats.fatal_error if result_stats else None
+        import_.record_error(error or task.error)
+        partial_stats = result_stats or import_.stats
         if partial_stats is not None:
             import_.record_stats(
                 partial_stats.model_copy(

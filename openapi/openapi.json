@@ -6151,6 +6151,18 @@
             "title": "Failures",
             "type": "array"
           },
+          "fatal_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Error that aborted the import.",
+            "title": "Fatal Error"
+          },
           "incomplete_reason": {
             "anyOf": [
               {

@@ -6,9 +6,15 @@
 - Retry transient API failures and report unreadable traces without dropping successful sessions. Detect repeated pagination cursors and explain rejected credentials.
 - Keep only one entry per trace while discovering a time window, so worker memory no longer grows with the number of observations.
 - Skip reading traces of sessions an earlier import already stored, so rerunning an interrupted import reads only what is missing.
-- Report a failed discovery with its HTTP status instead of the provider response.
 - Wait out Langfuse rate limits during imports with Kitaru's own retries instead of the SDK's, so each wait shows in import progress as `rate_limited_until`. Imports allow up to 30 rate-limited retries per read and also retry request timeouts and lock conflicts.
+- Report short Langfuse auth, TLS, host-reachability, interrupted-connection, invalid host URL, and API errors from API imports, without the worker's process-exit and stderr wrapper.
+- Read `LANGFUSE_BASE_URL` or `LANGFUSE_HOST` for error messages, strip credentials, query strings, and fragments, and fall back to `the configured host` when the value is not a usable http or https URL.
+- Map Langfuse 403, 404, 429, 5xx, and response timeouts to distinct host-specific messages. A 404 also says self-hosted Langfuse must be 4.59.0 or later.
+- Keep upstream response bodies out of unmapped import errors, and write the original exception type and message to worker stderr.
 
+### Release context
+
+- Requires the core changes in [PR #1597](https://github.com/zenml-io/kitaru/pull/1597): `SessionImportError` passthrough from `call_fetcher`, and import outcome recording that stores `ImportStats.fatal_error` on a failed import. Publish that Kitaru release before this package.
 ## 0.6.0 - 2026-11-25
 
 - Import prompt-cache writes from `input_cache_write_tokens`, `cache_write_tokens`, or `cache_creation_input_tokens` usage details, or from the sum of `input_cache_creation`, `input_ephemeral_5m_input_tokens`, and `input_ephemeral_1h_input_tokens`, as `cache_write_input_tokens`.
