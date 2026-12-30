@@ -5,6 +5,7 @@
 ### Added
 
 - Import ATIF v2.0 consolidated NDJSON trajectories (`.atif.jsonl`), ATIF v1.0–v1.8 JSON trajectories, and Harbor rollout outputs (v1 and v2) through the Kitaru importer contract.
+- Simplify internal ATIF v2.0 validation, trajectory ID checks, and session timestamp fallback without changing import behavior.
 
 ### Release context
 

@@ -8,6 +8,7 @@ import uuid
 import weakref
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
@@ -50,7 +51,11 @@ from kitaru_post_import_insights.pipeline import (
     generate_insights,
     generate_insights_from_profile,
 )
-from kitaru_post_import_insights.profiling import ProfilingConfig, profile_sessions
+from kitaru_post_import_insights.profiling import (
+    ProfilingConfig,
+    ProfilingResult,
+    profile_sessions,
+)
 
 NOW = datetime(2026, 9, 4, tzinfo=UTC)
 OWNER_ID = uuid.UUID("01990000-0000-7000-8000-000000000001")
@@ -526,32 +531,34 @@ async def test_rejects_result_that_exceeds_serialized_bound() -> None:
     )
 
 
-async def test_result_byte_bound_retains_largest_ordered_card_prefix(
-    monkeypatch,
-) -> None:
+def _two_candidate_profiling(*, caveats: list[str] | None = None) -> ProfilingResult:
     sessions = [
         _session(1, status=SessionStatus.FAILED),
         _session(2, status=SessionStatus.COMPLETED),
     ]
     profiling = profile_sessions(sessions)
     first_candidate = profiling.candidates[0]
-    profiling = profiling.model_copy(
-        update={
-            "coverage": profiling.coverage.model_copy(
-                update={"caveats": [f"Existing caveat {index}" for index in range(10)]}
+    updates: dict[str, Any] = {
+        "candidates": [
+            first_candidate,
+            first_candidate.model_copy(
+                update={
+                    "id": "second-candidate",
+                    "family": "second-family",
+                    "rank": first_candidate.rank + 1,
+                    "title": "A second deterministic pattern",
+                }
             ),
-            "candidates": [
-                first_candidate,
-                first_candidate.model_copy(
-                    update={
-                        "id": "second-candidate",
-                        "family": "second-family",
-                        "rank": first_candidate.rank + 1,
-                        "title": "A second deterministic pattern",
-                    }
-                ),
-            ],
-        }
+        ]
+    }
+    if caveats is not None:
+        updates["coverage"] = profiling.coverage.model_copy(update={"caveats": caveats})
+    return profiling.model_copy(update=updates)
+
+
+async def test_result_byte_bound_retains_largest_ordered_card_prefix() -> None:
+    profiling = _two_candidate_profiling(
+        caveats=[f"Existing caveat {index}" for index in range(10)]
     )
     full = await generate_insights_from_profile(profiling, context=_context())
     maximum = len(full.model_dump_json().encode("utf-8")) - 1
@@ -655,27 +662,7 @@ async def test_result_byte_bound_tries_lower_priority_individual_cards() -> None
 async def test_result_byte_bound_neutralizes_removed_recommendation(
     monkeypatch,
 ) -> None:
-    sessions = [
-        _session(1, status=SessionStatus.FAILED),
-        _session(2, status=SessionStatus.COMPLETED),
-    ]
-    profiling = profile_sessions(sessions)
-    first_candidate = profiling.candidates[0]
-    profiling = profiling.model_copy(
-        update={
-            "candidates": [
-                first_candidate,
-                first_candidate.model_copy(
-                    update={
-                        "id": "second-candidate",
-                        "family": "second-family",
-                        "rank": first_candidate.rank + 1,
-                        "title": "A second deterministic pattern",
-                    }
-                ),
-            ]
-        }
-    )
+    profiling = _two_candidate_profiling()
     plan = generate_deterministic_plan(profiling)
     tail_id = plan.selection.selected_candidate_ids[-1]
     plan = plan.model_copy(
@@ -722,28 +709,8 @@ async def test_result_byte_bound_neutralizes_removed_recommendation(
     )
 
 
-async def test_oversized_prompt_omits_only_the_affected_card(monkeypatch) -> None:
-    sessions = [
-        _session(1, status=SessionStatus.FAILED),
-        _session(2, status=SessionStatus.COMPLETED),
-    ]
-    profiling = profile_sessions(sessions)
-    first_candidate = profiling.candidates[0]
-    profiling = profiling.model_copy(
-        update={
-            "candidates": [
-                first_candidate,
-                first_candidate.model_copy(
-                    update={
-                        "id": "second-candidate",
-                        "family": "second-family",
-                        "rank": first_candidate.rank + 1,
-                        "title": "A second deterministic pattern",
-                    }
-                ),
-            ]
-        }
-    )
+async def test_oversized_prompt_omits_only_the_affected_card() -> None:
+    profiling = _two_candidate_profiling()
     plan = generate_deterministic_plan(profiling)
     assert len(plan.selection.selected_candidate_ids) >= 2
     oversized_id = plan.selection.selected_candidate_ids[-1]
@@ -769,30 +736,8 @@ async def test_oversized_prompt_omits_only_the_affected_card(monkeypatch) -> Non
     assert result.report_metadata(result.insights[0]).coverage == result.coverage
 
 
-async def test_oversized_recommendation_falls_back_to_first_retained_card(
-    monkeypatch,
-) -> None:
-    sessions = [
-        _session(1, status=SessionStatus.FAILED),
-        _session(2, status=SessionStatus.COMPLETED),
-    ]
-    profiling = profile_sessions(sessions)
-    first_candidate = profiling.candidates[0]
-    profiling = profiling.model_copy(
-        update={
-            "candidates": [
-                first_candidate,
-                first_candidate.model_copy(
-                    update={
-                        "id": "second-candidate",
-                        "family": "second-family",
-                        "rank": first_candidate.rank + 1,
-                        "title": "A second deterministic pattern",
-                    }
-                ),
-            ]
-        }
-    )
+async def test_oversized_recommendation_falls_back_to_first_retained_card() -> None:
+    profiling = _two_candidate_profiling()
     plan = generate_deterministic_plan(profiling)
     assert len(plan.selection.selected_candidate_ids) >= 2
     removed_recommendation = plan.selection.recommended_candidate_id
@@ -841,7 +786,7 @@ async def test_raises_when_even_empty_result_exceeds_serialized_bound() -> None:
         )
 
 
-async def test_reports_bounded_card_contribution_references(monkeypatch) -> None:
+async def test_reports_bounded_card_contribution_references() -> None:
     sessions = [
         _session(
             number,

@@ -16,7 +16,7 @@
 import asyncio
 import copy
 import inspect
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import Any, Generic, TypeVar, cast
 
@@ -189,18 +189,49 @@ def _case_matches(case: StaticCase, arguments: Any) -> bool:
     )
 
 
+def _parse_replay_tool_arguments(tool_name: str, arguments_json: str) -> Any:
+    """Parse replay tool JSON arguments and wrap failures as ToolPolicyError."""
+    try:
+        return parse_tool_arguments(arguments_json)
+    except (ValueError, TypeError, RecursionError) as error:
+        raise ToolPolicyError(
+            f"Invalid JSON arguments for tool '{tool_name}'"
+        ) from error
+
+
+async def _handle_miss(
+    *,
+    policy_type: str,
+    on_miss: ToolPolicyOnMiss,
+    tool_name: str,
+    arguments: Any,
+    context: Any,
+    arguments_json: str,
+    original_invoke: Callable[[Any, str], Awaitable[Any]],
+    include_arguments: bool = False,
+) -> Any:
+    """Apply a replay tool policy's miss behavior when no result matches."""
+    if on_miss is ToolPolicyOnMiss.PASSTHROUGH:
+        return await original_invoke(context, arguments_json)
+    if on_miss is ToolPolicyOnMiss.ERROR_RESULT:
+        return {"error": f"No {policy_type} result for tool '{tool_name}'"}
+    raise ToolPolicyMissError(
+        format_tool_policy_miss_message(
+            policy_type,
+            tool_name,
+            arguments,
+            include_arguments=include_arguments,
+        )
+    )
+
+
 def _copy_static_tool(tool: FunctionTool, policy: StaticConfig) -> FunctionTool:
     """Copy one function tool and replace only its per-run invocation callback."""
     copied_tool = copy.copy(tool)
     original_invoke = copied_tool.on_invoke_tool
 
     async def invoke(context: Any, arguments_json: str) -> Any:
-        try:
-            arguments = parse_tool_arguments(arguments_json)
-        except (ValueError, TypeError, RecursionError) as error:
-            raise ToolPolicyError(
-                f"Invalid JSON arguments for tool '{tool.name}'"
-            ) from error
+        arguments = _parse_replay_tool_arguments(tool.name, arguments_json)
 
         matching = next(
             (case for case in policy.cases if _case_matches(case, arguments)),
@@ -208,13 +239,15 @@ def _copy_static_tool(tool: FunctionTool, policy: StaticConfig) -> FunctionTool:
         )
         if matching is not None:
             return matching.result
-        if policy.on_miss is ToolPolicyOnMiss.PASSTHROUGH:
-            return await original_invoke(context, arguments_json)
-
-        message = f"No static result for tool '{tool.name}'"
-        if policy.on_miss is ToolPolicyOnMiss.ERROR_RESULT:
-            return {"error": message}
-        raise ToolPolicyMissError(message)
+        return await _handle_miss(
+            policy_type="static",
+            on_miss=policy.on_miss,
+            tool_name=tool.name,
+            arguments=arguments,
+            context=context,
+            arguments_json=arguments_json,
+            original_invoke=original_invoke,
+        )
 
     copied_tool.on_invoke_tool = invoke
     return copied_tool
@@ -262,7 +295,6 @@ def _copy_history_tool(
             raise ToolPolicyError(
                 f"Arguments for tool '{tool.name}' cannot be replayed safely"
             )
-        occurrence = None
         if policy.scope is HistoryScope.BASELINE:
             lock = state.locks.setdefault(cache_key, asyncio.Lock())
             async with lock:
@@ -274,12 +306,7 @@ def _copy_history_tool(
         return await request_lookup(cache_key, None)
 
     async def invoke(context: Any, arguments_json: str) -> Any:
-        try:
-            arguments = parse_tool_arguments(arguments_json)
-        except (ValueError, TypeError, RecursionError) as error:
-            raise ToolPolicyError(
-                f"Invalid JSON arguments for tool '{tool.name}'"
-            ) from error
+        arguments = _parse_replay_tool_arguments(tool.name, arguments_json)
 
         match = await lookup(arguments)
         if match is not None:
@@ -297,16 +324,15 @@ def _copy_history_tool(
                     f"History result for tool '{tool.name}' cannot be replayed safely"
                 )
             return match.result
-        if policy.on_miss is ToolPolicyOnMiss.PASSTHROUGH:
-            return await original_invoke(context, arguments_json)
-
-        message = f"No history result for tool '{tool.name}'"
-        if policy.on_miss is ToolPolicyOnMiss.ERROR_RESULT:
-            return {"error": message}
-        raise ToolPolicyMissError(
-            format_tool_policy_miss_message(
-                "history", tool.name, arguments, include_arguments=True
-            )
+        return await _handle_miss(
+            policy_type="history",
+            on_miss=policy.on_miss,
+            tool_name=tool.name,
+            arguments=arguments,
+            context=context,
+            arguments_json=arguments_json,
+            original_invoke=original_invoke,
+            include_arguments=True,
         )
 
     copied_tool.on_invoke_tool = invoke

@@ -534,8 +534,6 @@ def _parse_records(content: bytes) -> tuple[list[dict[str, Any]], bool]:
                     f"Line {line_number} must contain a JSON object"
                 ) from None
             records.append(row)
-        if not records:
-            raise InvalidImport("Import file contains no records") from None
         return records, _is_full_export(records)
 
     if isinstance(value, dict) and isinstance(value.get("events"), list):
@@ -688,15 +686,12 @@ def _token_usage(record: dict[str, Any]) -> TokenUsage | None:
         return None
     if values[3] is None and any(value is not None for value in values[4:]):
         values[3] = sum(value or 0 for value in values[4:])
-    try:
-        return TokenUsage(
-            input_tokens=values[0],
-            output_tokens=values[1],
-            cached_input_tokens=values[2],
-            cache_write_input_tokens=values[3],
-        )
-    except ValueError as exc:
-        raise InvalidImport("Braintrust token metrics are invalid") from exc
+    return TokenUsage(
+        input_tokens=values[0],
+        output_tokens=values[1],
+        cached_input_tokens=values[2],
+        cache_write_input_tokens=values[3],
+    )
 
 
 def _node_status(record: dict[str, Any]) -> NodeStatus:
@@ -750,19 +745,13 @@ def _build_node_tree(
 ) -> list[ImportedNode]:
     """Build and validate the parsed-node tree."""
     external_ids = [node.external_id for node, _ in nodes_with_parents]
-    if any(external_id is None for external_id in external_ids):
-        raise InvalidImport("The imported node graph contains a missing external id")
     if len(external_ids) != len(set(external_ids)):
         raise InvalidImport("The imported node graph contains duplicate external ids")
-    converted = {
-        node.external_id: node
-        for node, _ in nodes_with_parents
-        if node.external_id is not None
-    }
+    converted = {node.external_id: node for node, _ in nodes_with_parents}
     parents = {
         node.external_id: parent_external_id
         for node, parent_external_id in nodes_with_parents
-        if node.external_id is not None and parent_external_id in converted
+        if parent_external_id in converted
     }
     depths: dict[str, int] = {}
     for external_id in converted:
@@ -793,8 +782,6 @@ def _build_node_tree(
             converted[parent_external_id].children.append(node)
         else:
             roots.append(node)
-    if nodes_with_parents and not roots:
-        raise InvalidImport("The imported node graph contains no root node")
     return roots
 
 

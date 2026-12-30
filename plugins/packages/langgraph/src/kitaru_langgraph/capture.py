@@ -4,16 +4,18 @@
 #  you may not use this file except in compliance with the License.
 """Bounded and redacted capture for values sent to Kitaru."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
 from itertools import islice
-from typing import Any
+from typing import Any, TypeVar
 from uuid import UUID
 
 from pydantic import BaseModel
+
+_T = TypeVar("_T")
 
 _REDACTED = "[REDACTED]"
 _SENSITIVE_KEYS = frozenset(
@@ -230,15 +232,12 @@ def _convert(
         active_ids.add(identity)
         result: dict[str, Any] = {}
         try:
-            item_limit = min(policy.max_collection_items, work_remaining[0])
-            items = list(islice(value.items(), item_limit + 1))
-            if len(items) > item_limit:
-                reasons.append(
-                    "max_collection_items"
-                    if item_limit == policy.max_collection_items
-                    else "max_field_bytes"
-                )
-                items.pop()
+            items = slice_bounded_items(
+                value.items(),
+                policy=policy,
+                reasons=reasons,
+                work_remaining=work_remaining,
+            )
             for key, item in items:
                 if work_remaining[0] <= 0:
                     reasons.append("max_field_bytes")
@@ -271,15 +270,12 @@ def _convert(
             return {"__kitaru_capture__": "cycle"}
         active_ids.add(identity)
         try:
-            item_limit = min(policy.max_collection_items, work_remaining[0])
-            items = list(islice(value, item_limit + 1))
-            if len(items) > item_limit:
-                reasons.append(
-                    "max_collection_items"
-                    if item_limit == policy.max_collection_items
-                    else "max_field_bytes"
-                )
-                items.pop()
+            items = slice_bounded_items(
+                value,
+                policy=policy,
+                reasons=reasons,
+                work_remaining=work_remaining,
+            )
             converted_items: list[Any] = []
             for item in items:
                 if work_remaining[0] <= 0:
@@ -300,6 +296,26 @@ def _convert(
             active_ids.remove(identity)
     reasons.append("serialization_failed")
     return _serialization_marker(value)
+
+
+def slice_bounded_items(
+    items: Iterable[_T],
+    *,
+    policy: CapturePolicy,
+    reasons: list[str],
+    work_remaining: list[int],
+) -> list[_T]:
+    """Take up to the remaining bounded item limit, recording truncation reasons."""
+    item_limit = min(policy.max_collection_items, work_remaining[0])
+    bounded = list(islice(items, item_limit + 1))
+    if len(bounded) > item_limit:
+        reasons.append(
+            "max_collection_items"
+            if item_limit == policy.max_collection_items
+            else "max_field_bytes"
+        )
+        bounded.pop()
+    return bounded
 
 
 def capture_value(value: Any, policy: CapturePolicy) -> CaptureResult:

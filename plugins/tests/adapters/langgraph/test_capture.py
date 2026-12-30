@@ -1,9 +1,9 @@
 """Capture-policy contracts for the LangGraph adapter."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, overload
+from typing import Any
 
 import pytest
 
@@ -12,6 +12,8 @@ from kitaru_langgraph.capture import (
     capture_execution_view,
     capture_value,
 )
+
+from .fixtures import TrackingSequence
 
 
 @pytest.mark.parametrize(
@@ -176,25 +178,6 @@ def test_capture_marks_depth_collection_and_field_limits_as_lossy() -> None:
 
 
 def test_capture_reads_only_one_item_past_collection_limit() -> None:
-    class TrackingSequence(Sequence[int]):
-        def __init__(self) -> None:
-            self.accessed: list[int] = []
-
-        def __len__(self) -> int:
-            return 1_000_000
-
-        @overload
-        def __getitem__(self, index: int) -> int: ...
-
-        @overload
-        def __getitem__(self, index: slice) -> Sequence[int]: ...
-
-        def __getitem__(self, index: int | slice) -> int | Sequence[int]:
-            if isinstance(index, slice):
-                return []
-            self.accessed.append(index)
-            return index
-
     value = TrackingSequence()
 
     captured = capture_value(value, CapturePolicy(max_collection_items=2))
@@ -213,7 +196,7 @@ def test_capture_stops_measuring_oversized_scalar_at_field_limit() -> None:
             instance.iterated = 0
             return instance
 
-        def __iter__(self):  # type: ignore[no-untyped-def]
+        def __iter__(self) -> Iterator[str]:
             for character in super().__iter__():
                 self.iterated += 1
                 yield character
@@ -228,25 +211,6 @@ def test_capture_stops_measuring_oversized_scalar_at_field_limit() -> None:
 
 
 def test_field_limit_bounds_nested_collection_conversion() -> None:
-    class TrackingSequence(Sequence[int]):
-        def __init__(self) -> None:
-            self.accessed: list[int] = []
-
-        def __len__(self) -> int:
-            return 1_000_000
-
-        @overload
-        def __getitem__(self, index: int) -> int: ...
-
-        @overload
-        def __getitem__(self, index: slice) -> Sequence[int]: ...
-
-        def __getitem__(self, index: int | slice) -> int | Sequence[int]:
-            if isinstance(index, slice):
-                return []
-            self.accessed.append(index)
-            return index
-
     value = TrackingSequence()
 
     captured = capture_value(

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Say how to fix a missing OpenAI key for insights: set `OPENAI_API_KEY` in your OpenAI connection or the worker's environment, then run the analysis again. Only the exception text changed; analyzer errors still arrive in worker output.
+- Deduplicate client and provider metadata helpers and categorical tool breakdown construction, and remove unreachable branches and unused internal fields and constants.
 
 ## 0.6.0 - 2026-11-30
 

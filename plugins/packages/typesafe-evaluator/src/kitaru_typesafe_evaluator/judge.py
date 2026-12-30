@@ -14,10 +14,9 @@
 """Judge evaluator entrypoint."""
 
 import os
-from typing import Any, cast
+from typing import Any
 
 from typesafe_sdk import (
-    Question,
     TypeSafeAuthenticationError,
     TypeSafeBadRequestError,
     TypeSafeClient,
@@ -56,12 +55,9 @@ def judge(session: SessionView, **params: Any) -> list[EvaluationResult]:
     config = JudgeParams.model_validate(params)
     check_params_against_view(config)
     state = build_state(session, config)
-    # to_wire() dumps a validated pydantic model, so its dict shape always
-    # matches one of the SDK's question TypedDicts; the cast just tells ty.
-    questions = cast(
-        "dict[str, Question]",
-        {name: question.to_wire() for name, question in config.questions.items()},
-    )
+    questions = {
+        name: question.to_wire() for name, question in config.questions.items()
+    }
     try:
         with _build_client() as client:
             response = client.system_one(

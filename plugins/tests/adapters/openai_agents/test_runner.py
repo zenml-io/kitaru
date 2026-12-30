@@ -16,7 +16,6 @@
 import asyncio
 import inspect
 import uuid
-from datetime import UTC, datetime
 from importlib.metadata import version
 from types import SimpleNamespace
 from typing import Any, ClassVar, cast
@@ -48,9 +47,7 @@ from packaging.version import Version
 import kitaru_openai_agents.recording as recording_module
 import kitaru_openai_agents.runner as runner_module
 from kitaru.api_models.v1.replay import (
-    BaselineEvaluationMode,
     ReplayResponse,
-    ReplayStatus,
     ToolLookupMatch,
     ToolLookupResponse,
 )
@@ -72,6 +69,8 @@ from kitaru_openai_agents import (
     ToolPolicyError,
     UnsupportedInterruptionError,
 )
+
+from .._helpers import make_replay_response as _replay
 
 
 class _RunnerFakeSessions:
@@ -134,30 +133,6 @@ def _patch_kitaru_client(monkeypatch: pytest.MonkeyPatch) -> None:
     _RunnerFakeClient.replay = _replay()
     _RunnerFakeClient.lookup_response = ToolLookupResponse(match=None)
     monkeypatch.setattr(recording_module, "KitaruAPIClient", _RunnerFakeClient)
-
-
-def _replay(
-    *,
-    override: ReplayOverride | None = None,
-    tool_policy: ToolPolicy | None = None,
-) -> ReplayResponse:
-    now = datetime.now(UTC)
-    return ReplayResponse(
-        id=uuid.uuid4(),
-        job_id=uuid.uuid4(),
-        experiment_run_id=None,
-        baseline_session_id=uuid.uuid4(),
-        result_session_id=None,
-        override=override,
-        tool_policy=tool_policy or ToolPolicy(default=PassthroughConfig(), tools={}),
-        evaluators=[],
-        evaluate_baselines=False,
-        baseline_evaluation_mode=BaselineEvaluationMode.NONE,
-        status=ReplayStatus.PENDING,
-        error=None,
-        created=now,
-        updated=now,
-    )
 
 
 def _native_result() -> RunResult:

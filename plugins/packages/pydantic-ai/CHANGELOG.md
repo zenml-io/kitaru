@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Deduplicate message-part selector traversal and remove unused run-state fields, casts, and unreachable fallback branches in the capability adapter.
+
 ## 0.6.0 - 2026-12-10
 
 - Support `ignore_args` on `baseline`-scoped `history` tool policies so replay matches recorded calls without the listed top-level arguments, and include a redacted argument preview in failing `history` miss messages.

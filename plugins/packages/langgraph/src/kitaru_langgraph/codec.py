@@ -6,14 +6,13 @@
 
 import json
 from collections.abc import Mapping, Sequence
-from itertools import islice
 from typing import Any, cast
 
 from langchain_core.messages import ToolMessage
 from langgraph.types import Command
 
 from .capability import ToolPolicyError
-from .capture import CapturePolicy, capture_value
+from .capture import CapturePolicy, capture_value, slice_bounded_items
 
 TOOL_OUTCOME_SCHEMA = "kitaru.langgraph.tool_result.v1"
 _NESTED_TYPE = "__kitaru_langgraph_type__"
@@ -80,15 +79,12 @@ def _encode_nested(
             return _capture_marker("cycle")
         active_ids.add(identity)
         try:
-            item_limit = min(policy.max_collection_items, work_remaining[0])
-            items = list(islice(value.items(), item_limit + 1))
-            if len(items) > item_limit:
-                reasons.append(
-                    "max_collection_items"
-                    if item_limit == policy.max_collection_items
-                    else "max_field_bytes"
-                )
-                items.pop()
+            items = slice_bounded_items(
+                value.items(),
+                policy=policy,
+                reasons=reasons,
+                work_remaining=work_remaining,
+            )
             encoded: dict[str, Any] = {}
             for key, item in items:
                 if work_remaining[0] <= 0:
@@ -119,15 +115,12 @@ def _encode_nested(
             return _capture_marker("cycle")
         active_ids.add(identity)
         try:
-            item_limit = min(policy.max_collection_items, work_remaining[0])
-            items = list(islice(value, item_limit + 1))
-            if len(items) > item_limit:
-                reasons.append(
-                    "max_collection_items"
-                    if item_limit == policy.max_collection_items
-                    else "max_field_bytes"
-                )
-                items.pop()
+            items = slice_bounded_items(
+                value,
+                policy=policy,
+                reasons=reasons,
+                work_remaining=work_remaining,
+            )
             encoded_items: list[Any] = []
             for item in items:
                 if work_remaining[0] <= 0:

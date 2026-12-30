@@ -140,15 +140,8 @@ async def fetch_spans(
     Returns:
         Fetched spans.
     """
-    resolved_client = client or AsyncClient()
-    return await retry_rate_limited(
-        functools.partial(
-            resolved_client.spans.get_spans,
-            project_identifier=project or get_env_project_name(),
-            trace_ids=[trace_id],
-            limit=_SPAN_LIMIT,
-        ),
-        _get_retry_after,
+    return await _fetch_batch_spans(
+        [trace_id], project or get_env_project_name(), client or AsyncClient()
     )
 
 

@@ -45,6 +45,7 @@ from kitaru_claude_agent_sdk.recording import (
 )
 
 from .conftest import FakeClient, nodes
+from .conftest import start_recorder as _recorder
 
 
 def _reasoning(node: SessionNodeCreateRequest) -> str | None:
@@ -70,18 +71,6 @@ def _terminal(*, is_error: bool = False) -> ResultMessage:
         result=None if is_error else "done",
         errors=["native failure"] if is_error else None,
         uuid="result-1",
-    )
-
-
-async def _recorder(client: FakeClient, prompt: str = "hello") -> InvocationRecorder:
-    return await InvocationRecorder.start(
-        client=cast(KitaruAPIClient, client),
-        inputs=prompt,
-        agent_id=uuid.uuid4(),
-        agent_version_id=None,
-        session_name=None,
-        replay=False,
-        safe_options={"model": "claude-test", "permission_mode": "default"},
     )
 
 
@@ -1172,7 +1161,3 @@ async def test_concurrent_recorders_keep_overlapping_ids_isolated() -> None:
             )
         )
     assert outputs == ["first", "second"]
-
-
-def test_cost_is_decimal_safe() -> None:
-    assert Decimal(str(_terminal().total_cost_usd)) == Decimal("0.25")

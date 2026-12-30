@@ -149,7 +149,7 @@ def _message_content(value: Any, role: str) -> Any:
                 and message.get("role") == role
                 and "content" in message
             ):
-                return cast(dict[str, Any], message).get("content")
+                return message["content"]
     if value.get("role") in (None, role) and "content" in value:
         return value["content"]
     return value
@@ -235,8 +235,8 @@ def _child_selector(selector: str, key: str | int) -> str:
     return f"{selector}/{token}"
 
 
-def _part_selector(value: Any, part_kind: str, selector: str = "") -> str | None:
-    """Select the last textual PydanticAI message part of one kind."""
+def _part_selectors(value: Any, part_kind: str) -> list[str]:
+    """Select every textual PydanticAI message part of one kind in document order."""
     matches: list[str] = []
 
     def _collect(item: Any, path: str) -> None:
@@ -253,7 +253,13 @@ def _part_selector(value: Any, part_kind: str, selector: str = "") -> str | None
         for key, child in item.items():
             _collect(child, _child_selector(path, key))
 
-    _collect(value, selector)
+    _collect(value, "")
+    return matches
+
+
+def _part_selector(value: Any, part_kind: str) -> str | None:
+    """Select the last textual PydanticAI message part of one kind."""
+    matches = _part_selectors(value, part_kind)
     return matches[-1] if matches else None
 
 
@@ -288,26 +294,9 @@ def _system_prompt_selector(value: Any) -> str | None:
     return _part_selector(value, "system-prompt")
 
 
-def _reasoning_selectors(value: Any, selector: str = "") -> list[str]:
+def _reasoning_selectors(value: Any) -> list[str]:
     """Select every visible reasoning PydanticAI message part in document order."""
-    matches: list[str] = []
-
-    def _collect(item: Any, path: str) -> None:
-        if isinstance(item, list):
-            for index, child in enumerate(item):
-                _collect(child, _child_selector(path, index))
-            return
-        if not isinstance(item, dict):
-            return
-        if item.get("part_kind") == "thinking":
-            content = item.get("content")
-            if isinstance(content, str) and content.strip():
-                matches.append(_child_selector(path, "content"))
-        for key, child in item.items():
-            _collect(child, _child_selector(path, key))
-
-    _collect(value, selector)
-    return matches
+    return _part_selectors(value, "thinking")
 
 
 def _error_text(error: BaseException) -> str:
@@ -457,7 +446,6 @@ class _RunState:
     """Mutable state isolated to one PydanticAI run."""
 
     client: KitaruAPIClient
-    task_id: uuid.UUID | None
     replay: ReplayResponse | None
     override: ReplayOverride | None
     effective_input: Any
@@ -531,7 +519,6 @@ class _KitaruCapability(AbstractCapability[Any]):
             self,
             _state=_RunState(
                 client=client,
-                task_id=task_id,
                 replay=replay,
                 override=override,
                 effective_input=effective_input,
@@ -843,8 +830,6 @@ class _KitaruCapability(AbstractCapability[Any]):
                 raise ToolPolicyError(
                     "Tool policy 'llm' is not supported by the PydanticAI adapter"
                 )
-            else:  # pragma: no cover - discriminated DTO union guards this branch
-                raise ToolPolicyError(f"Unsupported tool policy '{policy.type}'")
         except BaseException as error:
             try:
                 await self._record_tool(

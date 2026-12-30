@@ -44,7 +44,6 @@ from kitaru_post_import_insights.resource_inputs import (
 )
 
 MAX_TABLE_TOOLS = 12
-SIGNAL = "tool-health-trouble"
 _MIN_CYCLE_REPEATS = 3
 
 
@@ -78,7 +77,6 @@ class _ToolRow:
     """Mutable per-tool counters retained during one profiling pass."""
 
     calls: int = 0
-    sessions: int = 0
     failures: int = 0
     retries: int = 0
     repeats: int = 0
@@ -101,7 +99,6 @@ class ToolHealth:
 
     _limits: FindingLimits
     _rows: dict[str, _ToolRow] = field(default_factory=dict)
-    _total_sessions: int = 0
     _sessions_with_tools: int = 0
     _troubled_sessions: SessionReferences = field(init=False)
     _evidence: list[EvidenceLocator] = field(default_factory=list)
@@ -112,7 +109,6 @@ class ToolHealth:
 
     def consume(self, view: SessionView) -> None:
         """Count per-tool activity and trouble signals for one session."""
-        self._total_sessions += 1
         calls = view.tool_calls
         if not calls:
             return
@@ -125,15 +121,11 @@ class ToolHealth:
             and len(view.tool_identities) == len(calls)
             else [None] * len(calls)
         )
-        seen_in_session: set[str] = set()
         troubled = False
 
         for call, name in zip(calls, names, strict=True):
             row = self._rows.setdefault(name, _ToolRow())
             row.calls += 1
-            if name not in seen_in_session:
-                row.sessions += 1
-                seen_in_session.add(name)
             if call.status is NodeStatus.FAILED:
                 row.failures += 1
                 troubled = True

@@ -2,7 +2,6 @@
 
 import asyncio
 import uuid
-from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -30,34 +29,7 @@ from kitaru_langgraph.codec import encode_tool_outcome
 from kitaru_langgraph.langchain import KitaruLangGraphMiddleware
 from kitaru_langgraph.recording import _ACTIVE_INVOCATION, InvocationRecorder
 
-
-class _SyncBridge:
-    def run(self, coroutine: Any) -> Any:
-        return asyncio.run(coroutine)
-
-
-class _Recorder:
-    def __init__(self, *, override: ReplayOverride | None, policy: Any = None) -> None:
-        self.override = override
-        self.policy = CapturePolicy()
-        self.replay = (
-            SimpleNamespace(id=uuid.uuid4(), tool_policy=policy)
-            if policy is not None
-            else None
-        )
-        self.recorded: list[dict[str, Any]] = []
-        self.history_occurrences: dict[str, int] = {}
-        self.history_locks: dict[str, asyncio.Lock] = {}
-        self.sync_bridge = _SyncBridge()
-        self.client = SimpleNamespace(
-            replays=SimpleNamespace(tool_lookup=self._unexpected_lookup)
-        )
-
-    async def record_tool_substitution(self, **kwargs: Any) -> None:
-        self.recorded.append(kwargs)
-
-    async def _unexpected_lookup(self, *_: Any) -> Any:
-        raise AssertionError("unexpected lookup")
+from .fixtures import ReplayRecorderStub as _Recorder
 
 
 def _request() -> ToolCallRequest:
@@ -158,7 +130,8 @@ def test_model_overrides_call_effective_model_once(
     assert observed[0].model_settings == {"temperature": 0.2}
 
 
-async def test_static_hit_skips_live_tool() -> None:
+@pytest.mark.parametrize("sync", [False, True], ids=["async", "sync"])
+async def test_static_hit_skips_live_tool(sync: bool) -> None:
     policy = ToolPolicy(
         default=StaticConfig(
             cases=[
@@ -172,64 +145,18 @@ async def test_static_hit_skips_live_tool() -> None:
         )
     )
     recorder = _Recorder(override=None, policy=policy)
-    calls = 0
+    live_calls: list[str] = []
 
-    async def handler(_: ToolCallRequest) -> ToolMessage:
-        nonlocal calls
-        calls += 1
-        return ToolMessage(content="live", tool_call_id="call-1")
+    result = await _invoke_history_tool(recorder, live_calls, sync=sync)
 
-    token = _ACTIVE_INVOCATION.set(cast(Any, recorder))
-    try:
-        result = await KitaruLangGraphMiddleware(requested_model=None).awrap_tool_call(
-            _request(), handler
-        )
-    finally:
-        _ACTIVE_INVOCATION.reset(token)
-
-    assert calls == 0
+    assert live_calls == []
     assert isinstance(result, ToolMessage)
     assert result.tool_call_id == "call-1"
     assert result.artifact == {"weather": "sunny"}
     assert recorder.recorded[0]["policy_name"] == "static"
 
 
-def test_sync_static_hit_skips_live_tool() -> None:
-    policy = ToolPolicy(
-        default=StaticConfig(
-            cases=[
-                StaticCase(
-                    match={"city": "Paris"},
-                    match_mode=StaticMatchMode.EXACT,
-                    result={"weather": "sunny"},
-                )
-            ],
-            on_miss=ToolPolicyOnMiss.FAIL,
-        )
-    )
-    recorder = _Recorder(override=None, policy=policy)
-    calls = 0
-
-    def handler(_: ToolCallRequest) -> ToolMessage:
-        nonlocal calls
-        calls += 1
-        return ToolMessage(content="live", tool_call_id="call-1")
-
-    token = _ACTIVE_INVOCATION.set(cast(Any, recorder))
-    try:
-        result = KitaruLangGraphMiddleware(requested_model=None).wrap_tool_call(
-            _request(), handler
-        )
-    finally:
-        _ACTIVE_INVOCATION.reset(token)
-
-    assert calls == 0
-    assert isinstance(result, ToolMessage)
-    assert result.tool_call_id == "call-1"
-    assert result.artifact == {"weather": "sunny"}
-    assert recorder.recorded[0]["policy_name"] == "static"
-
-
+@pytest.mark.parametrize("sync", [False, True], ids=["async", "sync"])
 @pytest.mark.parametrize(
     ("on_miss", "expected_calls", "expected_error"),
     [
@@ -239,75 +166,25 @@ def test_sync_static_hit_skips_live_tool() -> None:
     ],
 )
 async def test_static_miss_policy_has_exact_live_call_count(
-    on_miss: ToolPolicyOnMiss, expected_calls: int, expected_error: bool
+    sync: bool,
+    on_miss: ToolPolicyOnMiss,
+    expected_calls: int,
+    expected_error: bool,
 ) -> None:
     policy = ToolPolicy(
         default=StaticConfig(cases=[], on_miss=on_miss),
     )
     recorder = _Recorder(override=None, policy=policy)
-    calls = 0
+    live_calls: list[str] = []
 
-    async def handler(_: ToolCallRequest) -> ToolMessage:
-        nonlocal calls
-        calls += 1
-        return ToolMessage(content="live", tool_call_id="call-1")
+    if expected_error:
+        with pytest.raises(ToolPolicyMissError):
+            await _invoke_history_tool(recorder, live_calls, sync=sync)
+    else:
+        result = await _invoke_history_tool(recorder, live_calls, sync=sync)
+        assert isinstance(result, ToolMessage)
 
-    token = _ACTIVE_INVOCATION.set(cast(Any, recorder))
-    try:
-        if expected_error:
-            with pytest.raises(ToolPolicyMissError):
-                await KitaruLangGraphMiddleware(requested_model=None).awrap_tool_call(
-                    _request(), handler
-                )
-        else:
-            result = await KitaruLangGraphMiddleware(
-                requested_model=None
-            ).awrap_tool_call(_request(), handler)
-            assert isinstance(result, ToolMessage)
-    finally:
-        _ACTIVE_INVOCATION.reset(token)
-
-    assert calls == expected_calls
-
-
-@pytest.mark.parametrize(
-    ("on_miss", "expected_calls", "expected_error"),
-    [
-        (ToolPolicyOnMiss.PASSTHROUGH, 1, False),
-        (ToolPolicyOnMiss.ERROR_RESULT, 0, False),
-        (ToolPolicyOnMiss.FAIL, 0, True),
-    ],
-)
-def test_sync_static_miss_policy_has_exact_live_call_count(
-    on_miss: ToolPolicyOnMiss, expected_calls: int, expected_error: bool
-) -> None:
-    policy = ToolPolicy(
-        default=StaticConfig(cases=[], on_miss=on_miss),
-    )
-    recorder = _Recorder(override=None, policy=policy)
-    calls = 0
-
-    def handler(_: ToolCallRequest) -> ToolMessage:
-        nonlocal calls
-        calls += 1
-        return ToolMessage(content="live", tool_call_id="call-1")
-
-    token = _ACTIVE_INVOCATION.set(cast(Any, recorder))
-    try:
-        if expected_error:
-            with pytest.raises(ToolPolicyMissError):
-                KitaruLangGraphMiddleware(requested_model=None).wrap_tool_call(
-                    _request(), handler
-                )
-        else:
-            result = KitaruLangGraphMiddleware(requested_model=None).wrap_tool_call(
-                _request(), handler
-            )
-            assert isinstance(result, ToolMessage)
-    finally:
-        _ACTIVE_INVOCATION.reset(token)
-
-    assert calls == expected_calls
+    assert len(live_calls) == expected_calls
 
 
 @pytest.mark.parametrize("sync", [False, True], ids=["async", "sync"])

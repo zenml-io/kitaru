@@ -23,7 +23,6 @@ import kitaru_langfuse_importer.importer as langfuse_module
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.session_node import NodeLink, NodeStatus, NodeType
 from kitaru.task.importer import (
-    ImportedNode,
     ImportedSession,
     ImportFailure,
 )
@@ -37,15 +36,7 @@ from kitaru_langfuse_importer.importer import (
     parse,
 )
 
-
-def jsonl(*records: dict[str, Any]) -> bytes:
-    """Encode records as JSONL."""
-    return b"\n".join(json.dumps(record).encode() for record in records)
-
-
-def params(source_instance: str | None = None) -> dict[str, Any]:
-    """Build importer parameters."""
-    return {"source_instance": source_instance} if source_instance else {}
+from ._helpers import flatten, jsonl
 
 
 def sessions(
@@ -57,22 +48,6 @@ def sessions(
         for item in LangfuseJSONLImporter().parse(content, importer_params or {})
         if isinstance(item, ImportedSession)
     ]
-
-
-def failures(
-    content: bytes, importer_params: dict[str, Any] | None = None
-) -> list[ImportFailure]:
-    """Return isolated import failures."""
-    return [
-        item
-        for item in LangfuseJSONLImporter().parse(content, importer_params or {})
-        if isinstance(item, ImportFailure)
-    ]
-
-
-def flatten(nodes: list[ImportedNode]) -> list[ImportedNode]:
-    """Flatten imported nodes depth-first for assertions."""
-    return [node for root in nodes for node in (root, *flatten(root.children))]
 
 
 def test_unified_parse_returns_prefixed_external_id() -> None:
@@ -790,8 +765,11 @@ def test_reports_one_invalid_group_without_losing_valid_sessions() -> None:
             input_="hello",
         ),
     )
-    parsed_sessions = sessions(content)
-    parsed_failures = failures(content)
+    parsed_items = list(LangfuseJSONLImporter().parse(content, {}))
+    parsed_sessions = [
+        item for item in parsed_items if isinstance(item, ImportedSession)
+    ]
+    parsed_failures = [item for item in parsed_items if isinstance(item, ImportFailure)]
 
     assert [session.metadata["langfuse.session_id"] for session in parsed_sessions] == [
         "valid-session"
@@ -809,7 +787,7 @@ def test_source_instance_selection_handles_exports_without_project_ids() -> None
     """Apply the explicit source instance when the export omits a project id."""
     parsed = sessions(
         jsonl(observation("root", "trace-1", project_id=None, input_="hello")),
-        params(source_instance="selected-project"),
+        {"source_instance": "selected-project"},
     )
 
     assert parsed[0].external_id == "selected-project:conversation-1"

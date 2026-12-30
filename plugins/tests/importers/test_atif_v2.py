@@ -27,44 +27,18 @@ from kitaru.api_models.v1.session_node import NodeStatus, NodeType
 from kitaru.task.importer import ImportedSession, flatten_nodes
 from kitaru_atif_importer import parse
 
-
-def _encode_ndjson(records: list[dict[str, Any]]) -> bytes:
-    return ("\n".join(json.dumps(rec) for rec in records) + "\n").encode("utf-8")
-
-
-def _meta(
-    *,
-    schema_version: str = "ATIF-v2.0",
-    document_type: str = "trajectories",
-    **extra: Any,
-) -> dict[str, Any]:
-    return {
-        "type": "meta",
-        "meta": {
-            "schema_version": schema_version,
-            "document_type": document_type,
-            "create_time": "2026-10-30T18:00:07Z",
-            **extra,
-        },
-    }
-
-
-def _traj(tid: str, **fields: Any) -> dict[str, Any]:
-    return {
-        "type": "trajectory",
-        "trajectory_id": tid,
-        "trajectory": {"agent": {"name": "agent"}, **fields},
-    }
-
-
-def _step(
-    tid: str, step_id: int, source: str = "agent", **fields: Any
-) -> dict[str, Any]:
-    return {
-        "type": "step",
-        "trajectory_id": tid,
-        "step": {"step_id": step_id, "source": source, **fields},
-    }
+from ._helpers import (
+    atif_meta as _meta,
+)
+from ._helpers import (
+    atif_ndjson as _encode_ndjson,
+)
+from ._helpers import (
+    atif_step as _step,
+)
+from ._helpers import (
+    atif_traj as _traj,
+)
 
 
 def _reference_session_records() -> list[dict[str, Any]]:
@@ -969,6 +943,7 @@ def test_v2_ndjson_mutations_never_crash_or_break_contract(
             raw_lines[idx] = raw_lines[idx][: max(1, len(raw_lines[idx]) // 2)]
     payload = "\n".join(raw_lines).encode("utf-8")
     items = list(parse(payload, {}))
+    assert items
     for item in items:
         assert isinstance(item, (ImportedSession, ImportFailure))
         json.loads(item.model_dump_json())

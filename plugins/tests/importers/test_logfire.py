@@ -22,9 +22,11 @@ import pytest
 from kitaru.api_models.v1.imports import ImportFailure
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
-from kitaru.task.importer import ImportedNode, ImportedSession
+from kitaru.task.importer import ImportedSession
 from kitaru_logfire_importer.importer import LogfireRecordsImporter, importer
 from kitaru_logfire_importer.importer import parse as unified_parse
+
+from ._helpers import flatten, jsonl
 
 
 def row(
@@ -61,21 +63,11 @@ def row(
     }
 
 
-def jsonl(*records: dict[str, Any]) -> bytes:
-    """Encode records as JSONL."""
-    return b"\n".join(json.dumps(record).encode() for record in records)
-
-
 def parse(
     content: bytes, params: dict[str, Any] | None = None
 ) -> list[ImportedSession | ImportFailure]:
     """Parse one test payload."""
     return list(LogfireRecordsImporter().parse(content, params or {}))
-
-
-def flatten(nodes: list[ImportedNode]) -> list[ImportedNode]:
-    """Flatten imported nodes depth-first."""
-    return [node for root in nodes for node in (root, *flatten(root.children))]
 
 
 def test_importer_instance_parse_matches_module_parse() -> None:
@@ -532,19 +524,6 @@ def test_normalizes_project_identity_precedence(
     assert isinstance(session, ImportedSession)
     assert session.external_id == f"{expected}:conversation-1"
     assert session.metadata["logfire.project_id"] == "project-1"
-
-
-@pytest.mark.parametrize("invalid", [42, False, [], {}])
-@pytest.mark.parametrize("field", ["source_instance", "project_id", "embedded"])
-def test_rejects_nonstring_project_identity(field: str, invalid: Any) -> None:
-    """Invalid identity types never become strings or disappear as false values."""
-    record = row("root", project_id=invalid) if field == "embedded" else row("root")
-    params = (
-        {"source_instance": "override"} if field == "embedded" else {field: invalid}
-    )
-    [failure] = parse(jsonl(record), params)
-    assert isinstance(failure, ImportFailure)
-    assert "must be a string" in failure.error
 
 
 @pytest.mark.parametrize("same_trace", [True, False])

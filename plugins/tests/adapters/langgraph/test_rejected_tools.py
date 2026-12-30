@@ -10,7 +10,6 @@ from deepagents import create_deep_agent
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import ToolCallRequest
-from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig, RunnableLambda
 from langchain_core.tools import tool
@@ -26,10 +25,7 @@ from kitaru.api_models.v1.session_node import NodeStatus, NodeType
 from kitaru_langgraph import KitaruGraphRunner
 from kitaru_langgraph.codec import decode_tool_outcome, encode_tool_outcome
 
-
-class ToolCallingFakeModel(FakeMessagesListChatModel):
-    def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
-        return self
+from .fixtures import ToolCallingFakeModel
 
 
 class RejectSecondCall(AgentMiddleware):

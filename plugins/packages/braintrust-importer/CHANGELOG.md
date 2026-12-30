@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remove unreachable validation and error-handling branches in Braintrust record, token-usage, and node-tree normalization without changing import behavior.
+
 ## 0.5.0 - 2026-11-25
 
 - Import `prompt_cache_creation_tokens`, or the sum of the 5-minute and 1-hour creation metrics when Braintrust reports only those, as `cache_write_input_tokens`. Non-integer or negative values fail the session like the other token metrics.

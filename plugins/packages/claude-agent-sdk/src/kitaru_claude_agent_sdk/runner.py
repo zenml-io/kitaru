@@ -182,9 +182,7 @@ class KitaruClaudeRunner:
                     replayable_tool_names=frozenset(replayable_tools),
                 )
             except BaseException as error:
-                primary_error = error
-                if recorder is None:
-                    await _close_client_preserving_error(client, error)
+                await _close_client_preserving_error(client, error)
                 raise
 
             try:
@@ -629,23 +627,14 @@ def _wrap_tool_handler(
         except ToolPolicyError as error:
             replay_abort.capture(error)
             raise
-        if replay is None:
+        if replay is None or isinstance(
+            (policy := _get_tool_policy(replay, identity)), PassthroughConfig
+        ):
             await replay_abort.run_kitaru(
                 recorder.record_tool_policy(
                     tool_name=identity,
                     arguments=normalized,
                     policy="passthrough",
-                    live=True,
-                )
-            )
-            return cast(dict[str, Any], await original(normalized))
-        policy = _get_tool_policy(replay, identity)
-        if isinstance(policy, PassthroughConfig):
-            await replay_abort.run_kitaru(
-                recorder.record_tool_policy(
-                    tool_name=identity,
-                    arguments=normalized,
-                    policy=policy.type,
                     live=True,
                 )
             )
@@ -834,39 +823,27 @@ def _compose_hooks(
     """Append run-local observers without mutating caller hook collections."""
     hooks = {name: list(matchers) for name, matchers in (caller_hooks or {}).items()}
 
-    async def before_tool(
-        hook_input: HookInput,
-        _tool_use_id: str | None,
-        _context: HookContext,
-    ) -> HookJSONOutput:
-        await replay_abort.run_kitaru(
-            recorder.record_tool_hook(
-                cast(Mapping[str, Any], hook_input), event="before"
+    def _make_hook(event: str) -> HookCallback:
+        async def record_tool(
+            hook_input: HookInput,
+            _tool_use_id: str | None,
+            _context: HookContext,
+        ) -> HookJSONOutput:
+            await replay_abort.run_kitaru(
+                recorder.record_tool_hook(
+                    cast(Mapping[str, Any], hook_input), event=event
+                )
             )
-        )
-        return {}
+            return {}
 
-    async def after_tool(
-        hook_input: HookInput,
-        _tool_use_id: str | None,
-        _context: HookContext,
-    ) -> HookJSONOutput:
-        await replay_abort.run_kitaru(
-            recorder.record_tool_hook(
-                cast(Mapping[str, Any], hook_input), event="after"
-            )
-        )
-        return {}
+        return cast(HookCallback, record_tool)
 
-    hooks.setdefault("PreToolUse", []).append(
-        HookMatcher(hooks=[cast(HookCallback, before_tool)])
-    )
-    hooks.setdefault("PostToolUse", []).append(
-        HookMatcher(hooks=[cast(HookCallback, after_tool)])
-    )
-    hooks.setdefault("PostToolUseFailure", []).append(
-        HookMatcher(hooks=[cast(HookCallback, after_tool)])
-    )
+    before_tool = _make_hook("before")
+    after_tool = _make_hook("after")
+
+    hooks.setdefault("PreToolUse", []).append(HookMatcher(hooks=[before_tool]))
+    hooks.setdefault("PostToolUse", []).append(HookMatcher(hooks=[after_tool]))
+    hooks.setdefault("PostToolUseFailure", []).append(HookMatcher(hooks=[after_tool]))
     return hooks
 
 

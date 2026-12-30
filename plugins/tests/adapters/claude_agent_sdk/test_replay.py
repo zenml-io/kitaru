@@ -7,7 +7,6 @@ import asyncio
 import importlib.metadata
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
@@ -24,9 +23,7 @@ from mcp import types as mcp_types
 
 import kitaru_claude_agent_sdk.runner as runner_module
 from kitaru.api_models.v1.replay import (
-    BaselineEvaluationMode,
     ReplayResponse,
-    ReplayStatus,
     ToolLookupMatch,
     ToolLookupResponse,
 )
@@ -55,44 +52,15 @@ from kitaru_claude_agent_sdk.codec import (
     encode_tool_result,
 )
 
-from .conftest import FakeClient, nodes
+from .._helpers import make_replay_response
+from .conftest import FakeClient, bind_replay_tools, nodes
+from .conftest import terminal_result as _terminal
 
 _MCP_MAJOR = int(importlib.metadata.version("mcp").split(".", 1)[0])
 
 
-def _terminal() -> ResultMessage:
-    return ResultMessage(
-        subtype="success",
-        duration_ms=1,
-        duration_api_ms=1,
-        is_error=False,
-        num_turns=1,
-        session_id="session-1",
-        total_cost_usd=0,
-        usage={},
-        result="done",
-        uuid="result-1",
-    )
-
-
 def _replay(policy: ToolPolicy) -> ReplayResponse:
-    now = datetime.now(UTC)
-    return ReplayResponse(
-        id=uuid.uuid4(),
-        job_id=uuid.uuid4(),
-        experiment_run_id=None,
-        baseline_session_id=uuid.uuid4(),
-        result_session_id=None,
-        override=None,
-        tool_policy=policy,
-        evaluators=[],
-        evaluate_baselines=False,
-        baseline_evaluation_mode=BaselineEvaluationMode.NONE,
-        status=ReplayStatus.PENDING,
-        error=None,
-        created=now,
-        updated=now,
-    )
+    return make_replay_response(tool_policy=policy)
 
 
 def _policy(tool: str, config: Any) -> ToolPolicy:
@@ -148,32 +116,53 @@ async def _invoke_replay(
     client: FakeClient | None = None,
     options: ClaudeAgentOptions | None = None,
 ) -> tuple[dict[str, Any], FakeClient, ClaudeAgentOptions]:
-    active_client = client or FakeClient()
-    active_client.replay = replay
-    monkeypatch.setattr(
-        runner_module.recording_module, "KitaruAPIClient", lambda: active_client
-    )
-    monkeypatch.setenv("KITARU_REPLAY_ID", str(replay.id))
-    captured_tools: list[SdkMcpTool[Any]] = []
-
-    def fake_server_factory(**kwargs: Any) -> dict[str, Any]:
-        captured_tools.extend(kwargs["tools"])
-        return {"type": "sdk", "name": kwargs["name"], "instance": object()}
-
-    async def fake_query(**kwargs: Any) -> AsyncIterator[ResultMessage]:
-        yield _terminal()
-
-    monkeypatch.setattr(runner_module, "create_sdk_mcp_server", fake_server_factory)
-    monkeypatch.setattr(runner_module, "sdk_query", fake_query)
-    supplied_options = options or ClaudeAgentOptions(tools=[])
-    await anext(
-        KitaruClaudeRunner(agent_id=uuid.uuid4()).query(
-            prompt="hello",
-            options=supplied_options,
-            replayable_servers=[server],
-        )
+    captured_tools, active_client, supplied_options = await bind_replay_tools(
+        monkeypatch,
+        replay=replay,
+        servers=[server],
+        client=client,
+        options=options,
     )
     return await captured_tools[0].handler(arguments), active_client, supplied_options
+
+
+async def _assert_preflight_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    replay: ReplayResponse,
+    server: Any,
+    options: ClaudeAgentOptions | None = None,
+    match: str | None = None,
+) -> None:
+    client = FakeClient()
+    client.replay = replay
+    monkeypatch.setattr(
+        runner_module.recording_module,
+        "KitaruAPIClient",
+        lambda active=client: active,
+    )
+    monkeypatch.setenv("KITARU_REPLAY_ID", str(replay.id))
+    sdk_calls = 0
+
+    async def query(**_: Any) -> AsyncIterator[ResultMessage]:
+        nonlocal sdk_calls
+        sdk_calls += 1
+        yield _terminal()
+
+    monkeypatch.setattr(runner_module, "sdk_query", query)
+    with pytest.raises(UnsupportedReplayError, match=match):
+        await anext(
+            KitaruClaudeRunner(agent_id=uuid.uuid4()).query(
+                prompt="hello",
+                options=options
+                if options is not None
+                else ClaudeAgentOptions(tools=[]),
+                replayable_servers=[server],
+            )
+        )
+    assert sdk_calls == 0
+    assert client.sessions.created == []
+    assert client.close_count == 1
 
 
 async def test_static_exact_and_subset_replay_never_call_original(
@@ -377,29 +366,11 @@ async def test_history_consumes_failures_but_not_misses_and_never_calls_handler(
             ),
         )
     )
-    server = _server("support", original)
-    client.replay = replay
-    monkeypatch.setattr(
-        runner_module.recording_module, "KitaruAPIClient", lambda: client
-    )
-    monkeypatch.setenv("KITARU_REPLAY_ID", str(replay.id))
-    wrapped: list[SdkMcpTool[Any]] = []
-
-    def factory(**kwargs: Any) -> dict[str, Any]:
-        wrapped.extend(kwargs["tools"])
-        return {"type": "sdk", "name": kwargs["name"], "instance": object()}
-
-    async def query(**_: Any) -> AsyncIterator[ResultMessage]:
-        yield _terminal()
-
-    monkeypatch.setattr(runner_module, "create_sdk_mcp_server", factory)
-    monkeypatch.setattr(runner_module, "sdk_query", query)
-    await anext(
-        KitaruClaudeRunner(agent_id=uuid.uuid4()).query(
-            prompt="hello",
-            options=ClaudeAgentOptions(tools=[]),
-            replayable_servers=[server],
-        )
+    wrapped, _, _ = await bind_replay_tools(
+        monkeypatch,
+        replay=replay,
+        servers=[_server("support", original)],
+        client=client,
     )
 
     first = await wrapped[0].handler({"q": 1})
@@ -449,29 +420,11 @@ async def test_concurrent_identical_history_calls_fail_as_ambiguous(
             ),
         )
     )
-    active_client = client
-    active_client.replay = replay
-    monkeypatch.setattr(
-        runner_module.recording_module, "KitaruAPIClient", lambda: active_client
-    )
-    monkeypatch.setenv("KITARU_REPLAY_ID", str(replay.id))
-    wrapped: list[SdkMcpTool[Any]] = []
-
-    def factory(**kwargs: Any) -> dict[str, Any]:
-        wrapped.extend(kwargs["tools"])
-        return {"type": "sdk", "name": kwargs["name"], "instance": object()}
-
-    async def query(**_: Any) -> AsyncIterator[ResultMessage]:
-        yield _terminal()
-
-    monkeypatch.setattr(runner_module, "create_sdk_mcp_server", factory)
-    monkeypatch.setattr(runner_module, "sdk_query", query)
-    await anext(
-        KitaruClaudeRunner(agent_id=uuid.uuid4()).query(
-            prompt="hello",
-            options=ClaudeAgentOptions(tools=[]),
-            replayable_servers=[_server("support", original)],
-        )
+    wrapped, _, _ = await bind_replay_tools(
+        monkeypatch,
+        replay=replay,
+        servers=[_server("support", original)],
+        client=client,
     )
     first = asyncio.ensure_future(wrapped[0].handler({"q": 1}))
     await entered.wait()
@@ -506,33 +459,10 @@ async def test_parallel_same_named_tools_keep_qualified_policies_isolated(
             for server in ("first", "second")
         },
     )
-    replay = _replay(policy)
-    client = FakeClient()
-    client.replay = replay
-    monkeypatch.setattr(
-        runner_module.recording_module, "KitaruAPIClient", lambda: client
-    )
-    monkeypatch.setenv("KITARU_REPLAY_ID", str(replay.id))
-    wrapped: list[SdkMcpTool[Any]] = []
-
-    def factory(**kwargs: Any) -> dict[str, Any]:
-        wrapped.extend(kwargs["tools"])
-        return {"type": "sdk", "name": kwargs["name"], "instance": object()}
-
-    async def query(**_: Any) -> AsyncIterator[ResultMessage]:
-        yield _terminal()
-
-    monkeypatch.setattr(runner_module, "create_sdk_mcp_server", factory)
-    monkeypatch.setattr(runner_module, "sdk_query", query)
-    await anext(
-        KitaruClaudeRunner(agent_id=uuid.uuid4()).query(
-            prompt="hello",
-            options=ClaudeAgentOptions(tools=[]),
-            replayable_servers=[
-                _server("first", original),
-                _server("second", original),
-            ],
-        )
+    wrapped, _, _ = await bind_replay_tools(
+        monkeypatch,
+        replay=_replay(policy),
+        servers=[_server("first", original), _server("second", original)],
     )
 
     results = await asyncio.gather(
@@ -560,33 +490,11 @@ async def test_preflight_rejects_unsupported_targets_before_session_or_sdk(
         ("mcp__support__missing", LLMConfig(model="claude")),
     ]
     for target, config in unsupported:
-        client = FakeClient()
-        replay = _replay(_policy(target, config))
-        client.replay = replay
-        monkeypatch.setattr(
-            runner_module.recording_module,
-            "KitaruAPIClient",
-            lambda active=client: active,
+        await _assert_preflight_rejected(
+            monkeypatch,
+            replay=_replay(_policy(target, config)),
+            server=_server("support", original),
         )
-        monkeypatch.setenv("KITARU_REPLAY_ID", str(replay.id))
-        sdk_calls = 0
-
-        async def query(**_: Any) -> AsyncIterator[ResultMessage]:
-            nonlocal sdk_calls
-            sdk_calls += 1
-            yield _terminal()
-
-        monkeypatch.setattr(runner_module, "sdk_query", query)
-        with pytest.raises(UnsupportedReplayError):
-            await anext(
-                KitaruClaudeRunner(agent_id=uuid.uuid4()).query(
-                    prompt="hello",
-                    options=ClaudeAgentOptions(tools=[]),
-                    replayable_servers=[_server("support", original)],
-                )
-            )
-        assert sdk_calls == 0
-        assert client.sessions.created == []
 
 
 async def test_preflight_rejects_invalid_static_result_before_session_or_sdk(
@@ -610,32 +518,12 @@ async def test_preflight_rejects_invalid_static_result_before_session_or_sdk(
             ),
         )
     )
-    client = FakeClient()
-    client.replay = replay
-    monkeypatch.setattr(
-        runner_module.recording_module, "KitaruAPIClient", lambda: client
+    await _assert_preflight_rejected(
+        monkeypatch,
+        replay=replay,
+        server=_server("support", original),
+        match="text content blocks only",
     )
-    monkeypatch.setenv("KITARU_REPLAY_ID", str(replay.id))
-    sdk_calls = 0
-
-    async def query(**_: Any) -> AsyncIterator[ResultMessage]:
-        nonlocal sdk_calls
-        sdk_calls += 1
-        yield _terminal()
-
-    monkeypatch.setattr(runner_module, "sdk_query", query)
-
-    with pytest.raises(UnsupportedReplayError, match="text content blocks only"):
-        await anext(
-            KitaruClaudeRunner(agent_id=uuid.uuid4()).query(
-                prompt="hello",
-                options=ClaudeAgentOptions(tools=[]),
-                replayable_servers=[_server("support", original)],
-            )
-        )
-
-    assert sdk_calls == 0
-    assert client.sessions.created == []
 
 
 @pytest.mark.parametrize(
@@ -684,32 +572,13 @@ async def test_substitution_preflight_rejects_enabled_unwrapped_tools(
             ),
         )
     )
-    client = FakeClient()
-    client.replay = replay
-    monkeypatch.setattr(
-        runner_module.recording_module, "KitaruAPIClient", lambda: client
+    await _assert_preflight_rejected(
+        monkeypatch,
+        replay=replay,
+        server=_server("support", original),
+        options=options,
+        match=message,
     )
-    monkeypatch.setenv("KITARU_REPLAY_ID", str(replay.id))
-    sdk_calls = 0
-
-    async def query(**_: Any) -> AsyncIterator[ResultMessage]:
-        nonlocal sdk_calls
-        sdk_calls += 1
-        yield _terminal()
-
-    monkeypatch.setattr(runner_module, "sdk_query", query)
-
-    with pytest.raises(UnsupportedReplayError, match=message):
-        await anext(
-            KitaruClaudeRunner(agent_id=uuid.uuid4()).query(
-                prompt="hello",
-                options=options,
-                replayable_servers=[_server("support", original)],
-            )
-        )
-    assert sdk_calls == 0
-    assert client.sessions.created == []
-    assert client.close_count == 1
 
 
 @pytest.mark.parametrize(
@@ -748,35 +617,17 @@ async def test_substitution_preflight_rejects_explicit_topology_options(
             ),
         )
     )
-    client = FakeClient()
-    client.replay = replay
-    monkeypatch.setattr(
-        runner_module.recording_module, "KitaruAPIClient", lambda: client
-    )
-    monkeypatch.setenv("KITARU_REPLAY_ID", str(replay.id))
-    sdk_calls = 0
-
-    async def query(**_: Any) -> AsyncIterator[ResultMessage]:
-        nonlocal sdk_calls
-        sdk_calls += 1
-        yield _terminal()
-
-    monkeypatch.setattr(runner_module, "sdk_query", query)
     options = ClaudeAgentOptions(tools=[])
     for name, value in option_updates.items():
         setattr(options, name, value)
 
-    with pytest.raises(UnsupportedReplayError, match=message):
-        await anext(
-            KitaruClaudeRunner(agent_id=uuid.uuid4()).query(
-                prompt="hello",
-                options=options,
-                replayable_servers=[_server("support", original)],
-            )
-        )
-    assert sdk_calls == 0
-    assert client.sessions.created == []
-    assert client.close_count == 1
+    await _assert_preflight_rejected(
+        monkeypatch,
+        replay=replay,
+        server=_server("support", original),
+        options=options,
+        match=message,
+    )
 
 
 async def test_all_passthrough_replay_preserves_unwrapped_tool_options(

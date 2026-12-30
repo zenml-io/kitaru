@@ -13,10 +13,7 @@
 #  permissions and limitations under the License.
 """Client-side agent identity validation for the PydanticAI adapter."""
 
-import json
 import uuid
-from types import SimpleNamespace
-from typing import Any, ClassVar
 
 import pytest
 from pydantic_ai import Agent
@@ -24,71 +21,16 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 
-import kitaru_pydantic_ai.capability as capability_module
-from kitaru.api_models.v1.replay import (
-    BaselineEvaluationMode,
-    ReplayResponse,
-    ReplayStatus,
-)
-from kitaru.api_models.v1.replay_config import PassthroughConfig, ToolPolicy
+from kitaru.api_models.v1.replay_config import PassthroughConfig
 from kitaru_pydantic_ai import KitaruAgent
 
-
-class _FakeSessions:
-    def __init__(self, session_id: uuid.UUID) -> None:
-        self._session_id = session_id
-        self.created: list[Any] = []
-        self.updated: list[tuple[uuid.UUID, Any]] = []
-
-    async def create(self, request: Any) -> Any:
-        self.created.append(request)
-        return SimpleNamespace(id=self._session_id)
-
-    async def update(self, session_id: uuid.UUID, request: Any) -> None:
-        self.updated.append((session_id, request))
-
-    async def ingest_nodes(self, session_id: uuid.UUID, request: Any) -> list[Any]:
-        del session_id, request
-        return []
-
-
-class _FakeClient:
-    instances: ClassVar[list["_FakeClient"]] = []
-    next_replay: ClassVar[ReplayResponse | None] = None
-
-    def __init__(self, **_: Any) -> None:
-        self.session_id = uuid.uuid4()
-        self.sessions = _FakeSessions(self.session_id)
-        self.replay = type(self).next_replay
-        self.replays = SimpleNamespace(get=self._get_replay)
-        self.closed = False
-        type(self).instances.append(self)
-
-    async def _get_replay(self, replay_id: uuid.UUID) -> ReplayResponse:
-        assert self.replay is not None
-        assert replay_id == self.replay.id
-        return self.replay
-
-    async def close(self) -> None:
-        self.closed = True
+from ._helpers import FakeClient as _FakeClient
+from ._helpers import install_fake_client, replay_spec, set_replay
 
 
 @pytest.fixture(autouse=True)
 def _fake_client(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in (
-        "KITARU_API_KEY",
-        "KITARU_API_TOKEN",
-        "KITARU_API_URL",
-        "KITARU_AGENT_ID",
-        "KITARU_TASK_ID",
-        "KITARU_TASK_INPUTS",
-        "KITARU_SESSION_NAME",
-        "KITARU_REPLAY_ID",
-    ):
-        monkeypatch.delenv(name, raising=False)
-    _FakeClient.instances.clear()
-    _FakeClient.next_replay = None
-    monkeypatch.setattr(capability_module, "KitaruAPIClient", _FakeClient)
+    install_fake_client(monkeypatch)
 
 
 def _forbid_model_call(_: list[ModelMessage], __: AgentInfo) -> ModelResponse:
@@ -162,27 +104,7 @@ async def test_standalone_run_accepts_agent_version_id_without_agent_id() -> Non
 async def test_worker_replay_without_agent_id_succeeds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    now = capability_module.datetime.now(capability_module.UTC)
-    replay = ReplayResponse(
-        id=uuid.uuid4(),
-        job_id=uuid.uuid4(),
-        experiment_run_id=None,
-        baseline_session_id=uuid.uuid4(),
-        result_session_id=None,
-        override=None,
-        tool_policy=ToolPolicy(default=PassthroughConfig(), tools={}),
-        evaluators=[],
-        evaluate_baselines=False,
-        baseline_evaluation_mode=BaselineEvaluationMode.NONE,
-        status=ReplayStatus.PENDING,
-        error=None,
-        created=now,
-        updated=now,
-    )
-    _FakeClient.next_replay = replay
-    monkeypatch.setenv("KITARU_TASK_ID", str(uuid.uuid4()))
-    monkeypatch.setenv("KITARU_TASK_INPUTS", json.dumps("replayed prompt"))
-    monkeypatch.setenv("KITARU_REPLAY_ID", str(replay.id))
+    set_replay(monkeypatch, replay_spec(PassthroughConfig()))
 
     def model(_: list[ModelMessage], __: AgentInfo) -> ModelResponse:
         return ModelResponse(parts=[TextPart("replayed")])

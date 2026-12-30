@@ -6,6 +6,7 @@
 - Read `LANGFUSE_BASE_URL` or `LANGFUSE_HOST` for error messages, strip credentials, query strings, and fragments, and fall back to `the configured host` when the value is not a usable http or https URL.
 - Map Langfuse 403, 404, 429, 5xx, and response timeouts to distinct host-specific messages. A 404 also says self-hosted Langfuse must be 4.59.0 or later.
 - Keep upstream response bodies out of unmapped import errors, and write the original exception type and message to worker stderr.
+- Simplify internal text-selector lookup, event-type matching, and node-tree validation without changing import behavior.
 
 ### Release context
 

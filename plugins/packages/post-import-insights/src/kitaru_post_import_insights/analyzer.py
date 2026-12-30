@@ -46,7 +46,7 @@ DEFAULT_OPENAI_REASONING_EFFORT = "low"
 SESSION_PREFETCH_WINDOW = 4
 
 
-def _get_session_provider(item: SessionWithNodesResponse) -> str | None:
+def get_session_provider(item: SessionWithNodesResponse) -> str | None:
     """Return a clean provider label for one session, or 'recorded' for live runs."""
     imported = _get_provider(item.session.imported_from)
     if imported is not None:
@@ -63,7 +63,7 @@ def _get_context(
 ) -> InsightGenerationContext:
     """Derive the identity available on the first normalized analyzer session."""
     import_id = first.session.import_id
-    provider = _get_session_provider(first)
+    provider = get_session_provider(first)
     return InsightGenerationContext(
         agent_id=first.session.agent_id,
         agent_name=agent_name,
@@ -94,7 +94,7 @@ def _narrow_source_import(
     return source
 
 
-async def _lookup_agent_name(client: KitaruAPIClient, agent_id: UUID) -> str | None:
+async def lookup_agent_name(client: KitaruAPIClient, agent_id: UUID) -> str | None:
     """Fetch the agent's display name, or None when the lookup fails."""
     try:
         agent = await client.agents.get(agent_id)
@@ -106,7 +106,7 @@ async def _lookup_agent_name(client: KitaruAPIClient, agent_id: UUID) -> str | N
     return agent.name if 0 < len(agent.name) <= MAX_NAME_LENGTH else None
 
 
-def _get_server_url(client: KitaruAPIClient) -> str | None:
+def get_server_url(client: KitaruAPIClient) -> str | None:
     """Return the client's resolved server URL when it fits the context bounds."""
     server_url = client.base_url.rstrip("/")
     return server_url if 0 < len(server_url) <= MAX_SERVER_URL_LENGTH else None
@@ -219,12 +219,12 @@ async def _analyze_sessions(
             ) as sessions,
         ):
             async for normalized in sessions:
-                session_provider = _get_session_provider(normalized)
+                session_provider = get_session_provider(normalized)
                 if context is None:
                     context = _get_context(
                         normalized,
                         agent_name=agent_name,
-                        server_url=_get_server_url(client),
+                        server_url=get_server_url(client),
                     )
                     source_import = context.source_import
                     shared_provider = session_provider
@@ -237,7 +237,7 @@ async def _analyze_sessions(
                 profiler.consume(normalized)
                 del normalized
             if context is not None and agent_name is None:
-                agent_name = await _lookup_agent_name(client, context.agent_id)
+                agent_name = await lookup_agent_name(client, context.agent_id)
         profiling = profiler.finish()
     if context is None:
         return []

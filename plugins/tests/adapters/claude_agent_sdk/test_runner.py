@@ -9,7 +9,6 @@ import logging
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import replace
-from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
@@ -24,13 +23,7 @@ from claude_agent_sdk import (
 )
 
 import kitaru_claude_agent_sdk.runner as runner_module
-from kitaru.api_models.v1.replay import (
-    BaselineEvaluationMode,
-    ReplayResponse,
-    ReplayStatus,
-)
 from kitaru.api_models.v1.replay_config import (
-    PassthroughConfig,
     ReplayOverride,
     StaticConfig,
     ToolPolicy,
@@ -43,6 +36,7 @@ from kitaru_claude_agent_sdk import (
 )
 from kitaru_claude_agent_sdk.recording import ROOT_EXTERNAL_ID
 
+from .._helpers import make_replay_response as _replay
 from .conftest import FakeClient, nodes
 
 
@@ -58,30 +52,6 @@ def _terminal(result: str = "done") -> ResultMessage:
         usage={"input_tokens": 7, "output_tokens": 3},
         result=result,
         uuid=f"result-{result}",
-    )
-
-
-def _replay(
-    *,
-    override: ReplayOverride | None = None,
-    tool_policy: ToolPolicy | None = None,
-) -> ReplayResponse:
-    now = datetime.now(UTC)
-    return ReplayResponse(
-        id=uuid.uuid4(),
-        job_id=uuid.uuid4(),
-        experiment_run_id=None,
-        baseline_session_id=uuid.uuid4(),
-        result_session_id=None,
-        override=override,
-        tool_policy=tool_policy or ToolPolicy(default=PassthroughConfig(), tools={}),
-        evaluators=[],
-        evaluate_baselines=False,
-        baseline_evaluation_mode=BaselineEvaluationMode.NONE,
-        status=ReplayStatus.PENDING,
-        error=None,
-        created=now,
-        updated=now,
     )
 
 
@@ -250,11 +220,8 @@ async def test_replay_uses_recorded_input_and_supported_overrides(
             model={"old-model": "candidate-model"},
         )
     )
-    client = FakeClient()
+    client = _use_client(monkeypatch)
     client.replay = replay
-    monkeypatch.setattr(
-        runner_module.recording_module, "KitaruAPIClient", lambda: client
-    )
     monkeypatch.setenv("KITARU_REPLAY_ID", str(replay.id))
     options = ClaudeAgentOptions(system_prompt="old", model="old-model")
     terminal = _terminal()
@@ -279,11 +246,8 @@ async def test_prompt_override_is_recorded_on_the_root_span(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     replay = _replay(override=ReplayOverride(prompt="candidate prompt"))
-    client = FakeClient()
+    client = _use_client(monkeypatch)
     client.replay = replay
-    monkeypatch.setattr(
-        runner_module.recording_module, "KitaruAPIClient", lambda: client
-    )
     monkeypatch.setenv("KITARU_REPLAY_ID", str(replay.id))
     fake = FakeQuery([_terminal()])
     monkeypatch.setattr(runner_module, "sdk_query", fake)
@@ -302,11 +266,8 @@ async def test_prompt_override_is_recorded_on_the_root_span(
 async def test_task_bound_query_uses_resolved_task_input(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = FakeClient()
+    client = _use_client(monkeypatch)
     client.task_inputs = {"request": "refund", "priority": 2}
-    monkeypatch.setattr(
-        runner_module.recording_module, "KitaruAPIClient", lambda: client
-    )
     monkeypatch.setenv("KITARU_TASK_ID", str(uuid.uuid4()))
     fake = FakeQuery([_terminal()])
     monkeypatch.setattr(runner_module, "sdk_query", fake)
@@ -383,11 +344,8 @@ async def test_replay_preflight_rejects_unsupported_options_before_invocation(
     message: str,
 ) -> None:
     replay = _replay(override=override)
-    client = FakeClient()
+    client = _use_client(monkeypatch)
     client.replay = replay
-    monkeypatch.setattr(
-        runner_module.recording_module, "KitaruAPIClient", lambda: client
-    )
     monkeypatch.setenv("KITARU_REPLAY_ID", str(replay.id))
     fake = FakeQuery([])
     monkeypatch.setattr(runner_module, "sdk_query", fake)
@@ -438,11 +396,8 @@ async def test_rejects_non_passthrough_policy_before_invocation(
             tools={},
         )
     )
-    client = FakeClient()
+    client = _use_client(monkeypatch)
     client.replay = replay
-    monkeypatch.setattr(
-        runner_module.recording_module, "KitaruAPIClient", lambda: client
-    )
     monkeypatch.setenv("KITARU_REPLAY_ID", str(replay.id))
     fake = FakeQuery([])
     monkeypatch.setattr(runner_module, "sdk_query", fake)
@@ -474,11 +429,8 @@ async def test_native_error_stays_primary_when_recording_finalization_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     native = RuntimeError("native failure")
-    client = FakeClient()
+    client = _use_client(monkeypatch)
     client.update_error = OSError("recording unavailable")
-    monkeypatch.setattr(
-        runner_module.recording_module, "KitaruAPIClient", lambda: client
-    )
     fake = FakeQuery([], error=native)
     monkeypatch.setattr(runner_module, "sdk_query", fake)
 
@@ -494,11 +446,8 @@ async def test_terminal_recording_error_retains_native_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     terminal = _terminal()
-    client = FakeClient()
+    client = _use_client(monkeypatch)
     client.update_error = OSError("recording unavailable")
-    monkeypatch.setattr(
-        runner_module.recording_module, "KitaruAPIClient", lambda: client
-    )
     fake = FakeQuery([terminal])
     monkeypatch.setattr(runner_module, "sdk_query", fake)
 
@@ -576,11 +525,8 @@ async def test_aclosing_after_consumer_error_cleans_up(
 async def test_consumer_abort_logs_a_finalization_failure_it_cannot_attach(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    client = FakeClient()
+    client = _use_client(monkeypatch)
     client.update_error = OSError("recording unavailable")
-    monkeypatch.setattr(
-        runner_module.recording_module, "KitaruAPIClient", lambda: client
-    )
     fake = FakeQuery([SystemMessage(subtype="init", data={}), _terminal()])
     monkeypatch.setattr(runner_module, "sdk_query", fake)
 
@@ -607,10 +553,7 @@ async def test_consumer_abort_logs_a_finalization_failure_it_cannot_attach(
 async def test_consumer_abort_logs_a_claude_close_failure_it_cannot_attach(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    client = FakeClient()
-    monkeypatch.setattr(
-        runner_module.recording_module, "KitaruAPIClient", lambda: client
-    )
+    client = _use_client(monkeypatch)
     fake = FakeQuery(
         [SystemMessage(subtype="init", data={}), _terminal()],
         close_error=OSError("claude subprocess would not close"),

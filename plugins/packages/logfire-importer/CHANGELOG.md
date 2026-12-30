@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Inline single-caller query client construction and remove redundant attribute pass-through helper without changing import behavior.
+
 ## 0.5.1 - 2026-11-30
 
 - Support Logfire 6.

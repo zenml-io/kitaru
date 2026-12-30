@@ -276,12 +276,10 @@ class _PayloadBudget:
     max_depth: int
     items: int = 0
     bytes: int = 0
-    truncated: bool = False
     truncation_count: int = 0
 
     def record_truncation(self) -> None:
         """Record one rejected traversal step."""
-        self.truncated = True
         self.truncation_count += 1
 
     def consume(self, value: Any, *, depth: int) -> bool:
@@ -300,13 +298,6 @@ class _PayloadBudget:
             return False
         self.items += 1
         self.bytes += size
-        return True
-
-    def can_enter(self, size: int) -> bool:
-        """Reject a container whose immediate children exceed the remaining budget."""
-        if size > self.max_items - self.items:
-            self.record_truncation()
-            return False
         return True
 
     def can_consume_container(self, size: int) -> bool:
@@ -463,8 +454,6 @@ def _normalize_observed(
     if isinstance(value, uuid.UUID):
         return str(value), True
     if isinstance(value, (list, tuple)):
-        if not budget.can_enter(len(value)):
-            return None, False
         normalized: list[Any] = []
         complete = True
         for item in value:
@@ -473,8 +462,6 @@ def _normalize_observed(
             complete = complete and available
         return normalized, complete
     if isinstance(value, dict):
-        if not budget.can_enter(len(value)):
-            return None, False
         if not all(isinstance(key, str) for key in value):
             return None, False
         normalized_dict: dict[str, Any] = {}
@@ -581,8 +568,7 @@ def _collect_text_parts(
         if isinstance(current, str):
             texts.append(current)
         elif isinstance(current, list):
-            if budget.can_enter(len(current)):
-                stack.extend((item, depth + 1) for item in reversed(current))
+            stack.extend((item, depth + 1) for item in reversed(current))
         elif isinstance(current, dict):
             discriminator = current.get("type")
             if isinstance(discriminator, str) and discriminator in {
@@ -596,8 +582,7 @@ def _collect_text_parts(
             children = [
                 current[key] for key in ("content", "parts", "text") if key in current
             ]
-            if budget.can_enter(len(children)):
-                stack.extend((item, depth + 1) for item in reversed(children))
+            stack.extend((item, depth + 1) for item in reversed(children))
     return texts
 
 
@@ -610,8 +595,7 @@ def _get_user_messages(value: Any, budget: _PayloadBudget) -> list[str]:
         if not budget.consume(current, depth=depth):
             continue
         if isinstance(current, list):
-            if budget.can_enter(len(current)):
-                stack.extend((item, depth + 1) for item in reversed(current))
+            stack.extend((item, depth + 1) for item in reversed(current))
             continue
         if not isinstance(current, dict):
             continue
@@ -630,8 +614,7 @@ def _get_user_messages(value: Any, budget: _PayloadBudget) -> list[str]:
                     )
             continue
         keys = sorted(key for key in current if isinstance(key, str) and key != "role")
-        if budget.can_enter(len(keys)):
-            stack.extend((current[key], depth + 1) for key in reversed(keys))
+        stack.extend((current[key], depth + 1) for key in reversed(keys))
     return messages
 
 
@@ -800,8 +783,6 @@ def _count_output_tool_requests(
             if not isinstance(current, (list, dict)):
                 return None
             if isinstance(current, list):
-                if not budget.can_enter(len(current)):
-                    return None
                 stack.extend((item, depth + 1, in_parts) for item in current)
             elif in_parts:
                 if current.get("type") not in ("text", "tool_call", "tool_result"):
@@ -1063,18 +1044,15 @@ def _get_contributions(
 
 
 def _build_categorical(
-    values: Counter[str] | LabelCounts,
+    values: LabelCounts,
     *,
     unit: str,
     highlight_top_tone: Tone | None = None,
 ) -> CategoricalArtifact | StatGridArtifact:
     """Build categorical data with deterministic count and label ordering."""
-    ordered = (
-        values.top()
-        if isinstance(values, LabelCounts)
-        else sorted(values.items(), key=lambda item: (-item[1], item[0]))
+    return build_categorical(
+        values.top(), unit=unit, highlight_top_tone=highlight_top_tone
     )
-    return build_categorical(ordered, unit=unit, highlight_top_tone=highlight_top_tone)
 
 
 def _build_signal_artifacts(

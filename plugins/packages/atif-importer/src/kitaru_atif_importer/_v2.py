@@ -394,6 +394,24 @@ def parse_v2_records(
             return None
         return format_v2_external_id(traj_id, source_id=source_id, namespace=namespace)
 
+    def get_record_trajectory_id(
+        record: dict[str, Any], line_no: int, kind: str
+    ) -> str | None:
+        traj_id_raw = record.get("trajectory_id")
+        if isinstance(traj_id_raw, str) and traj_id_raw.strip():
+            return traj_id_raw
+        orphan_failures.append(
+            make_import_failure(
+                failure_line(line_no),
+                annotate_error(
+                    line_no,
+                    f"Invalid ATIF v2.0 {kind}: trajectory_id must be "
+                    "a nonempty string",
+                ),
+            )
+        )
+        return None
+
     if not records:
         yield make_import_failure(
             failure_line(1), "Invalid ATIF v2.0 document: empty document"
@@ -534,20 +552,9 @@ def parse_v2_records(
             continue
 
         if rec_type == "trajectory":
-            traj_id_raw = record.get("trajectory_id")
-            if not isinstance(traj_id_raw, str) or not traj_id_raw.strip():
-                orphan_failures.append(
-                    make_import_failure(
-                        failure_line(line_no),
-                        annotate_error(
-                            line_no,
-                            "Invalid ATIF v2.0 trajectory: trajectory_id must be "
-                            "a nonempty string",
-                        ),
-                    )
-                )
+            traj_id = get_record_trajectory_id(record, line_no, "trajectory")
+            if traj_id is None:
                 continue
-            traj_id = traj_id_raw
             if traj_id in buffers:
                 if buffers[traj_id].error is None:
                     buffers[traj_id].error = (
@@ -623,26 +630,16 @@ def parse_v2_records(
             continue
 
         if rec_type == "step":
-            traj_id_raw = record.get("trajectory_id")
-            if not isinstance(traj_id_raw, str) or not traj_id_raw.strip():
-                orphan_failures.append(
-                    make_import_failure(
-                        failure_line(line_no),
-                        annotate_error(
-                            line_no,
-                            "Invalid ATIF v2.0 step: trajectory_id must be "
-                            "a nonempty string",
-                        ),
-                    )
-                )
+            traj_id = get_record_trajectory_id(record, line_no, "step")
+            if traj_id is None:
                 continue
-            buf = buffers.get(traj_id_raw)
+            buf = buffers.get(traj_id)
             if buf is None:
-                if traj_id_raw in premature_steps:
-                    first_step_line, count = premature_steps[traj_id_raw]
-                    premature_steps[traj_id_raw] = (first_step_line, count + 1)
+                if traj_id in premature_steps:
+                    first_step_line, count = premature_steps[traj_id]
+                    premature_steps[traj_id] = (first_step_line, count + 1)
                 else:
-                    premature_steps[traj_id_raw] = (line_no, 1)
+                    premature_steps[traj_id] = (line_no, 1)
                 continue
             if buf.error is not None:
                 continue

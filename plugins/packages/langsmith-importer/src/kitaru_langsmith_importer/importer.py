@@ -84,14 +84,6 @@ _FRAMEWORK_PATTERNS = (
 )
 
 
-@dataclass(frozen=True, slots=True)
-class _TextMatch:
-    """Text selected from a provider payload."""
-
-    selector: str
-    text: str
-
-
 def _child_selector(selector: str, key: str | int) -> str:
     """Append a child token to an RFC 6901 JSON Pointer."""
     token = str(key).replace("~", "~0").replace("/", "~1")
@@ -134,13 +126,12 @@ def _role(value: dict[str, Any]) -> str | None:
 
 def _content_match(
     value: Any, selector: str = "", depth: int = 0, *, visible_output_only: bool = False
-) -> _TextMatch | None:
-    """Return one scalar text value and its selector."""
+) -> str | None:
+    """Return one scalar text value's selector."""
     if depth > 8:
         return None
     if isinstance(value, str):
-        text = value.strip()
-        return _TextMatch(selector, text) if text else None
+        return selector if value.strip() else None
     if isinstance(value, list):
         matches = [
             match
@@ -196,8 +187,8 @@ def _message_matches(
     depth: int = 0,
     *,
     visible_output_only: bool = False,
-) -> list[_TextMatch]:
-    """Return text matches for one nested message role."""
+) -> list[str]:
+    """Return text selectors for one nested message role."""
     if depth > 12:
         return []
     if isinstance(value, list):
@@ -225,7 +216,7 @@ def _message_matches(
                 )
             ):
                 return [match]
-    matches: list[_TextMatch] = []
+    matches: list[str] = []
     for key, child in value.items():
         matches.extend(
             _message_matches(
@@ -243,7 +234,7 @@ def _input_text_selector(value: Any) -> str | None:
     """Return the primary user input selector."""
     messages = _message_matches(value, "user")
     if messages:
-        return messages[-1].selector
+        return messages[-1]
     if isinstance(value, str):
         return "" if value.strip() else None
     if isinstance(value, dict):
@@ -251,7 +242,7 @@ def _input_text_selector(value: Any) -> str | None:
             if key in value and (
                 match := _content_match(value[key], _child_selector("", key))
             ):
-                return match.selector
+                return match
     return None
 
 
@@ -259,28 +250,26 @@ def _output_text_selector(value: Any) -> str | None:
     """Return the primary assistant output selector."""
     messages = _message_matches(value, "assistant", visible_output_only=True)
     if messages:
-        return messages[-1].selector
+        return messages[-1]
     if isinstance(value, str):
         return "" if value.strip() else None
     if isinstance(value, dict):
         for key in ("answer", "result", "response", "output", "text", "content"):
             if key in value and (
                 match := _content_match(
-                    value[key],
-                    _child_selector("", key),
-                    visible_output_only=True,
+                    value[key], _child_selector("", key), visible_output_only=True
                 )
             ):
-                return match.selector
+                return match
     return None
 
 
-def _system_prompt_match(value: Any) -> _TextMatch | None:
-    """Return the latest system prompt and its selector."""
+def _system_prompt_match(value: Any) -> str | None:
+    """Return the latest system prompt selector."""
     messages = _message_matches(value, "system")
     if messages:
         return messages[-1]
-    found: list[_TextMatch] = []
+    found: list[str] = []
 
     def _collect(item: Any, selector: str = "", depth: int = 0) -> None:
         if depth > 12:
@@ -327,14 +316,14 @@ def _reasoning_selectors(value: Any) -> list[str]:
                         item[key], _child_selector(selector, key), depth + 1
                     )
                 ):
-                    found.append(match.selector)
+                    found.append(match)
         for key in ("reasoning", "reasoning_content", "thinking", "thought"):
             if key in item and (
                 match := _content_match(
                     item[key], _child_selector(selector, key), depth + 1
                 )
             ):
-                found.append(match.selector)
+                found.append(match)
         for key, child in item.items():
             _collect(child, _child_selector(selector, key), depth + 1)
 
@@ -375,10 +364,7 @@ def _populate_node_fields(nodes: list[ImportedNode]) -> None:
         node.input_text_selector = _input_text_selector(node.inputs)
         node.output_text_selector = _output_text_selector(node.outputs)
         if node.node_type is NodeType.LLM_CALL:
-            system_prompt = _system_prompt_match(node.inputs)
-            node.system_prompt_selector = (
-                system_prompt.selector if system_prompt is not None else None
-            )
+            node.system_prompt_selector = _system_prompt_match(node.inputs)
             node.reasoning_selectors = _reasoning_selectors(node.outputs)
 
 
@@ -725,19 +711,13 @@ def _build_node_tree(
 ) -> list[ImportedNode]:
     """Build and validate one imported node forest."""
     external_ids = [node.external_id for node, _ in nodes_with_parents]
-    if any(value is None for value in external_ids):
-        raise InvalidImport("The imported node graph contains a missing external id")
     if len(external_ids) != len(set(external_ids)):
         raise InvalidImport("The imported node graph contains duplicate external ids")
-    converted = {
-        node.external_id: node
-        for node, _ in nodes_with_parents
-        if node.external_id is not None
-    }
+    converted = {node.external_id: node for node, _ in nodes_with_parents}
     parents = {
         node.external_id: parent
         for node, parent in nodes_with_parents
-        if node.external_id is not None and parent in converted
+        if parent in converted
     }
     depths: dict[str, int] = {}
     for external_id in converted:
@@ -768,8 +748,6 @@ def _build_node_tree(
             converted[parent].children.append(node)
         else:
             roots.append(node)
-    if nodes_with_parents and not roots:
-        raise InvalidImport("The imported node graph contains no root node")
     return roots
 
 

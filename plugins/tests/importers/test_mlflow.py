@@ -25,9 +25,11 @@ import pytest
 from kitaru.api_models.v1.imports import ImportFailure
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
-from kitaru.task.importer import ImportedNode, ImportedSession, flatten_nodes
+from kitaru.task.importer import ImportedSession, flatten_nodes
 from kitaru_mlflow_importer.importer import InvalidImport, MlflowTraceImporter, importer
 from kitaru_mlflow_importer.importer import parse as unified_parse
+
+from ._helpers import flatten
 
 FIXTURE = Path(__file__).parent / "fixtures" / "mlflow" / "3.16.1" / "traces.json"
 START_NS = 1_790_000_000_000_000_000
@@ -54,11 +56,6 @@ def sessions_by_id(
     return {
         item.external_id: item for item in items if isinstance(item, ImportedSession)
     }
-
-
-def flatten(nodes: list[ImportedNode]) -> list[ImportedNode]:
-    """Flatten imported nodes depth-first."""
-    return [node for root in nodes for node in (root, *flatten(root.children))]
 
 
 def encoded(value: Any) -> str:

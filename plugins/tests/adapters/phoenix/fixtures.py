@@ -92,7 +92,6 @@ class _FakeSpans:
         limit: int,
     ) -> list[dict[str, Any]]:
         self._fake.project_identifiers.append(project_identifier)
-        self._fake.limits.append(limit)
         if trace_ids is not None:
             batch = list(trace_ids)
             self._fake.batches.append(batch)
@@ -140,7 +139,6 @@ class FakePhoenix:
         self.requested: list[str] = []
         self.batches: list[list[str]] = []
         self.project_identifiers: list[str] = []
-        self.limits: list[int] = []
         self.events: list[str] = []
         self.list_pages: list[ListPage] = []
         self.list_windows: list[tuple[datetime | None, datetime | None]] = []
