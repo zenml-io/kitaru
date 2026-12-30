@@ -14,7 +14,7 @@ from scripts.release_units import (
     build_plugin_checks,
     build_plugin_matrix,
     default_requirements,
-    format_inventory,
+    format_units,
     load_inventory,
     parse_package_tag,
     prepare_core_development_reset,
@@ -615,7 +615,7 @@ def test_inventory_rejects_stale_server_default_versions(
 
 def test_text_and_json_outputs_contain_the_same_unit_identities() -> None:
     inventory = load_inventory()
-    text_output = format_inventory(inventory)
+    text_output = format_units(inventory.units)
     json_output = json.loads(inventory.to_json())
 
     assert json_output["schema_version"] == 1

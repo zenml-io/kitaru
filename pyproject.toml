@@ -200,9 +200,6 @@ select = [
 # Tests may omit docstrings (D1xx), but any docstring they do have must still
 # follow the Google formatting rules (D2xx and up).
 "tests/**" = ["D1"]
-# Test doubles whose methods only mirror the real ADK surface; class-level
-# docstrings already say what each fake stands in for.
-"scripts/google_adk_fakes.py" = ["D1"]
 # Production signatures are mandatory; fixture/callback and standalone script
 # signatures retain their own contracts. This also covers future support folders.
 "!src/**" = [

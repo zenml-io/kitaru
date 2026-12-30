@@ -143,10 +143,8 @@ def test_trace_generator_extracts_the_instrumented_run_trace_id() -> None:
     assert _get_trace_id(Result()) == "0123456789abcdef0123456789abcdef"
 
 
-def test_checked_in_export_omits_source_instance_identifiers() -> None:
-    """Keep the public trace graph while removing private source metadata."""
-    documents = [json.loads(line) for line in TRACE_PATH.read_text().splitlines()]
-    forbidden = {
+_FORBIDDEN_EXPORT_FIELDS = frozenset(
+    {
         "gen_ai.agent.call.id",
         "gen_ai.conversation.id",
         "gen_ai.response.id",
@@ -157,27 +155,26 @@ def test_checked_in_export_omits_source_instance_identifiers() -> None:
         "usagePricingTierId",
         "usagePricingTierName",
     }
+)
+
+
+def test_checked_in_export_omits_source_instance_identifiers() -> None:
+    """Keep the public trace graph while removing private source metadata."""
+    documents = [json.loads(line) for line in TRACE_PATH.read_text().splitlines()]
     present: set[str] = set()
+    strings: set[str] = set()
     pending: list[object] = [documents]
     while pending:
         value = pending.pop()
         if isinstance(value, dict):
-            present.update(value.keys() & forbidden)
-            pending.extend(value.values())
-        elif isinstance(value, list):
-            pending.extend(value)
-    assert not present, present
-
-    strings: set[str] = set()
-    pending = [documents]
-    while pending:
-        value = pending.pop()
-        if isinstance(value, dict):
+            present.update(value.keys() & _FORBIDDEN_EXPORT_FIELDS)
             pending.extend(value.values())
         elif isinstance(value, list):
             pending.extend(value)
         elif isinstance(value, str):
             strings.add(value)
+    assert not present, present
+
     fixture_emails = {ticket.email for ticket in CASES}
     trace_emails = {
         email
@@ -189,19 +186,8 @@ def test_checked_in_export_omits_source_instance_identifiers() -> None:
 
 def test_trace_generator_removes_publicly_forbidden_metadata() -> None:
     """Keep regenerated exports inside the checked-in disclosure boundary."""
-    forbidden = {
-        "gen_ai.agent.call.id",
-        "gen_ai.conversation.id",
-        "gen_ai.response.id",
-        "htmlPath",
-        "modelId",
-        "projectId",
-        "service.instance.id",
-        "usagePricingTierId",
-        "usagePricingTierName",
-    }
-    assert forbidden <= REDACTED_EXPORT_FIELDS
-    document = {name: "private" for name in forbidden}
+    assert _FORBIDDEN_EXPORT_FIELDS <= REDACTED_EXPORT_FIELDS
+    document: dict[str, object] = {name: "private" for name in _FORBIDDEN_EXPORT_FIELDS}
     document["nested"] = [{"public_key": "credential", "safe": "value"}]
 
     assert _sanitize_export(document) == {"nested": [{"safe": "value"}]}

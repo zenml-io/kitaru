@@ -252,7 +252,10 @@ def _audit_command(section: dict[str, Any], context: str, field_name: str) -> li
     errors: list[str] = []
     try:
         command_parts = shlex.split(command)
-    except ValueError:
+    except ValueError as error:
+        errors.append(
+            f"{context}: {field_name}.command has invalid shell syntax: {error}"
+        )
         command_parts = []
     if any(SHELL_PLACEHOLDER_ASSIGNMENT_RE.fullmatch(part) for part in command_parts):
         errors.append(
@@ -268,15 +271,15 @@ def _audit_command(section: dict[str, Any], context: str, field_name: str) -> li
             f"{context}: {field_name}.command_paths must list the script path for "
             "cd ... && uv run python ... commands"
         )
-    if _is_llm_integration_manual_command(command) and not _command_sets_input(
-        command, "kitaru_ref"
+    if _is_llm_integration_manual_command(command_parts) and not _command_sets_input(
+        command_parts, "kitaru_ref"
     ):
         errors.append(
             f"{context}: {field_name}.command must pass "
             "-f kitaru_ref=<RELEASE_REF_OR_SHA> for llm-integration.yml"
         )
 
-    referenced_paths = set(_command_paths(command))
+    referenced_paths = set(_command_paths(command_parts))
     declared_command_paths: list[str] = []
     if command_paths is not None:
         if not _is_non_empty_string_list(command_paths):
@@ -500,8 +503,7 @@ def _requires_declared_command_paths(command: str) -> bool:
     return command.strip().startswith("cd ") and "uv run python" in command
 
 
-def _is_llm_integration_manual_command(command: str) -> bool:
-    parts = shlex.split(command)
+def _is_llm_integration_manual_command(parts: list[str]) -> bool:
     return (
         "gh" in parts
         and "workflow" in parts
@@ -510,8 +512,7 @@ def _is_llm_integration_manual_command(command: str) -> bool:
     )
 
 
-def _command_sets_input(command: str, input_name: str) -> bool:
-    parts = shlex.split(command)
+def _command_sets_input(parts: list[str], input_name: str) -> bool:
     for index, part in enumerate(parts):
         if part in {"-f", "--field"}:
             next_part = parts[index + 1] if index + 1 < len(parts) else ""
@@ -584,7 +585,7 @@ def _should_ignore_public_path(path: str) -> bool:
         "hero.png",
         "__init__.py",
     }
-    if path == "examples" or path.endswith("/README.md"):
+    if path == "examples":
         return True
     return any(path.endswith(suffix) for suffix in ignored_suffixes)
 
@@ -602,13 +603,8 @@ def _is_manifest_aware(docs_path: str, manifest_paths: dict[str, str]) -> bool:
     return False
 
 
-def _command_paths(command: str) -> set[str]:
+def _command_paths(parts: list[str]) -> set[str]:
     paths: set[str] = set()
-    try:
-        parts = shlex.split(command)
-    except ValueError:
-        return paths
-
     for part in parts:
         cleaned = _normalize_example_path(part)
         if cleaned.startswith(("examples/", "scripts/")):

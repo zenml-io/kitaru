@@ -85,11 +85,8 @@ def _wait_for_http(url: str, *, timeout_s: float = 90.0) -> None:
     raise TimeoutError(f"Timed out waiting for {url} ({last_error})")
 
 
-async def check_mlflow(
-    *, mlflow_version: str | None = None, require_live: bool = False
-) -> dict[str, Any]:
+async def check_mlflow(*, mlflow_version: str | None = None) -> dict[str, Any]:
     """Run an end-to-end trace smoke against a throwaway local MLflow server."""
-    del require_live
     mlflow = _import_plugin_module("mlflow")
     mlflow_api = _import_plugin_module("kitaru_mlflow_importer.api")
     mlflow_importer = _import_plugin_module("kitaru_mlflow_importer.importer")
@@ -197,10 +194,9 @@ async def check_mlflow(
 
 
 async def check_phoenix(
-    *, phoenix_image: str = DEFAULT_PHOENIX_IMAGE, require_live: bool = False
+    *, phoenix_image: str = DEFAULT_PHOENIX_IMAGE
 ) -> dict[str, Any]:
     """Run an end-to-end OTLP + REST smoke against a local Arize Phoenix container."""
-    del require_live
     otlp_exporter_mod = _import_plugin_module(
         "opentelemetry.exporter.otlp.proto.http.trace_exporter"
     )
@@ -789,12 +785,8 @@ def _build_parser() -> argparse.ArgumentParser:
 async def run_checks(args: argparse.Namespace) -> int:
     """Run requested importer smoke checks and return the process exit code."""
     runners: dict[str, Callable[[], Coroutine[Any, Any, dict[str, Any]]]] = {
-        "mlflow": lambda: check_mlflow(
-            mlflow_version=args.mlflow_version, require_live=args.require_live
-        ),
-        "phoenix": lambda: check_phoenix(
-            phoenix_image=args.phoenix_image, require_live=args.require_live
-        ),
+        "mlflow": lambda: check_mlflow(mlflow_version=args.mlflow_version),
+        "phoenix": lambda: check_phoenix(phoenix_image=args.phoenix_image),
         "langfuse": lambda: check_langfuse(require_live=args.require_live),
         "logfire": lambda: check_logfire(require_live=args.require_live),
         "braintrust": lambda: check_braintrust(require_live=args.require_live),

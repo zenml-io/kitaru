@@ -97,11 +97,6 @@ def _ticket_id(session: dict[str, Any]) -> str:
     return ticket_id
 
 
-def _write_test_evaluator(path: Path) -> None:
-    """Copy the test-only evaluator used by the deterministic smoke path."""
-    shutil.copyfile(EVALUATOR_FIXTURE_PATH, path)
-
-
 def _wait_for_worker(name: str, process: subprocess.Popen[str]) -> None:
     """Wait until the foreground worker has registered with the server."""
     deadline = time.monotonic() + 30
@@ -325,7 +320,7 @@ def test_quickstart_example_completes_import_to_cohorts(tmp_path: Path) -> None:
             )
 
             evaluator_path = tmp_path / "returns_policy.py"
-            _write_test_evaluator(evaluator_path)
+            shutil.copyfile(EVALUATOR_FIXTURE_PATH, evaluator_path)
             _cli(
                 "evaluator",
                 "test",

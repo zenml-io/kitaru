@@ -11,7 +11,6 @@ import hashlib
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import uuid
@@ -19,14 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from seed import await_job
-from stack import (
-    create_database,
-    drop_database,
-    ensure_postgres,
-    get_free_port,
-    start_server,
-    wait_for_health,
-)
+from stack import disposable_server_and_worker
 
 from kitaru.api_models.v1.agent import AgentCreateRequest
 from kitaru.api_models.v1.agent_version import AgentVersionCreateRequest, RunSpec
@@ -51,11 +43,8 @@ from kitaru.api_models.v1.session_node import (
     SessionNodeCreateRequest,
 )
 from kitaru.api_models.v1.session_run import SessionRunCreateRequest
-from kitaru.api_models.v1.task import TaskKind
-from kitaru.api_models.v1.worker import WorkerClaim, WorkerScope
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.task import get_task_inputs
-from kitaru.worker import Worker, WorkerConfig
 
 ARTIFACT = Path(__file__).with_suffix(".mjs").resolve()
 INPUTS = {
@@ -121,174 +110,144 @@ async def check(live_judge: bool) -> None:
     if node is None:
         raise RuntimeError("Node must be available on PATH")
     db_name = f"kitaru_ts_evaluator_{uuid.uuid4().hex[:10]}"
-    await ensure_postgres()
-    await create_database(db_name)
-    stop = asyncio.Event()
-    server = None
-    worker_task = None
     with tempfile.TemporaryDirectory(prefix="kitaru-ts-evaluator-") as temporary:
         directory = Path(temporary)
-        try:
-            port = get_free_port()
-            url = f"http://127.0.0.1:{port}"
-            server = start_server(db_name, port, directory / "server.log")
-            await wait_for_health(url, server, directory / "server.log")
-            os.environ["KITARU_API_URL"] = url
-            worker = Worker(
-                WorkerConfig(
-                    name="typescript-evaluator-check",
-                    scope=WorkerScope(
-                        claims=[WorkerClaim(kind=kind) for kind in TaskKind],
-                    ),
-                    concurrency=1,
-                    poll_interval=0.2,
-                    heartbeat_interval=0.5,
-                    blob_cache_root=directory / "blobs",
-                    payload_cache_root=directory / "payloads",
+        async with (
+            disposable_server_and_worker(
+                db_name=db_name,
+                directory=directory,
+                worker_name="typescript-evaluator-check",
+                auth_scheme="none",
+                poll_interval=0.2,
+                blob_cache_subdir="blobs",
+                payload_cache_subdir="payloads",
+                cleanup_caches=False,
+                cleanup_message=(
+                    "Cleaned up the temporary server, worker, database, and artifacts."
+                ),
+            ) as (url, _key),
+            KitaruAPIClient(base_url=url) as client,
+        ):
+            agent = await client.agents.create(
+                AgentCreateRequest(name="conversation-check")
+            )
+            agent_version = await client.agents.create_version(
+                agent.id,
+                AgentVersionCreateRequest(
+                    run_spec=RunSpec(
+                        command=(
+                            f'"{sys.executable}" "{Path(__file__).resolve()}" --agent'
+                        ),
+                        env={"CHECK_AGENT_ID": str(agent.id)},
+                        timeout_seconds=60,
+                    )
+                ),
+            )
+            job = await client.session_runs.create(
+                SessionRunCreateRequest(
+                    agent_version_id=agent_version.id, inputs=INPUTS
                 )
             )
-            worker_task = asyncio.create_task(worker.run(stop))
-            async with KitaruAPIClient(base_url=url) as client:
-                agent = await client.agents.create(
-                    AgentCreateRequest(name="conversation-check")
+            recorded = await await_job(client, job.id, "recording", 60)
+            assert recorded.status == JobStatus.COMPLETED, recorded.status
+            sessions = [session async for session in client.sessions.iter()]
+            assert len(sessions) == 1
+            baseline = sessions[0]
+            digest = hashlib.sha256(ARTIFACT.read_bytes()).hexdigest()
+            wrapper = (
+                "from pathlib import Path\n"
+                "from kitaru.task.typescript import run_typescript_evaluator\n"
+                "async def evaluate(session, **params):\n"
+                "    return await run_typescript_evaluator(session, "
+                f"artifact=Path({str(ARTIFACT)!r}), sha256={digest!r}, "
+                f"node={node!r}, params=params, timeout_seconds=90)\n"
+            )
+            blob = await client.blobs.upload(
+                wrapper.encode(), media_type="text/x-python", filename="evaluate.py"
+            )
+            evaluator = await client.evaluators.create(
+                EvaluatorCreateRequest(name="mastra-conversation")
+            )
+            version = await client.evaluators.create_version(
+                evaluator.id,
+                EvaluatorVersionCreateRequest(
+                    source=ScriptPluginSource(blob_id=blob.id, entrypoint="evaluate"),
+                    display_version="fixture-1",
+                ),
+            )
+            params = {"judge_model": "gpt-6-luna", "live_judge": live_judge}
+            config = EvaluatorConfig(
+                evaluator="mastra-conversation", version=1, params=params
+            )
+            replay = await client.replays.create(
+                ReplayCreateRequest(
+                    baseline_session_id=baseline.id,
+                    evaluators=[config],
+                    baseline_evaluation_mode=BaselineEvaluationMode.FORCE,
                 )
-                agent_version = await client.agents.create_version(
-                    agent.id,
-                    AgentVersionCreateRequest(
-                        run_spec=RunSpec(
-                            command=(
-                                f'"{sys.executable}" '
-                                f'"{Path(__file__).resolve()}" --agent'
-                            ),
-                            env={"CHECK_AGENT_ID": str(agent.id)},
-                            timeout_seconds=60,
+            )
+            assert replay.job_id is not None
+            completed = await await_job(
+                client, replay.job_id, "replay and evaluations", 240
+            )
+            assert completed.status == JobStatus.COMPLETED, completed.status
+            replay = await client.replays.get(replay.id)
+            rows = [row async for row in client.evaluations.iter()]
+            assert len(rows) == 4, len(rows)
+            assert {row.session_id for row in rows} == {
+                baseline.id,
+                replay.result_session_id,
+            }
+            assert {row.name for row in rows} == {
+                "complete_context",
+                "history_judge",
+            }
+            assert all(row.score == 1 and row.explanation for row in rows), [
+                (row.name, row.score, row.explanation) for row in rows
+            ]
+            assert all(
+                row.evaluator_version_id == version.id
+                and row.evaluator_params == params
+                for row in rows
+            )
+            failed = await client.evaluations.create(
+                EvaluationBatchCreateRequest(
+                    input_session_ids=[baseline.id],
+                    evaluators=[
+                        EvaluatorConfig(
+                            evaluator="mastra-conversation",
+                            version=1,
+                            params={"fail": True},
                         )
-                    ),
+                    ],
                 )
-                job = await client.session_runs.create(
-                    SessionRunCreateRequest(
-                        agent_version_id=agent_version.id, inputs=INPUTS
-                    )
-                )
-                recorded = await await_job(client, job.id, "recording", 60)
-                assert recorded.status == JobStatus.COMPLETED, recorded.status
-                sessions = [session async for session in client.sessions.iter()]
-                assert len(sessions) == 1
-                baseline = sessions[0]
-                digest = hashlib.sha256(ARTIFACT.read_bytes()).hexdigest()
-                wrapper = (
-                    "from pathlib import Path\n"
-                    "from kitaru.task.typescript import run_typescript_evaluator\n"
-                    "async def evaluate(session, **params):\n"
-                    "    return await run_typescript_evaluator(session, "
-                    f"artifact=Path({str(ARTIFACT)!r}), sha256={digest!r}, "
-                    f"node={node!r}, params=params, timeout_seconds=90)\n"
-                )
-                blob = await client.blobs.upload(
-                    wrapper.encode(), media_type="text/x-python", filename="evaluate.py"
-                )
-                evaluator = await client.evaluators.create(
-                    EvaluatorCreateRequest(name="mastra-conversation")
-                )
-                version = await client.evaluators.create_version(
-                    evaluator.id,
-                    EvaluatorVersionCreateRequest(
-                        source=ScriptPluginSource(
-                            blob_id=blob.id, entrypoint="evaluate"
-                        ),
-                        display_version="fixture-1",
-                    ),
-                )
-                params = {"judge_model": "gpt-6-luna", "live_judge": live_judge}
-                config = EvaluatorConfig(
-                    evaluator="mastra-conversation", version=1, params=params
-                )
-                replay = await client.replays.create(
-                    ReplayCreateRequest(
-                        baseline_session_id=baseline.id,
-                        evaluators=[config],
-                        baseline_evaluation_mode=BaselineEvaluationMode.FORCE,
-                    )
-                )
-                assert replay.job_id is not None
-                completed = await await_job(
-                    client, replay.job_id, "replay and evaluations", 240
-                )
-                assert completed.status == JobStatus.COMPLETED, completed.status
-                replay = await client.replays.get(replay.id)
-                rows = [row async for row in client.evaluations.iter()]
-                assert len(rows) == 4, len(rows)
-                assert {row.session_id for row in rows} == {
-                    baseline.id,
-                    replay.result_session_id,
-                }
-                assert {row.name for row in rows} == {
-                    "complete_context",
-                    "history_judge",
-                }
-                assert all(row.score == 1 and row.explanation for row in rows), [
-                    (row.name, row.score, row.explanation) for row in rows
-                ]
-                assert all(
-                    row.evaluator_version_id == version.id
-                    and row.evaluator_params == params
-                    for row in rows
-                )
-                failed = await client.evaluations.create(
-                    EvaluationBatchCreateRequest(
-                        input_session_ids=[baseline.id],
-                        evaluators=[
-                            EvaluatorConfig(
-                                evaluator="mastra-conversation",
-                                version=1,
-                                params={"fail": True},
-                            )
+            )
+            failed = await await_job(client, failed.id, "deliberate failure", 60)
+            assert failed.status == JobStatus.FAILED, failed.status
+            assert len([row async for row in client.evaluations.iter()]) == 4
+            print(
+                json.dumps(
+                    {
+                        "result": "passed",
+                        "judge": "gpt-6-luna" if live_judge else "mock",
+                        "live_judge_calls": 2 if live_judge else 0,
+                        "sessions": 2,
+                        "evaluations": 4,
+                        "artifact_sha256": digest,
+                        "provenance_verified": True,
+                        "failure_rows": 0,
+                        "results": [
+                            {
+                                "name": row.name,
+                                "score": row.score,
+                                "explanation": row.explanation,
+                            }
+                            for row in rows
                         ],
-                    )
+                    },
+                    indent=2,
                 )
-                failed = await await_job(client, failed.id, "deliberate failure", 60)
-                assert failed.status == JobStatus.FAILED, failed.status
-                assert len([row async for row in client.evaluations.iter()]) == 4
-                print(
-                    json.dumps(
-                        {
-                            "result": "passed",
-                            "judge": "gpt-6-luna" if live_judge else "mock",
-                            "live_judge_calls": 2 if live_judge else 0,
-                            "sessions": 2,
-                            "evaluations": 4,
-                            "artifact_sha256": digest,
-                            "provenance_verified": True,
-                            "failure_rows": 0,
-                            "results": [
-                                {
-                                    "name": row.name,
-                                    "score": row.score,
-                                    "explanation": row.explanation,
-                                }
-                                for row in rows
-                            ],
-                        },
-                        indent=2,
-                    )
-                )
-        finally:
-            stop.set()
-            if worker_task is not None:
-                try:
-                    await asyncio.wait_for(worker_task, timeout=15)
-                except TimeoutError:
-                    worker_task.cancel()
-                    await asyncio.gather(worker_task, return_exceptions=True)
-            if server is not None:
-                server.terminate()
-                try:
-                    server.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    server.kill()
-                    server.wait(timeout=10)
-            await drop_database(db_name)
-            print("Cleaned up the temporary server, worker, database, and artifacts.")
+            )
 
 
 if __name__ == "__main__":

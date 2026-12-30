@@ -25,17 +25,6 @@ from kitaru.server.api.app import create_app
 from kitaru.server.database.service import DatabaseService
 
 
-@pytest.mark.parametrize(
-    "outputs", [None, {}, {"text": None}, {"text": ""}, {"text": "   "}]
-)
-def test_mastra_demo_rejects_a_baseline_without_text(outputs: object) -> None:
-    """Do not replay a baseline that produced no usable final answer."""
-    demo = importlib.import_module("examples.typescript.mastra_support_triage.demo")
-
-    with pytest.raises(RuntimeError, match="baseline session"):
-        demo._require_nonempty_text(outputs)
-
-
 def _available_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))

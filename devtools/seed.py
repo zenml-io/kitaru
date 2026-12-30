@@ -2,23 +2,18 @@
 
 import argparse
 import asyncio
-import os
 import sys
 import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack
 from typing import TypeVar
 
 from simulation import build_session_inputs
 from stack import (
     RUN_DIR,
-    bootstrap_api_key,
-    create_database,
-    ensure_postgres,
-    get_free_port,
+    local_server,
     run_workers,
-    start_server,
-    wait_for_health,
 )
 from traces import (
     add_simulation_args,
@@ -132,28 +127,25 @@ async def _seed(args: argparse.Namespace) -> int:
     checks: list[tuple[str, bool]] = []
     stop_event = asyncio.Event()
     worker_tasks: list[asyncio.Task[None]] = []
-    server_proc = None
     config = config_from_args(args)
     db_name = args.db_name or f"kitaru_seed_{uuid.uuid4().hex[:8]}"
 
-    if args.base_url is None:
-        await ensure_postgres()
-        await create_database(db_name, drop_existing=True)
-        port = get_free_port()
-        base_url = f"http://127.0.0.1:{port}"
-        log_path = RUN_DIR / "seed-server.log"
-        print(f"Starting server at {base_url} (db {db_name}, log {log_path}) ...")
-        server_proc = start_server(db_name, port, log_path)
-        await wait_for_health(base_url, server_proc, log_path)
-        os.environ["KITARU_API_URL"] = base_url
-        api_key = await bootstrap_api_key(base_url)
-        if api_key is not None:
-            os.environ["KITARU_API_KEY"] = api_key
-    else:
-        base_url = args.base_url
-        os.environ["KITARU_API_URL"] = base_url
+    async with AsyncExitStack() as exit_stack:
+        await exit_stack.enter_async_context(
+            local_server(
+                base_url=args.base_url,
+                db_name=db_name,
+                log_filename="seed-server.log",
+                keep=args.keep,
+            )
+        )
 
-    try:
+        async def _stop_workers() -> None:
+            stop_event.set()
+            if worker_tasks:
+                await asyncio.wait(worker_tasks, timeout=10.0)
+
+        exit_stack.push_async_callback(_stop_workers)
         async with KitaruAPIClient() as client:
             print("Registering dummy agent and evaluators ...")
             agent_id, agent_version_id, evaluator_ids = await register_all(client)
@@ -299,19 +291,6 @@ async def _seed(args: argparse.Namespace) -> int:
             checks.append(("evaluations recorded", sum(counts.values()) > 0))
 
             return _finish(checks)
-    finally:
-        stop_event.set()
-        if worker_tasks:
-            await asyncio.wait(worker_tasks, timeout=10.0)
-        if server_proc is not None:
-            if args.keep:
-                print(
-                    f"Keeping server at {base_url} (pid {server_proc.pid}, "
-                    f"db {db_name})."
-                )
-                print(f"export KITARU_API_URL={base_url}")
-            else:
-                server_proc.terminate()
 
 
 def _finish(checks: list[tuple[str, bool]]) -> int:

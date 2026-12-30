@@ -91,3 +91,19 @@ def test_manual_command_rejects_shell_placeholder(audit_module: ModuleType) -> N
     )
 
     assert any("NAME=<value>" in error for error in errors)
+
+
+def test_audit_command_handles_malformed_shell_quotes(
+    audit_module: ModuleType,
+) -> None:
+    """Report a structured validation error instead of crashing on bad shell quotes."""
+    errors = audit_module._audit_command(
+        {
+            "status": "manual_only",
+            "command": 'uv run python "unterminated',
+        },
+        "entry 'demo'",
+        "coverage.live_provider",
+    )
+
+    assert any("invalid shell syntax" in error for error in errors)

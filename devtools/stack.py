@@ -5,10 +5,13 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 import signal
 import socket
 import subprocess
 import sys
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -321,6 +324,121 @@ async def run_workers(
         )
         tasks.append(asyncio.create_task(worker.run(stop_event)))
     return tasks
+
+
+@asynccontextmanager
+async def local_server(
+    *,
+    base_url: str | None,
+    db_name: str,
+    log_filename: str,
+    port: int | None = None,
+    keep: bool = False,
+) -> AsyncGenerator[str, None]:
+    """Target an existing server or manage a disposable local server process."""
+    server_proc: subprocess.Popen[bytes] | None = None
+    if base_url is None:
+        await ensure_postgres()
+        await create_database(db_name, drop_existing=True)
+        resolved_port = port or get_free_port()
+        resolved_url = f"http://127.0.0.1:{resolved_port}"
+        log_path = RUN_DIR / log_filename
+        print(f"Starting server at {resolved_url} (db {db_name}, log {log_path}) ...")
+        server_proc = start_server(db_name, resolved_port, log_path)
+        await wait_for_health(resolved_url, server_proc, log_path)
+        os.environ["KITARU_API_URL"] = resolved_url
+        api_key = await bootstrap_api_key(resolved_url)
+        if api_key is not None:
+            os.environ["KITARU_API_KEY"] = api_key
+    else:
+        resolved_url = base_url.rstrip("/")
+        os.environ["KITARU_API_URL"] = resolved_url
+
+    try:
+        yield resolved_url
+    finally:
+        if server_proc is not None:
+            if keep:
+                print(
+                    f"\nKeeping server at {resolved_url} (pid {server_proc.pid}, "
+                    f"db {db_name})."
+                )
+                print(f"export KITARU_API_URL={resolved_url}")
+            else:
+                server_proc.terminate()
+
+
+@asynccontextmanager
+async def disposable_server_and_worker(
+    *,
+    db_name: str,
+    directory: Path,
+    worker_name: str,
+    auth_scheme: str = "local",
+    poll_interval: float = 0.1,
+    blob_cache_subdir: str = "worker-blobs",
+    payload_cache_subdir: str = "worker-payloads",
+    cleanup_caches: bool = True,
+    cleanup_message: str | None = None,
+) -> AsyncGenerator[tuple[str, str | None], None]:
+    """Start and tear down a disposable Postgres database, server, and worker."""
+    stop = asyncio.Event()
+    server: subprocess.Popen[bytes] | None = None
+    worker_task: asyncio.Task[None] | None = None
+    await ensure_postgres()
+    await create_database(db_name)
+    try:
+        port = get_free_port()
+        url = f"http://127.0.0.1:{port}"
+        server = start_server(
+            db_name, port, directory / "server.log", auth_scheme=auth_scheme
+        )
+        await wait_for_health(url, server, directory / "server.log")
+        key: str | None = None
+        os.environ["KITARU_API_URL"] = url
+        if auth_scheme != "none":
+            key = await bootstrap_api_key(url)
+            assert key
+            os.environ["KITARU_API_KEY"] = key
+            os.environ.pop("KITARU_API_TOKEN", None)
+        worker = Worker(
+            WorkerConfig(
+                name=worker_name,
+                scope=WorkerScope(
+                    claims=[WorkerClaim(kind=kind) for kind in TaskKind],
+                ),
+                concurrency=1,
+                poll_interval=poll_interval,
+                heartbeat_interval=0.5,
+                blob_cache_root=directory / blob_cache_subdir,
+                payload_cache_root=directory / payload_cache_subdir,
+            )
+        )
+        worker_task = asyncio.create_task(worker.run(stop))
+        yield url, key
+    finally:
+        stop.set()
+        if worker_task is not None:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(worker_task, return_exceptions=True), timeout=15
+                )
+            except TimeoutError:
+                worker_task.cancel()
+                await asyncio.gather(worker_task, return_exceptions=True)
+        if server is not None:
+            server.terminate()
+            try:
+                server.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait(timeout=10)
+        await drop_database(db_name)
+        if cleanup_caches:
+            for name in (blob_cache_subdir, payload_cache_subdir):
+                shutil.rmtree(directory / name, ignore_errors=True)
+        if cleanup_message is not None:
+            print(cleanup_message, flush=True)
 
 
 async def _up(args: argparse.Namespace) -> None:

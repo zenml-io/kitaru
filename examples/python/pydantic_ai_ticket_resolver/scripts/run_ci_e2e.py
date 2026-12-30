@@ -26,10 +26,8 @@ def _read_log(path: Path) -> str:
         return "<server log was not created>"
 
 
-def _wait_for_server(
-    process: subprocess.Popen[str], log_path: Path, server_url: str
-) -> None:
-    """Wait for the local server to report healthy or fail with its log."""
+def _wait_for_server(process: subprocess.Popen[str], server_url: str) -> None:
+    """Wait for the local server to report healthy or fail on exit/timeout."""
     deadline = time.monotonic() + 60
     health_url = f"{server_url}/health/live"
     while time.monotonic() < deadline:
@@ -165,7 +163,7 @@ def main() -> int:
                 start_new_session=os.name == "posix",
             )
             try:
-                _wait_for_server(server, log_path, server_url)
+                _wait_for_server(server, server_url)
                 return_code = _run_e2e_test(test_environment)
                 if return_code != 0:
                     print(_read_log(log_path), file=sys.stderr)

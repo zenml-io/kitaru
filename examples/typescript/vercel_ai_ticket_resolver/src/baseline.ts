@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -11,6 +11,7 @@ import {
   type ModelProvider,
   validateWorkflowEnvironment,
 } from "./preflight.js";
+import { readOptionalFile } from "./workflow-manifest.js";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -107,25 +108,6 @@ function parseManifest(value: unknown): BaselineManifest {
   };
 }
 
-function isMissingFile(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    "code" in error &&
-    (error as NodeJS.ErrnoException).code === "ENOENT"
-  );
-}
-
-async function readOptionalFile(path: string): Promise<string | undefined> {
-  try {
-    return await readFile(path, "utf8");
-  } catch (error) {
-    if (isMissingFile(error)) {
-      return undefined;
-    }
-    throw error;
-  }
-}
-
 async function writeJsonAtomically(
   path: string,
   value: unknown,
@@ -179,24 +161,16 @@ async function archiveManifest(
   );
 }
 
-function validateAdoptions(adoptions: Readonly<Record<string, string>>): void {
-  for (const [ticketId, sessionId] of Object.entries(adoptions)) {
+function validateTicketSessionMap(
+  entries: Readonly<Record<string, string>>,
+  kind: "adoption" | "retry",
+): void {
+  for (const [ticketId, sessionId] of Object.entries(entries)) {
     if (
       !ticketCases.some(({ ticket }) => ticket.ticket_id === ticketId) ||
       !UUID_PATTERN.test(sessionId)
     ) {
-      throw new Error(`Invalid adoption ${ticketId}=${sessionId}`);
-    }
-  }
-}
-
-function validateRetries(retries: Readonly<Record<string, string>>): void {
-  for (const [ticketId, sessionId] of Object.entries(retries)) {
-    if (
-      !ticketCases.some(({ ticket }) => ticket.ticket_id === ticketId) ||
-      !UUID_PATTERN.test(sessionId)
-    ) {
-      throw new Error(`Invalid retry ${ticketId}=${sessionId}`);
+      throw new Error(`Invalid ${kind} ${ticketId}=${sessionId}`);
     }
   }
 }
@@ -236,8 +210,8 @@ export async function recordBaseline(
   validateWorkflowEnvironment(provider, baseEnvironment);
   const adoptions = options.adoptions ?? {};
   const retries = options.retries ?? {};
-  validateAdoptions(adoptions);
-  validateRetries(retries);
+  validateTicketSessionMap(adoptions, "adoption");
+  validateTicketSessionMap(retries, "retry");
   for (const ticketId of Object.keys(adoptions)) {
     if (retries[ticketId] !== undefined) {
       throw new Error(`Cannot adopt and retry ${ticketId} in the same run`);

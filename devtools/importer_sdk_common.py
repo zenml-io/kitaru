@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from kitaru.api_models.v1.session_node import NodeType
-from kitaru.task.importer import ImportedNode, ImportedSession
+from kitaru.task.importer import ImportedSession, flatten_nodes
 
 
 def import_plugin_module(name: str) -> Any:
@@ -41,11 +41,6 @@ def get_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
-
-
-def flatten_nodes(nodes: list[ImportedNode]) -> list[ImportedNode]:
-    """Flatten imported session nodes depth-first."""
-    return [node for root in nodes for node in (root, *flatten_nodes(root.children))]
 
 
 def summarize_parsed_items(items: list[Any]) -> dict[str, int]:

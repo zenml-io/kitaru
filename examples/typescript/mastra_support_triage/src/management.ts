@@ -169,35 +169,22 @@ async function cancelAfterWorkerFailure(
 export async function runOwnedJob(
   options: RunOwnedJobOptions,
 ): Promise<JobResponse> {
-  const initial = await verifyOwnedJob(options);
-  if (TERMINAL_JOB_STATUSES.has(initial.status)) {
-    if (initial.status !== "completed") {
-      throw new Error(
-        `Kitaru job ${initial.id} settled as ${initial.status}: ${initial.error ?? "no error detail"}`,
-      );
+  let settled = await verifyOwnedJob(options);
+  if (!TERMINAL_JOB_STATUSES.has(settled.status)) {
+    if (settled.cancel_requested_at === null) {
+      try {
+        await (options.runWorker ?? runDedicatedWorker)({
+          apiUrl: options.apiUrl,
+          jobId: options.jobId,
+          stateDir: options.store.stateDir,
+        });
+      } catch (error) {
+        const cancellation = await cancelAfterWorkerFailure(options);
+        throw new WorkerJobError(options.jobId, error, cancellation);
+      }
     }
-    return initial;
+    settled = await options.client.jobs.wait(options.jobId);
   }
-  if (initial.cancel_requested_at !== null) {
-    const settled = await options.client.jobs.wait(options.jobId);
-    if (settled.status !== "completed") {
-      throw new Error(
-        `Kitaru job ${settled.id} settled as ${settled.status}: ${settled.error ?? "no error detail"}`,
-      );
-    }
-    return settled;
-  }
-  try {
-    await (options.runWorker ?? runDedicatedWorker)({
-      apiUrl: options.apiUrl,
-      jobId: options.jobId,
-      stateDir: options.store.stateDir,
-    });
-  } catch (error) {
-    const cancellation = await cancelAfterWorkerFailure(options);
-    throw new WorkerJobError(options.jobId, error, cancellation);
-  }
-  const settled = await options.client.jobs.wait(options.jobId);
   if (settled.status !== "completed") {
     throw new Error(
       `Kitaru job ${settled.id} settled as ${settled.status}: ${settled.error ?? "no error detail"}`,

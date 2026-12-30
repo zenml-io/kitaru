@@ -128,16 +128,6 @@ ORDERS = {
         days_since_delivery=6,
         tracking_no="TRACK-48220",
     ),
-    "48221": Order(
-        order_id="48221",
-        email="pat@example.test",
-        product="City Loafers",
-        category="footwear",
-        amount_paid=Decimal("110.00"),
-        status="delivered",
-        days_since_delivery=10,
-        tracking_no="TRACK-48221",
-    ),
     "48222": Order(
         order_id="48222",
         email="riley@example.test",

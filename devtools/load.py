@@ -8,9 +8,7 @@ import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
 
 from agent import record_session
 from simulation import (
@@ -49,28 +47,6 @@ class OpStats:
         """Record one call."""
         self.latencies_ms.append(elapsed_ms)
         self.outcomes[outcome] += 1
-
-
-async def blast(
-    factory: Callable[[int], Awaitable[Any]], count: int, concurrency: int = 20
-) -> Counter[str]:
-    """Run a call factory count times with bounded concurrency, counting outcomes."""
-    semaphore = asyncio.Semaphore(concurrency)
-    outcomes: Counter[str] = Counter()
-
-    async def one(index: int) -> None:
-        """Run one call and record its outcome."""
-        async with semaphore:
-            try:
-                await factory(index)
-                outcomes["ok"] += 1
-            except APIError as exc:
-                outcomes[f"http_{exc.status_code}"] += 1
-            except Exception as exc:
-                outcomes[f"exc_{type(exc).__name__}"] += 1
-
-    await asyncio.gather(*(one(index) for index in range(count)))
-    return outcomes
 
 
 class _LoadDriver:

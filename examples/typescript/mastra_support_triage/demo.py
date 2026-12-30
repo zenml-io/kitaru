@@ -32,16 +32,6 @@ class DemoResult:
     state_dir: Path
 
 
-def _require_nonempty_text(outputs: object) -> str:
-    """Return non-empty recorded output text."""
-    if not isinstance(outputs, dict):
-        raise RuntimeError("The baseline session did not record output text")
-    text = outputs.get("text")
-    if not isinstance(text, str) or not text.strip():
-        raise RuntimeError("The baseline session recorded empty output text")
-    return text
-
-
 def _parse_result(stdout: str) -> DemoResult:
     lines = [line for line in stdout.splitlines() if line.startswith(RESULT_PREFIX)]
     if len(lines) != 1:
@@ -70,7 +60,6 @@ def _parse_result(stdout: str) -> DemoResult:
 async def run_demo(
     *,
     api_url: str | None = None,
-    api_key: str = "",
     state_dir: Path | None = None,
     test_model: bool = False,
 ) -> DemoResult:
@@ -79,10 +68,6 @@ async def run_demo(
         raise RuntimeError(
             "The compiled TypeScript driver is missing. Run: "
             "pnpm --filter @zenml-io/kitaru-example-mastra-support-triage build"
-        )
-    if api_key:
-        raise RuntimeError(
-            "The TypeScript demo does not accept a bridged API key; run `kitaru login`"
         )
     command = ["node", str(COMPILED_DEMO)]
     if api_url:

@@ -5,7 +5,6 @@ import json
 import os
 import re
 import socket
-import subprocess
 import sys
 import uuid
 from collections.abc import AsyncGenerator, Mapping, Sequence
@@ -212,23 +211,6 @@ def _subprocess_environment(**updates: str) -> dict[str, str]:
     return environment
 
 
-def _run_checked(command: Sequence[str], *, cwd: Path) -> None:
-    result = subprocess.run(
-        command,
-        cwd=cwd,
-        env=_subprocess_environment(),
-        text=True,
-        capture_output=True,
-        timeout=WORKFLOW_TIMEOUT_SECONDS,
-        check=False,
-    )
-    if result.returncode != 0:
-        pytest.fail(
-            f"Command failed ({result.returncode}): {' '.join(command)}\n"
-            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-        )
-
-
 async def _build_typescript() -> None:
     commands = (
         (["pnpm", "--filter", "@zenml-io/kitaru", "build"], REPOSITORY_ROOT),
@@ -238,8 +220,14 @@ async def _build_typescript() -> None:
         ),
         (["pnpm", "build"], EXAMPLE_DIR),
     )
+    environment = _subprocess_environment()
     for command, cwd in commands:
-        await asyncio.to_thread(_run_checked, command, cwd=cwd)
+        await _run_process(
+            command,
+            cwd=cwd,
+            environment=environment,
+            timeout=WORKFLOW_TIMEOUT_SECONDS,
+        )
 
 
 async def _run_process(

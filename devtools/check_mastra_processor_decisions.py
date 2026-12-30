@@ -9,24 +9,14 @@ is called. Only this invocation's server, worker, and database are removed.
 import argparse
 import asyncio
 import json
-import os
 import shutil
-import subprocess
 import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
 
-from check_mastra_memory_replay import await_job
-from stack import (
-    bootstrap_api_key,
-    create_database,
-    drop_database,
-    ensure_postgres,
-    get_free_port,
-    start_server,
-    wait_for_health,
-)
+from seed import await_job
+from stack import disposable_server_and_worker
 
 from kitaru.api_models.v1.agent import AgentCreateRequest
 from kitaru.api_models.v1.agent_version import AgentVersionCreateRequest, RunSpec
@@ -41,10 +31,7 @@ from kitaru.api_models.v1.replay_config import ReplayOverride
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.session_node import SessionNodeListParams
 from kitaru.api_models.v1.session_run import SessionRunCreateRequest
-from kitaru.api_models.v1.task import TaskKind
-from kitaru.api_models.v1.worker import WorkerClaim, WorkerScope
 from kitaru.client.api_client import KitaruAPIClient
-from kitaru.worker import Worker, WorkerConfig
 
 ARTIFACT = Path(__file__).with_suffix(".mjs").resolve()
 
@@ -101,37 +88,13 @@ async def check(output: Path) -> None:
     directory = Path(tempfile.mkdtemp(prefix="kitaru-decisions-proof-"))
     print(f"Proof logs: {directory}", flush=True)
     (directory / "router.txt").write_text("billing")
-    stop = asyncio.Event()
-    server = None
-    worker_task = None
-    await ensure_postgres()
-    await create_database(db_name)
-    try:
-        port = get_free_port()
-        url = f"http://127.0.0.1:{port}"
-        server = start_server(
-            db_name, port, directory / "server.log", auth_scheme="local"
-        )
-        await wait_for_health(url, server, directory / "server.log")
-        key = await bootstrap_api_key(url)
+    async with disposable_server_and_worker(
+        db_name=db_name,
+        directory=directory,
+        worker_name=f"decision-proof-{uuid.uuid4().hex[:8]}",
+        cleanup_message="Removed the owned server, worker, database and caches.",
+    ) as (url, key):
         assert key
-        os.environ["KITARU_API_URL"] = url
-        os.environ["KITARU_API_KEY"] = key
-        os.environ.pop("KITARU_API_TOKEN", None)
-        worker = Worker(
-            WorkerConfig(
-                name=f"decision-proof-{uuid.uuid4().hex[:8]}",
-                scope=WorkerScope(
-                    claims=[WorkerClaim(kind=kind) for kind in TaskKind],
-                ),
-                concurrency=1,
-                poll_interval=0.1,
-                heartbeat_interval=0.5,
-                blob_cache_root=directory / "worker-blobs",
-                payload_cache_root=directory / "worker-payloads",
-            )
-        )
-        worker_task = asyncio.create_task(worker.run(stop))
         async with KitaruAPIClient(base_url=url, api_key=key) as client:
             agent = await client.agents.create(
                 AgentCreateRequest(name="decision-proof")
@@ -269,27 +232,6 @@ async def check(output: Path) -> None:
             }
             output.write_text(json.dumps(proof, indent=2) + "\n")
             print(f"PASS: processor decision proof saved to {output}", flush=True)
-    finally:
-        stop.set()
-        if worker_task is not None:
-            try:
-                await asyncio.wait_for(
-                    asyncio.gather(worker_task, return_exceptions=True), 15
-                )
-            except TimeoutError:
-                worker_task.cancel()
-                await asyncio.gather(worker_task, return_exceptions=True)
-        if server is not None:
-            server.terminate()
-            try:
-                server.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                server.kill()
-                server.wait(timeout=10)
-        await drop_database(db_name)
-        for name in ("worker-blobs", "worker-payloads"):
-            shutil.rmtree(directory / name, ignore_errors=True)
-        print("Removed the owned server, worker, database and caches.", flush=True)
 
 
 if __name__ == "__main__":
