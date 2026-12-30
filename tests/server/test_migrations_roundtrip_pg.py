@@ -51,3 +51,39 @@ async def test_each_revision_downgrades_and_upgrades_again() -> None:
     finally:
         await engine.dispose()
         await drop_test_database(settings)
+
+
+async def test_migrate_database_rejects_non_empty_unstamped_database() -> None:
+    """Fail loudly rather than returning silently on a non-empty unstamped DB."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    settings = db_settings()
+    await DatabaseService.create_db(settings)
+    engine = create_async_engine(DatabaseService.generate_database_uri(settings))
+    try:
+        alembic = Alembic(engine)
+        async with engine.begin() as conn:
+            await conn.run_sync(alembic.metadata.create_all)
+        with pytest.raises(RuntimeError, match="no Alembic revision stamp"):
+            await alembic.migrate_database()
+    finally:
+        await engine.dispose()
+        await drop_test_database(settings)
+
+
+async def test_migrate_database_bootstraps_and_stamps_empty_database() -> None:
+    """Create tables and stamp head revision on an empty database."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    settings = db_settings()
+    await DatabaseService.create_db(settings)
+    engine = create_async_engine(DatabaseService.generate_database_uri(settings))
+    try:
+        alembic = Alembic(engine)
+        await alembic.migrate_database()
+        assert await alembic.current_revisions() == [
+            alembic.script_directory.get_current_head()
+        ]
+    finally:
+        await engine.dispose()
+        await drop_test_database(settings)

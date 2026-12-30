@@ -547,3 +547,20 @@ async def test_create_insights_experiment_run_other_agent(
             ),
             actor=ACTOR,
         )
+
+
+async def test_list_insights_rejects_invalid_status_filter(
+    service: InsightService,
+) -> None:
+    """Reject unknown status values in InsightFilter with ValidationError."""
+    with pytest.raises(
+        ValidationError, match="Invalid filter value for field 'status'"
+    ):
+        await service.list_insights(
+            InsightFilter(
+                expression=FilterCondition(
+                    field="status", op=FilterOp.EQ, value="not-a-status"
+                )
+            ),
+            actor=ACTOR,
+        )

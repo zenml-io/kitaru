@@ -341,3 +341,16 @@ async def test_create_cohort_without_analytics_tracker(
         CohortCreate(name="cohort", agent_id=agent_id), actor=ACTOR
     )
     assert cohort.owner_id == ACTOR.account.id
+
+
+async def test_update_cohort_rejects_null_metadata(
+    service: CohortService, agent_id: uuid.UUID
+) -> None:
+    """Raise ValidationError rather than AssertionError when metadata is cleared."""
+    created = await service.create_cohort(
+        CohortCreate(name="cohort", agent_id=agent_id, metadata={"a": 1}), actor=ACTOR
+    )
+    with pytest.raises(ValidationError, match="metadata cannot be cleared"):
+        await service.update_cohort(
+            created.id, CohortUpdate(metadata=None), actor=ACTOR
+        )

@@ -322,6 +322,7 @@ export interface paths {
          *     Args:
          *         body: Analysis create request.
          *         service: Job service.
+         *         starter: Ephemeral worker starter.
          *         actor: Caller context.
          *
          *     Returns:

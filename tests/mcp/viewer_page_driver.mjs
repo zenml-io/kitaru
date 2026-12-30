@@ -88,8 +88,15 @@ async function openPage(inputs, opening = { session_id: "first" }) {
     createRange: () => ({ selectNodeContents() {}, setEnd() {}, toString: () => "" }),
     createElement(tag) {
       const element = {
-        tag, style: {}, handlers: {}, attributes: {}, removed: false, append() {}, focus() {},
-        setAttribute(name, value) { this.attributes[name] = value; },
+        tag, style: {}, handlers: {}, attributes: {}, dataset: {}, children: [], removed: false,
+        focused: false, selectionStart: 0, selectionEnd: 0,
+        append(...items) { this.children.push(...items.flat(Infinity).filter(Boolean)); },
+        focus() { this.focused = true; doc.activeElement = this; },
+        setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; },
+        setAttribute(name, value) {
+          this.attributes[name] = value;
+          if (name === "data-draft") this.dataset.draft = value;
+        },
         contains: () => false,
         addEventListener(name, handler) { this.handlers[name] = handler; },
         remove() { this.removed = true; },
@@ -163,15 +170,20 @@ async function openPage(inputs, opening = { session_id: "first" }) {
   };
   const notes = () => win.kitaru.allNotes().map((n) => n.text);
   const panel = () => {
+    let children = [];
+    const walk = (nodes) => nodes.flatMap((n) => (n && typeof n === "object" ? [n, ...walk(n.children || [])] : []));
     const container = {
-      classList: { add() {} }, contains: () => false, querySelector: () => null,
-      replaceChildren() {},
+      classList: { add() {} },
+      contains: (el) => el != null && walk(children).includes(el),
+      querySelector: () => null,
+      querySelectorAll: (sel) => sel === "[data-draft]" ? walk(children).filter((e) => e.dataset?.draft !== undefined) : [],
+      replaceChildren(...parts) { children = parts; },
     };
     win.kitaru.ui.reviewPanel(container);
   };
   // The newest answer box the panel drew for `question`.
   const answerBox = (question) => elements.findLast((e) => e.tag === "textarea" && e.attributes["data-draft"]?.endsWith(`:${question}`));
-  return { win, calls, elements, show, input, result, holdNext, holdNextNote, compose, select, notes, panel, answerBox };
+  return { win, doc, calls, elements, show, input, result, holdNext, holdNextNote, compose, select, notes, panel, answerBox };
 }
 
 const noteTargets = (calls) => calls.filter((c) => c.operation === "note").map((c) => c.session);
@@ -276,6 +288,28 @@ async function answerDraftAcrossInvestigations() {
   return { keptOnRerender, shownInSecond, keptOnReturn: answerBox("cause").value };
 }
 
+// Re-rendering while an answer draft box is focused and host viewArgs contain
+// JSON quotes restores focus and cursor range without breaking selector lookup.
+async function focusedDraftWithHostViewArgs() {
+  const host = { workspace: "research" };
+  const { show, panel, answerBox } = await openPage({}, { investigation_id: "first-review", position: 0 });
+  await show({ investigation_id: "first-review", position: 0 }, host);
+  panel();
+  const before = answerBox("cause");
+  before.value = "Still typing";
+  before.handlers.input();
+  before.focus();
+  before.setSelectionRange(5, 12);
+  await show({ investigation_id: "first-review", position: 0 }, host);
+  const after = answerBox("cause");
+  return {
+    focused: after.focused,
+    selectionStart: after.selectionStart,
+    selectionEnd: after.selectionEnd,
+    hasQuotesInKey: after.dataset.draft.includes('"workspace"'),
+  };
+}
+
 console.log(JSON.stringify({
   hosted: await workspaces({ first: { workspace: "research" }, next: { workspace: "second" } }),
   local: await workspaces({ first: {}, next: {} }),
@@ -286,4 +320,5 @@ console.log(JSON.stringify({
   noteButtonAcrossSessions: await noteButtonAcrossSessions(),
   verdictDuringRerender: await verdictDuringRerender(),
   answerDraftAcrossInvestigations: await answerDraftAcrossInvestigations(),
+  focusedDraftWithHostViewArgs: await focusedDraftWithHostViewArgs(),
 }));

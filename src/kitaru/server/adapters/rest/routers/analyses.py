@@ -19,7 +19,12 @@ from fastapi import APIRouter, Depends, status
 
 from kitaru.api_models.v1.analysis import AnalysisCreateRequest
 from kitaru.api_models.v1.job import JobResponse
-from kitaru.server.adapters.rest.dependencies import authorize, get_job_service
+from kitaru.server.adapters.rest.dependencies import (
+    authorize,
+    get_ephemeral_worker_starter,
+    get_job_service,
+)
+from kitaru.server.adapters.rest.ephemeral_workers import EphemeralWorkerStarter
 from kitaru.server.adapters.rest.mapping.analyses import analysis_create_to_command
 from kitaru.server.adapters.rest.mapping.jobs import job_to_response
 from kitaru.server.adapters.rest.responses import error_responses
@@ -37,6 +42,7 @@ router = APIRouter(route_class=KitaruAPIRoute)
 async def create_analyses(
     body: AnalysisCreateRequest,
     service: Annotated[JobService, Depends(get_job_service)],
+    starter: Annotated[EphemeralWorkerStarter, Depends(get_ephemeral_worker_starter)],
     actor: Annotated[AuthContext, Depends(authorize)],
 ) -> JobResponse:
     """Run analyzers over one agent's selected sessions, as one job.
@@ -48,10 +54,13 @@ async def create_analyses(
     Args:
         body: Analysis create request.
         service: Job service.
+        starter: Ephemeral worker starter.
         actor: Caller context.
 
     Returns:
         Created job.
     """
     job = await service.create_analyses(analysis_create_to_command(body), actor=actor)
+    if not job.settled:
+        await starter.start(job.id, trusted=True, actor=actor)
     return job_to_response(job)

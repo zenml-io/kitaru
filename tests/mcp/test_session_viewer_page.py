@@ -114,3 +114,14 @@ def test_a_draft_answer_stays_with_its_investigation(page: dict[str, Any]) -> No
         "shownInSecond": "",
         "keptOnReturn": "Draft for the first review",
     }
+
+
+def test_focused_answer_draft_survives_rerender_with_quoted_host_view_args(
+    page: dict[str, Any],
+) -> None:
+    assert page["focusedDraftWithHostViewArgs"] == {
+        "focused": True,
+        "selectionStart": 5,
+        "selectionEnd": 12,
+        "hasQuotesInKey": True,
+    }

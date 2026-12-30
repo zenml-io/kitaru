@@ -43,7 +43,7 @@ class InsightFilter(ListFilter):
         "task_id": FilterField(value_type=uuid.UUID, ops=EQUALITY_OPS | NULLABLE_OPS),
         "name": FilterField(value_type=str, ops=STRING_OPS),
         "title": FilterField(value_type=str, ops=STRING_OPS),
-        "status": FilterField(value_type=str, ops=EQUALITY_OPS),
+        "status": FilterField(value_type=InsightStatus, ops=EQUALITY_OPS),
         "source_provider": FilterField(value_type=str, ops=EQUALITY_OPS | NULLABLE_OPS),
     }
 

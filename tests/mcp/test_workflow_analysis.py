@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from kitaru.api_models.v1.analysis import AnalysisCreateRequest
 from kitaru.api_models.v1.job import JobKind, JobResponse, JobStatus
 from kitaru.mcp.lifecycle import MCPServerState
-from kitaru.mcp.models.common import WorkflowStartResult
+from kitaru.mcp.models.common import ActivityReadResult, WorkflowStartResult
 from kitaru.mcp.models.workflows import AnalysisStart
 from kitaru.mcp.settings import MCPSettings
 from kitaru.mcp.tools.workflow_start import handle_workflow_start
@@ -78,3 +78,19 @@ async def test_analysis_start_forwards_the_filter_and_returns_a_typed_receipt() 
     assert result.data is not None
     assert result.data.operation == "analysis"
     assert cast(dict[str, Any], receipt)["filter"] == session_filter
+
+
+def test_activity_read_result_accepts_analysis_jobs() -> None:
+    job = _job()
+    single = ActivityReadResult.model_validate({"ok": True, "data": job})
+    assert single.data is not None
+    paged = ActivityReadResult.model_validate(
+        {
+            "ok": True,
+            "data": {
+                "items": [job],
+                "page": {"size": 1, "has_more": False, "next_cursor": None},
+            },
+        }
+    )
+    assert paged.data is not None

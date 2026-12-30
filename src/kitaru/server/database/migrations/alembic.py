@@ -222,36 +222,48 @@ class Alembic:
         """Bring the database schema to the latest revision.
 
         Raises:
-            RuntimeError: More than one revision is stamped (ambiguous state).
+            RuntimeError: More than one revision is stamped, or the database
+                is non-empty without an Alembic revision stamp.
         """
-        #
-        # We need to account for 2 distinct cases here:
-        #
-        # 1. the database is completely empty (not initialized). We don't need
-        # to involve alembic here, we can just create the tables from the ORM
-        # metadata and then only stamp the database with the latest revision.
-        #
-        # 2. the database is not empty and has been migrated with alembic
-        # before. This is the most common case. We just need to upgrade to the
-        # latest revision using alembic.
-        #
         revisions = await self.current_revisions()
         if len(revisions) >= 1:
             if len(revisions) > 1:
                 raise RuntimeError(
                     "The database has multiple migration revisions present."
                 )
-            # Case 2: the database has been migrated with alembic before. Just
-            # upgrade to the latest revision.
             logger.info(
                 f"Migrating database from revision {revisions[0]} to head revision"
             )
             await self.upgrade()
         elif await self.db_is_empty():
-            # Case 1: the database is empty. We can just create the
-            # tables from scratch from the ORM metadata and then stamp the
-            # database with the latest revision.
             logger.info("Creating database tables")
+
+            def do_bootstrap(conn: Connection) -> None:
+                self.metadata.create_all(conn)
+
+                def do_stamp(rev: _RevIdType, context: Any) -> list[Any]:
+                    # alembic.command drives migrations through the same private step.
+                    return self.script_directory._stamp_revs(  # noqa: SLF001
+                        "head",
+                        rev,  # ty: ignore[invalid-argument-type]
+                    )
+
+                self.environment_context.configure(
+                    connection=conn,
+                    target_metadata=self.metadata,
+                    include_object=include_object,
+                    compare_type=True,
+                    render_as_batch=True,
+                    fn=do_stamp,
+                    **self.context_kwargs,
+                )
+                with self.environment_context.begin_transaction():
+                    self.environment_context.run_migrations()
+
             async with self.engine.begin() as conn:
-                await conn.run_sync(self.metadata.create_all)
-            await self.stamp("head")
+                await conn.run_sync(do_bootstrap)
+        else:
+            raise RuntimeError(
+                "The database is not empty and has no Alembic revision stamp. "
+                "Resolve the schema state or stamp the database before starting."
+            )

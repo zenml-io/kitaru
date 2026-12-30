@@ -5561,7 +5561,8 @@
                 "session_run",
                 "import",
                 "evaluation",
-                "replay"
+                "replay",
+                "analysis"
               ],
               "type": "string"
             },

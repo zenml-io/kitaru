@@ -28,6 +28,7 @@ from kitaru.server.application.models.plugin import (
 )
 from kitaru.server.application.services import analytics_events
 from kitaru.server.application.services.server_analytics import ServerAnalytics
+from kitaru.server.domain.base import ValidationError
 from kitaru.server.domain.names import NAMESPACE_SEPARATOR, RESERVED_NAMESPACE
 from kitaru.server.domain.plugin import (
     Plugin,
@@ -138,6 +139,7 @@ class PluginService:
 
         Raises:
             PluginNotFound: No plugin has this id.
+            ValidationError: The update clears plugin metadata.
 
         Returns:
             Updated plugin.
@@ -150,7 +152,8 @@ class PluginService:
         if "logo_url" in update.model_fields_set:
             plugin.update_logo_url(update.logo_url)
         if "metadata" in update.model_fields_set:
-            assert update.metadata is not None
+            if update.metadata is None:
+                raise ValidationError("Plugin metadata cannot be cleared")
             plugin.update_metadata(update.metadata)
         if "connection_schema" in update.model_fields_set:
             plugin.update_connection_schema(update.connection_schema)

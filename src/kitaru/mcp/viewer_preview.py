@@ -165,6 +165,9 @@ async def run_preview(options: PreviewOptions, *, check: bool) -> int:
             return 0
         serving = asyncio.create_task(server.serve())
         while not server.started:
+            if serving.done():
+                await serving
+                raise RuntimeError("Preview server exited before starting")
             await asyncio.sleep(0.05)
         try:
             return await _check_in_browser(url)

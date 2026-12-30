@@ -579,6 +579,7 @@
     // Unsaved answers and note edits outlive a re-render, which every save
     // anywhere on the page triggers.
     const drafts = new Map();
+    const findDraftBox = (root, key) => Array.from(root.querySelectorAll("[data-draft]")).find((el) => el.dataset.draft === key) || null;
     const draftBox = (key, saved, attrs = {}) => {
       const box = h("textarea", { class: "kv-input", rows: 2, "data-draft": key, ...attrs });
       box.value = drafts.has(key) ? drafts.get(key) : saved;
@@ -641,7 +642,7 @@
           e.stopPropagation();
           drafts.set(key, annotationText(a));
           render();
-          container.querySelector(`[data-draft="${key}"]`)?.focus();
+          findDraftBox(container, key)?.focus();
         } });
         list.append(h("div", { class: "kv-note-row", onclick: () => reveal(a.selector) },
           h("div", { class: "kv-note-meta" }, h("span", { text: node ? node.name : "session" }), editBtn),
@@ -653,7 +654,7 @@
       parts.push(h("div", { class: "kv-row kv-foot" }, ask, v.links?.session ? h("button", { class: "kv-link", text: "Kitaru UI ↗", onclick: () => openLink(v.links.session) }) : null));
       container.replaceChildren(...parts);
       if (focused) {
-        const box = container.querySelector(`[data-draft="${focused.key}"]`);
+        const box = findDraftBox(container, focused.key);
         if (box) { box.focus(); box.setSelectionRange(focused.start, focused.end); }
       }
       reportSize();

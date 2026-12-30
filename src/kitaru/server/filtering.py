@@ -15,7 +15,7 @@
 
 from collections.abc import Mapping
 from functools import lru_cache
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import TypeAdapter
 
@@ -62,12 +62,14 @@ class FilterCondition(FrozenModel):
 class AndExpression(FrozenModel):
     """And expression."""
 
+    operator: Literal["and"] = "and"
     operands: tuple["FilterExpression", ...]
 
 
 class OrExpression(FrozenModel):
     """Or expression."""
 
+    operator: Literal["or"] = "or"
     operands: tuple["FilterExpression", ...]
 
 
