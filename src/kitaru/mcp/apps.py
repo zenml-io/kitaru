@@ -15,6 +15,7 @@ from mcp.server.apps import Apps, ResourceCsp, Visibility
 FAILURE_MATRIX_URI = "ui://kitaru/failure-matrix.html"
 SESSION_VIEWER_URI = "ui://kitaru/session-viewer.html"
 EXPERIMENT_VIEW_URI = "ui://kitaru/experiment-view.html"
+INSIGHT_VIEW_URI = "ui://kitaru/insight-view.html"
 
 
 def _get_logo_data_uri() -> str:
@@ -49,6 +50,14 @@ def load_session_viewer_html() -> str:
 def load_experiment_view_html() -> str:
     """Read the experiment view page."""
     return (files("kitaru.mcp") / "ui" / "experiment_view.html").read_text(
+        encoding="utf-8"
+    )
+
+
+@cache
+def load_insight_view_html() -> str:
+    """Read the insight report viewer page."""
+    return (files("kitaru.mcp") / "ui" / "insight_view.html").read_text(
         encoding="utf-8"
     )
 
@@ -104,6 +113,15 @@ _VIEW_SPECS = (
         "Shows an experiment run's evaluation aggregates and replays, alone or "
         "compared with another run.",
         load_experiment_view_html,
+        ResourceCsp(resource_domains=["https://fonts.gstatic.com"]),
+    ),
+    ViewSpec(
+        INSIGHT_VIEW_URI,
+        "insight_view",
+        "Insight report viewer",
+        "Shows a structured insight report with its visual artifacts and "
+        "evidence session drill-down.",
+        load_insight_view_html,
         ResourceCsp(resource_domains=["https://fonts.gstatic.com"]),
     ),
 )

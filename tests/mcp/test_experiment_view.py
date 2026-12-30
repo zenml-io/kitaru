@@ -31,6 +31,7 @@ from kitaru.api_models.v1.replay import ReplayResponse
 from kitaru.mcp.apps import (
     EXPERIMENT_VIEW_URI,
     FAILURE_MATRIX_URI,
+    INSIGHT_VIEW_URI,
     SESSION_VIEWER_URI,
     list_views,
     load_experiment_view_html,
@@ -957,11 +958,17 @@ async def test_a_score_only_one_run_has_stays_readable_in_shared(
 def test_every_view_is_listed_for_hosts_to_register() -> None:
     views = {view.uri: view for view in list_views()}
 
-    assert set(views) == {FAILURE_MATRIX_URI, SESSION_VIEWER_URI, EXPERIMENT_VIEW_URI}
+    assert set(views) == {
+        FAILURE_MATRIX_URI,
+        SESSION_VIEWER_URI,
+        EXPERIMENT_VIEW_URI,
+        INSIGHT_VIEW_URI,
+    }
     assert [uri.rsplit("/", 1)[1] for uri in views] == [
         "failure-matrix.html",
         "session-viewer.html",
         "experiment-view.html",
+        "insight-view.html",
     ]
     view = views[EXPERIMENT_VIEW_URI]
     assert (view.name, view.title) == ("experiment_view", "Experiment view")

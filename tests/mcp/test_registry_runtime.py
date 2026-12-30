@@ -61,6 +61,8 @@ EXPECTED = {
         "kitaru_viewer_read",
         "kitaru_experiment_view",
         "kitaru_experiment_data",
+        "kitaru_insight_view",
+        "kitaru_insight_data",
     ],
     CapabilityMode.STANDARD: [
         "kitaru_registry_read",
@@ -76,6 +78,8 @@ EXPECTED = {
         "kitaru_viewer_read",
         "kitaru_experiment_view",
         "kitaru_experiment_data",
+        "kitaru_insight_view",
+        "kitaru_insight_data",
         "kitaru_cohorts_manage",
         "kitaru_experiments_manage",
         "kitaru_session_import",
@@ -100,6 +104,8 @@ EXPECTED = {
         "kitaru_viewer_read",
         "kitaru_experiment_view",
         "kitaru_experiment_data",
+        "kitaru_insight_view",
+        "kitaru_insight_data",
         "kitaru_cohorts_manage",
         "kitaru_experiments_manage",
         "kitaru_session_import",
@@ -142,6 +148,8 @@ async def test_exact_capability_filtered_inventories_and_annotations() -> None:
                     "kitaru_viewer_read",
                     "kitaru_experiment_view",
                     "kitaru_experiment_data",
+                    "kitaru_insight_view",
+                    "kitaru_insight_data",
                 }
             )
 
