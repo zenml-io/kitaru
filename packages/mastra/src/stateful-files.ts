@@ -305,12 +305,6 @@ export function createInlineContentReferencer(
   return <T>(value: T) => visit(value) as T;
 }
 
-/**
- * Write each `InlineFileContent` in `value` back as the content it replaced.
- *
- * Throws when a referenced file was not recorded, so replay never restores a
- * message with content that differs from the recorded one.
- */
 const WALK_CHILDREN = Symbol("walk-children");
 
 /** Copy-on-write recursive walk over arrays and plain objects. */
@@ -338,6 +332,12 @@ function createCopyOnWriteWalker(
   return visit;
 }
 
+/**
+ * Write each `InlineFileContent` in `value` back as the content it replaced.
+ *
+ * Throws when a referenced file was not recorded, so replay never restores a
+ * message with content that differs from the recorded one.
+ */
 export function restoreInlineFiles<T>(
   value: T,
   readFile: (reference: string) => ResolvedMemoryFile | undefined,

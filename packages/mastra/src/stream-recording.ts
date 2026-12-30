@@ -152,7 +152,6 @@ export function usesSecondaryStructuredModel(
 ): boolean {
   return (
     isRecord(options.structuredOutput) &&
-    Object.hasOwn(options.structuredOutput, "model") &&
     options.structuredOutput.model !== undefined &&
     options.structuredOutput.model !== null
   );

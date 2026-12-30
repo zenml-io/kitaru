@@ -470,6 +470,17 @@ describe("KitaruAgent.stream", () => {
     ["resumeContext", { resumeData: {} }],
     ["_skipBgTaskWait", true],
     ["structuredOutput", { model: "secondary", schema: {} }],
+    [
+      "structuredOutput",
+      Object.assign(
+        Object.create({
+          get model() {
+            return "secondary";
+          },
+        }),
+        { schema: {} },
+      ),
+    ],
   ])(
     "rejects unsupported %s before recording or execution",
     async (key, value) => {

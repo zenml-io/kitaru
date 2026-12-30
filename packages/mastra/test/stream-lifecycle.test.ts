@@ -1405,11 +1405,17 @@ describe("stream recording lifecycle", () => {
     });
     const wrappedResult = await errorChannels(wrapped, "aggregate");
 
-    expect(wrappedResult.aggregate).toMatchObject({
-      id: (nativeResult.aggregate as { id: unknown }).id,
-      cause: wrappedError,
-    });
-    expect(nativeResult.aggregate).toMatchObject({ cause: nativeError });
+    const nativeAggregate = nativeResult.aggregate as {
+      id: unknown;
+      cause: unknown;
+    };
+    const wrappedAggregate = wrappedResult.aggregate as {
+      id: unknown;
+      cause: unknown;
+    };
+    expect(wrappedAggregate.id).toBe(nativeAggregate.id);
+    expect(wrappedAggregate.cause).toBe(wrappedError);
+    expect(nativeAggregate.cause).toBe(nativeError);
     expect(wrappedResult.text).toBe(nativeResult.text);
   });
 
