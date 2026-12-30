@@ -26,14 +26,22 @@ from fakes import (
     make_agent_spec,
     make_claimed,
     make_evaluator_spec,
+    make_importer_spec,
     make_session_response,
     make_task,
 )
 
 from kitaru.api_models.v1.base import Page
 from kitaru.api_models.v1.hook import CopyWorkdirHook, TeardownCommandHook
+from kitaru.api_models.v1.imports import ImportQuery
 from kitaru.api_models.v1.session import SessionStatus
-from kitaru.api_models.v1.task import PackagePluginSpec, TaskKind, TaskStatus
+from kitaru.api_models.v1.task import (
+    ApiImportSourceSpec,
+    PackagePluginSpec,
+    TaskKind,
+    TaskStatus,
+    TaskUpdateRequest,
+)
 from kitaru.client.exceptions import (
     APIError,
     AuthenticationError,
@@ -296,6 +304,128 @@ async def test_killed_without_cancel_event_times_out(
     assert request.status == TaskStatus.TIMED_OUT
     assert "Task timed out after 45 seconds." in request.error
     assert "slow" in request.error
+
+
+_IMPORT_STATS = {"created": 0, "skipped": 0, "failed": 1}
+_FATAL_IMPORT_RESULT = {**_IMPORT_STATS, "fatal_error": "403 Forbidden"}
+_TIMEOUT_ERROR = "Task timed out after 45 seconds."
+_TIMEOUT_TAIL = "stderr tail:\nslow"
+
+
+async def _run_killed_task(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    result_bytes: bytes | None,
+    kind: TaskKind = TaskKind.IMPORTER,
+    cancel: bool = False,
+) -> TaskUpdateRequest:
+    """Run a task whose process is killed and return the reported update."""
+    _patch_run_task_process(
+        monkeypatch,
+        _fake_run_task_process(None, tail=_TIMEOUT_TAIL, result_bytes=result_bytes),
+    )
+    client = FakeKitaruAPIClient()
+    task = make_task(kind=kind, attempt=1)
+    plugin = PackagePluginSpec(entrypoint="pkg.mod:run", requirement="pkg==1.0")
+    if kind is TaskKind.IMPORTER:
+        spec = make_importer_spec(
+            task.id,
+            plugin=plugin,
+            source=ApiImportSourceSpec(query=ImportQuery(trace_ids=["t1"])),
+            timeout_seconds=45,
+        )
+    else:
+        spec = make_evaluator_spec(task.id, plugin=plugin, timeout_seconds=45)
+    running_task = task.model_copy(update={"status": TaskStatus.RUNNING})
+    client.tasks.update_responses.append(running_task)
+    client.tasks.update_responses.append(running_task)
+    canceled = asyncio.Event()
+    if cancel:
+        canceled.set()
+
+    await TaskRunner(_ctx(tmp_path, client)).execute(make_claimed(task, spec), canceled)
+    _, request = client.tasks.update_calls[-1]
+    return request
+
+
+async def test_timed_out_import_reports_its_saved_fatal_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A timed-out import reports the timeout, its fatal error, and the tail."""
+    request = await _run_killed_task(
+        tmp_path, monkeypatch, json.dumps(_FATAL_IMPORT_RESULT).encode()
+    )
+
+    assert request.status == TaskStatus.TIMED_OUT
+    assert request.error == (
+        f"{_TIMEOUT_ERROR} The import failed before the timeout: 403 Forbidden"
+        f"\n\n{_TIMEOUT_TAIL}"
+    )
+    assert request.result is None
+
+
+@pytest.mark.parametrize(
+    "result_bytes",
+    [
+        None,
+        b"not json",
+        b"[]",
+        json.dumps({"fatal_error": "403 Forbidden"}).encode(),
+        json.dumps({**_IMPORT_STATS, "fatal_error": 403}).encode(),
+        json.dumps(_IMPORT_STATS).encode(),
+        json.dumps({**_IMPORT_STATS, "fatal_error": None}).encode(),
+        json.dumps({**_IMPORT_STATS, "fatal_error": ""}).encode(),
+    ],
+    ids=[
+        "missing",
+        "invalid-json",
+        "not-an-object",
+        "missing-fields",
+        "non-string-error",
+        "no-fatal-error",
+        "null-fatal-error",
+        "empty-fatal-error",
+    ],
+)
+async def test_timed_out_import_without_a_fatal_error_keeps_the_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result_bytes: bytes | None
+) -> None:
+    """Without a usable fatal error, an import timeout reads as before."""
+    request = await _run_killed_task(tmp_path, monkeypatch, result_bytes)
+
+    assert request.status == TaskStatus.TIMED_OUT
+    assert request.error == f"{_TIMEOUT_ERROR}\n\n{_TIMEOUT_TAIL}"
+
+
+async def test_timed_out_non_import_ignores_a_fatal_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only imports add a saved fatal error to the timeout message."""
+    request = await _run_killed_task(
+        tmp_path,
+        monkeypatch,
+        json.dumps(_FATAL_IMPORT_RESULT).encode(),
+        kind=TaskKind.EVALUATOR,
+    )
+
+    assert request.status == TaskStatus.TIMED_OUT
+    assert request.error == f"{_TIMEOUT_ERROR}\n\n{_TIMEOUT_TAIL}"
+
+
+async def test_canceled_import_ignores_a_fatal_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A canceled import is still reported without an error or result."""
+    request = await _run_killed_task(
+        tmp_path,
+        monkeypatch,
+        json.dumps(_FATAL_IMPORT_RESULT).encode(),
+        cancel=True,
+    )
+
+    assert request.status == TaskStatus.CANCELED
+    assert request.error is None
+    assert request.result is None
 
 
 async def test_exit_before_kill_wins_over_a_requested_cancel(
