@@ -30,6 +30,7 @@ from pydantic import BaseModel
 from kitaru.api_models.v1.session import TokenUsage
 from kitaru.cli.redaction import redact_data as cli_redact
 from kitaru.mcp.redaction import redact_data as mcp_redact
+from kitaru.redaction import redact, redacted_json_length
 
 _json = st.recursive(
     st.none() | st.booleans() | st.integers() | st.text(max_size=30),
@@ -498,3 +499,68 @@ def test_nested_provider_payloads_preserve_counts_and_mask_credentials() -> None
             }
         ]
     }
+
+
+@given(value=_idempotent_roots)
+def test_redacted_json_length_matches_serialized_redact_data(value: Any) -> None:
+    """In-place redacted JSON length matches serializing redact_data exactly."""
+    expected = len(
+        json.dumps(
+            cli_redact(value), default=str, ensure_ascii=False, separators=(",", ":")
+        )
+    )
+    assert redacted_json_length(value) == expected
+
+
+def test_redacted_json_length_matches_special_types_cycles_and_secrets() -> None:
+    """Special scalar types, cycles, depth limits, and non-str keys match exactly."""
+
+    class SampleModel(BaseModel):
+        api_key: str
+        created: date
+        amount: Decimal
+
+    class Color(Enum):
+        RED = "red"
+
+    cyclic: dict[str, Any] = {"name": "root"}
+    cyclic["self"] = cyclic
+    deep: Any = "leaf"
+    for _ in range(70):
+        deep = [deep]
+
+    cases: list[Any] = [
+        {"api_key": "x" * 200, "note": 'quote " slash \\ tab \t newline \n bell \x07'},
+        {"value_counts": {"Bearer secret123": 2, "ok": 3}},
+        {1: "one", "1": "str-one", (1,): "tuple"},
+        SampleModel(
+            api_key="supersecret", created=date(2026, 8, 31), amount=Decimal("1.5")
+        ),
+        {
+            "enum": Color.RED,
+            "dt": datetime(2026, 8, 31, 12, 30),
+            "uuid": UUID(int=42),
+            "path": Path("/tmp/KITKEY_secret"),
+            "float": 3.14,
+            "nan": float("nan"),
+            "tuple": (1, None, False, True),
+            "empty_dict": {},
+            "empty_list": [],
+            "obj": object(),
+        },
+        cyclic,
+        deep,
+    ]
+    for case in cases:
+        expected = len(
+            json.dumps(
+                cli_redact(case), default=str, ensure_ascii=False, separators=(",", ":")
+            )
+        )
+        assert redacted_json_length(case) == expected
+
+
+@pytest.mark.parametrize("marker", ["K\u0130TKEY_secret", "K\u0131TKEY_secret"])
+def test_redact_handles_unicode_casefold_i_variants(marker: str) -> None:
+    """Inline redaction never misses Unicode case-insensitive regex matches."""
+    assert "secret" not in redact(f"prefix {marker} suffix")

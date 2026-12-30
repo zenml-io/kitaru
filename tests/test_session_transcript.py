@@ -216,3 +216,25 @@ def test_transcript_redacts_credential_keys_before_flattening_payloads() -> None
     transcript = build_transcript(_session(tool))
 
     assert transcript.steps[0].input == '{"order_id":"48213","api_key":"***"}'
+
+
+def test_transcript_omit_masks_secret_length() -> None:
+    """Omitted payload sizes reflect redacted length so secret lengths cannot leak."""
+    short_secret = {"api_key": "x", "messages": [{"role": "user", "content": "hi"}]}
+    long_secret = {
+        "api_key": "x" * 500,
+        "messages": [{"role": "user", "content": "hi"}],
+    }
+
+    short_transcript = build_transcript(
+        _session(_node(NodeType.LLM_CALL, "chat", inputs=short_secret))
+    )
+    long_transcript = build_transcript(
+        _session(_node(NodeType.LLM_CALL, "chat", inputs=long_secret))
+    )
+
+    expected_json = '{"api_key":"***","messages":[{"role":"user","content":"hi"}]}'
+    assert short_transcript.steps[0].input == long_transcript.steps[0].input
+    assert (
+        short_transcript.steps[0].input == f"[raw payload, {len(expected_json)} chars]"
+    )

@@ -21,16 +21,32 @@ from kitaru.api_models.v1.base import CursorParams, Page, ResponseModel
 ItemT = TypeVar("ItemT", bound=ResponseModel)
 ParamsT = TypeVar("ParamsT", bound=CursorParams)
 
+_ADAPTIVE_PAGE_SIZES: tuple[int, ...] = (200, 1000)
+
 
 async def iterate_pages(
     params: ParamsT,
     load_page: Callable[[ParamsT], Awaitable[Page[ItemT]]],
 ) -> AsyncIterator[ItemT]:
-    """Yield every item while following opaque page cursors."""
+    """Yield every item while following opaque page cursors.
+
+    When ``size`` was not explicitly set on ``params``, the first page keeps the
+    default size so early-exit callers avoid over-fetching, and subsequent pages
+    ramp up to reduce HTTP round trips.
+    """
+    adaptive_size = "size" not in params.model_fields_set
+    ramp_index = 0
     while True:
         page = await load_page(params)
         for item in page.items:
             yield item
         if page.next_cursor is None:
             return
-        params = params.model_copy(update={"cursor": page.next_cursor})
+        update: dict[str, object] = {"cursor": page.next_cursor}
+        if adaptive_size:
+            ramped_size = _ADAPTIVE_PAGE_SIZES[
+                min(ramp_index, len(_ADAPTIVE_PAGE_SIZES) - 1)
+            ]
+            update["size"] = max(ramped_size, params.size)
+            ramp_index += 1
+        params = params.model_copy(update=update)

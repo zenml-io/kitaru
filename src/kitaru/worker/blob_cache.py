@@ -18,6 +18,7 @@ import contextlib
 import hashlib
 import os
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -38,6 +39,8 @@ class BlobCache:
         """
         self._root = root
         self._max_bytes = max_bytes
+        self._tracked_bytes: int | None = None
+        self._lock = threading.Lock()
         self._root.mkdir(parents=True, exist_ok=True)
 
     def path(self, sha256: str) -> Path:
@@ -118,44 +121,97 @@ class BlobCache:
             with os.fdopen(handle, "wb") as file:
                 file.write(content)
             if self._max_bytes is not None:
-                self._evict_to_fit(len(content))
-            try:
-                os.replace(temp_name, path)
-            except OSError:
-                # Content-addressed, so an existing destination already holds
-                # the right content even when the rename itself failed.
-                if not path.exists():
-                    raise
-                Path(temp_name).unlink(missing_ok=True)
+                self._commit_bounded(sha256, temp_name, path, len(content))
+            else:
+                self._replace_temp_file(temp_name, path)
         except BaseException:
             Path(temp_name).unlink(missing_ok=True)
             raise
         return path
 
-    def _evict_to_fit(self, incoming_bytes: int) -> None:
+    def _commit_bounded(
+        self, sha256: str, temp_name: str, path: Path, content_bytes: int
+    ) -> None:
+        """Update tracked size, evict when over budget, and move temp file in place."""
+        assert self._max_bytes is not None
+        with self._lock:
+            try:
+                existing_bytes = os.stat(path).st_size
+            except OSError:
+                existing_bytes = 0
+            if self._tracked_bytes is None:
+                self._tracked_bytes = self._scan_total_bytes()
+            projected = self._tracked_bytes - existing_bytes + content_bytes
+            if projected > self._max_bytes:
+                self._evict_to_fit(content_bytes, exclude_name=sha256)
+                self._replace_temp_file(temp_name, path)
+                self._tracked_bytes += content_bytes
+            else:
+                self._replace_temp_file(temp_name, path)
+                self._tracked_bytes = projected
+
+    def _replace_temp_file(self, temp_name: str, path: Path) -> None:
+        """Atomically move a completed temp file into its content-addressed path."""
+        try:
+            os.replace(temp_name, path)
+        except OSError:
+            # Content-addressed, so an existing destination already holds
+            # the right content even when the rename itself failed.
+            if not path.exists():
+                raise
+            Path(temp_name).unlink(missing_ok=True)
+
+    def _scan_total_bytes(self) -> int:
+        """Compute total size of complete entries using one scandir pass."""
+        total = 0
+        with os.scandir(self._root) as entries:
+            for entry in entries:
+                if entry.name.endswith(".part"):
+                    continue
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    total += entry.stat(follow_symlinks=False).st_size
+                except OSError:
+                    # Another process sharing the cache removed the entry first.
+                    continue
+        return total
+
+    def _evict_to_fit(
+        self, incoming_bytes: int, *, exclude_name: str | None = None
+    ) -> None:
         """Evict least-recently-used complete entries until content fits.
 
         Args:
             incoming_bytes: Size of the content about to be written.
+            exclude_name: Entry name being replaced, excluded from eviction and total.
         """
-        candidates: list[tuple[Path, float, int]] = []
-        for entry in self._root.iterdir():
-            if not entry.is_file() or entry.name.endswith(".part"):
-                continue
-            try:
-                stat = entry.stat()
-            except OSError:
-                # Another process sharing the cache evicted the entry first.
-                continue
-            candidates.append((entry, stat.st_mtime, stat.st_size))
-        candidates.sort(key=lambda candidate: candidate[1])
+        candidates: list[tuple[str, float, int]] = []
+        disk_total = 0
+        with os.scandir(self._root) as entries:
+            for entry in entries:
+                if entry.name.endswith(".part") or entry.name == exclude_name:
+                    continue
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    stat = entry.stat(follow_symlinks=False)
+                except OSError:
+                    # Another process sharing the cache evicted the entry first.
+                    continue
+                candidates.append((entry.path, stat.st_mtime, stat.st_size))
+                disk_total += stat.st_size
 
         assert self._max_bytes is not None
-        total = incoming_bytes + sum(size for _, _, size in candidates)
-        for entry, _, size in candidates:
-            if total <= self._max_bytes:
-                break
-            with contextlib.suppress(OSError):
-                entry.unlink()
-                # Only counts as reclaimed space once the unlink succeeds.
-                total -= size
+        total = incoming_bytes + disk_total
+        if total > self._max_bytes:
+            candidates.sort(key=lambda candidate: candidate[1])
+            for entry_path, _, size in candidates:
+                if total <= self._max_bytes:
+                    break
+                with contextlib.suppress(OSError):
+                    Path(entry_path).unlink()
+                    # Only counts as reclaimed space once the unlink succeeds.
+                    total -= size
+                    disk_total -= size
+        self._tracked_bytes = disk_total
