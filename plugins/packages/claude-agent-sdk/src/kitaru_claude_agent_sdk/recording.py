@@ -422,6 +422,7 @@ class InvocationRecorder:
             name = hook_input.get("tool_name")
             tool_name = name if isinstance(name, str) else None
             tool_input = hook_input.get("tool_input")
+            node = self._tool_nodes.get(tool_id)
             effective_arguments = (
                 tool_input
                 if event == "after"
@@ -435,10 +436,8 @@ class InvocationRecorder:
                 cache_key = compute_tool_cache_key(tool_name, effective_arguments)
                 if cache_key is not None:
                     self._tool_cache_keys[tool_id] = cache_key
-                    replay_event = self._pop_tool_policy_event(cache_key)
-                    if replay_event is not None:
+                    if replay_event := self._pop_tool_policy_event(cache_key, node):
                         attributes["replay"] = replay_event
-            node = self._tool_nodes.get(tool_id)
             if node is None:
                 node = self._new_node(
                     node_type=NodeType.TOOL_CALL,
@@ -484,8 +483,7 @@ class InvocationRecorder:
             if node is None:
                 return
             attributes = cast(dict[str, Any], node.attributes)
-            replay_event = self._pop_tool_policy_event(cache_key)
-            if replay_event is not None:
+            if replay_event := self._pop_tool_policy_event(cache_key, node):
                 attributes = {**attributes, "replay": replay_event}
             updated = node.model_copy(
                 update={
@@ -596,7 +594,7 @@ class InvocationRecorder:
                         )
                     )
                 except Exception as persistence_error:
-                    first_failure = persistence_error
+                    first_failure = first_failure or persistence_error
                 try:
                     await self.client.sessions.update(
                         self.session_id,
@@ -754,7 +752,7 @@ class InvocationRecorder:
                 if block.name in self.replayable_tool_names
                 else _capture(block.input)
             )
-        replay_event = self._pop_tool_policy_event(cache_key)
+        replay_event = self._pop_tool_policy_event(cache_key, node)
         attributes: dict[str, Any] = {
             "hook_events": list(self._hook_events.get(block.id, []))
         }
@@ -788,12 +786,14 @@ class InvocationRecorder:
         self._tool_nodes[block.id] = node
         await self._persist(node)
 
-    def _pop_tool_policy_event(self, cache_key: str | None) -> dict[str, Any] | None:
-        """Pop the next policy event for one effective tool input."""
-        policy_events = (
-            self._tool_policy_events.get(cache_key, []) if cache_key is not None else []
-        )
-        return policy_events.pop(0) if policy_events else None
+    def _pop_tool_policy_event(
+        self, cache_key: str | None, node: Any = None
+    ) -> dict[str, Any] | None:
+        """Pop the next policy event unless this node already recorded one."""
+        if cache_key is None or (node is not None and "replay" in node.attributes):
+            return None
+        events = self._tool_policy_events.get(cache_key, [])
+        return events.pop(0) if events else None
 
     async def _record_tool_result(self, block: ToolResultBlock) -> None:
         node = self._tool_nodes.get(block.tool_use_id)

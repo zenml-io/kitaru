@@ -584,21 +584,20 @@ class _KitaruCapability(AbstractCapability[Any]):
                     ]
                 ),
             )
+            return await handler()
         except BaseException as error:
-            if state.session_id is not None:
+            if state.session_id is not None and not state.finished:
                 with suppress(BaseException):
-                    await state.client.sessions.update(
-                        state.session_id,
-                        SessionUpdateRequest(
-                            status=SessionStatus.FAILED,
-                            error=_error_text(error),
-                            ended_at=datetime.now(UTC),
-                        ),
+                    await self._finish(
+                        node_status=NodeStatus.FAILED,
+                        session_status=SessionStatus.FAILED,
+                        outputs=None,
+                        error=_error_text(error),
                     )
+            raise
+        finally:
             with suppress(BaseException):
                 await self._close()
-            raise
-        return await handler()
 
     async def after_run(
         self, ctx: RunContext[Any], *, result: AgentRunResult[Any]

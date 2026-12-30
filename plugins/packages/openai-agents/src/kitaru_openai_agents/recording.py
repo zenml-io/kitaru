@@ -30,6 +30,7 @@ from typing import Any, Generic, TypeVar
 from agents import (
     Agent,
     AgentHookContext,
+    HandoffCallItem,
     HandoffOutputItem,
     MessageOutputItem,
     ModelResponse,
@@ -410,6 +411,7 @@ class RunRecorder:
             ReasoningItem,
             ToolCallItem,
             ToolCallOutputItem,
+            HandoffCallItem,
             HandoffOutputItem,
         )
         for position, item in enumerate(new_items):

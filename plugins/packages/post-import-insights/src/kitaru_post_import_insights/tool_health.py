@@ -105,6 +105,7 @@ class ToolHealth:
     _sessions_with_tools: int = 0
     _troubled_sessions: SessionReferences = field(init=False)
     _evidence: list[EvidenceLocator] = field(default_factory=list)
+    _evidence_recorded: int = 0
 
     def __post_init__(self) -> None:
         """Initialize bounded session references."""
@@ -171,6 +172,7 @@ class ToolHealth:
     def _record_evidence(
         self, session_id: uuid.UUID, node_id: uuid.UUID | None, signal: str
     ) -> None:
+        self._evidence_recorded += 1
         locator = EvidenceLocator(
             session_id=session_id, node_id=node_id, signal=signal[:80]
         )
@@ -201,6 +203,10 @@ class ToolHealth:
         total_failures = sum(row.failures for row in self._rows.values())
         total_retries = sum(row.retries for row in self._rows.values())
         total_repeats = sum(row.repeats for row in self._rows.values())
+        total_cycles = sum(row.cycle_sessions for row in self._rows.values())
+        total_trouble_events = (
+            total_failures + total_retries + total_repeats + total_cycles
+        )
         top_failure_rate = calculate_percent(top_row.failures, top_row.calls)
         canonical_evidence = sorted(
             self._evidence,
@@ -257,6 +263,8 @@ class ToolHealth:
             )
         if total_repeats:
             trouble_parts.append(pluralize(total_repeats, "identical repeat"))
+        if total_cycles:
+            trouble_parts.append(pluralize(total_cycles, "repeating cycle"))
         summary_counts = ", ".join(trouble_parts) or "tool trouble"
         return [
             CandidateFinding(
@@ -299,10 +307,10 @@ class ToolHealth:
                 coverage=CandidateCoverage(
                     sessions_analyzed=self._sessions_with_tools,
                     affected_sessions=affected,
-                    occurrences=total_failures + total_retries + total_repeats,
+                    occurrences=total_trouble_events,
                     evidence_available=max(
-                        len(self._evidence),
-                        total_failures + total_retries + total_repeats,
+                        self._evidence_recorded,
+                        total_trouble_events,
                     ),
                     evidence_retained=len(evidence),
                     contributing_sessions_available=affected,

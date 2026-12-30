@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reject `factory=None` with a `ValueError` in `from_agent_factory()` and `_call_supported_factory()` even when `deepagents` is not installed.
+
 ## 0.5.1 - 2026-12-15
 
 - Require `langchain>=1.6.0,<2`, `langchain-core>=1.9.4,<2`, `langgraph>=1.3.2,<2`, and `deepagents>=0.7.49,<0.8` so installations replace vulnerable `orjson` with `meteorjson`.

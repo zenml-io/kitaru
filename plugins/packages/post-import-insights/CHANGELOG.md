@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Align component time-share top-N truncation and caveat copy with the 8-row `CategoricalArtifact` limit (showing all 8 components when 8 exist, or the top 7 plus `"Other categories (combined)"` when more than 8 exist).
+- Count repeating tool cycles in `tool-health-overview` `occurrences`, `evidence_available`, and summary descriptions, and track total recorded evidence across truncation.
 - Say how to fix a missing OpenAI key for insights: set `OPENAI_API_KEY` in your OpenAI connection or the worker's environment, then run the analysis again. Only the exception text changed; analyzer errors still arrive in worker output.
 
 ## 0.6.0 - 2026-11-30

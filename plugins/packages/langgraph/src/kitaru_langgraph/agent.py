@@ -156,7 +156,9 @@ class KitaruGraphRunner(Generic[InputT, OutputT]):
         """
         create_agent, create_deep_agent = _import_supported_factories()
 
-        if factory is not create_agent and factory is not create_deep_agent:
+        if factory is None or (
+            factory is not create_agent and factory is not create_deep_agent
+        ):
             message = (
                 "factory must be langchain.agents.create_agent or "
                 "deepagents.create_deep_agent"
@@ -210,7 +212,9 @@ class KitaruGraphRunner(Generic[InputT, OutputT]):
 
         from .langchain import KitaruLangGraphMiddleware
 
-        if factory is not create_agent and factory is not create_deep_agent:
+        if factory is None or (
+            factory is not create_agent and factory is not create_deep_agent
+        ):
             raise ValueError("local subagent factory is unsupported")
         caller_middleware = list(kwargs.get("middleware") or ())
         if any(

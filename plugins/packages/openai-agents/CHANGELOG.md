@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recognize `HandoffCallItem` as a known SDK item in `RunRecorder.reconcile()` so agent handoffs no longer emit spurious `unsupported_openai_item` spans.
+
 ## 0.6.0 - 2026-12-10
 
 - Support `ignore_args` on `baseline`-scoped `history` tool policies so replay matches recorded calls without the listed top-level arguments, and include a redacted argument preview in failing `history` miss messages.
