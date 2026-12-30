@@ -85,8 +85,8 @@ export interface WorkflowManifest {
     fixture_version: "returns-v1";
     kind: ModelProvider;
     provider_call: boolean;
-    requested_model: "openai/gpt-5-nano";
-    served_model: "kitaru-returns-scripted-fixture" | "openai/gpt-5-nano";
+    requested_model: "openai/gpt-6-luna";
+    served_model: "kitaru-returns-scripted-fixture" | "openai/gpt-6-luna";
     synthetic_usage: boolean;
   };
   schema_version: 2;
@@ -131,11 +131,11 @@ function getProviderDetails(kind: ModelProvider): WorkflowManifest["provider"] {
     fixture_version: "returns-v1",
     kind,
     provider_call: kind === "openai",
-    requested_model: "openai/gpt-5-nano",
+    requested_model: "openai/gpt-6-luna",
     served_model:
       kind === "deterministic"
         ? "kitaru-returns-scripted-fixture"
-        : "openai/gpt-5-nano",
+        : "openai/gpt-6-luna",
     synthetic_usage: kind === "deterministic",
   };
 }

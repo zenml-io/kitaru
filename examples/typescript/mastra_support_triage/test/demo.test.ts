@@ -46,7 +46,7 @@ function agentVersion(stateDir: string): AgentVersionResponse {
       tools: ["lookupAccount", "lookupOrder", "queueRefundReview"],
     },
     created: "2026-08-14T10:00:00Z",
-    description: "OpenAI gpt-5-nano support triage.",
+    description: "OpenAI gpt-6-luna support triage.",
     display_version: "v1",
     id: AGENT_VERSION_ID,
     owner_id: OWNER_ID,

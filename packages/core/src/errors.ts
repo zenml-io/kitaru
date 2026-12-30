@@ -13,12 +13,7 @@ export class ToolPolicyMissError extends ToolPolicyError {
 }
 
 export type KitaruApiErrorKind =
-  | "api"
-  | "canceled"
-  | "redirect"
-  | "timeout"
-  | "transport"
-  | "validation";
+  "api" | "canceled" | "redirect" | "timeout" | "transport" | "validation";
 
 export interface KitaruApiErrorOptions extends ErrorOptions {
   kind?: KitaruApiErrorKind;
