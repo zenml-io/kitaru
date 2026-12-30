@@ -40,7 +40,7 @@ const agent = createKitaruToolLoopAgent(
   {
     id: "support-agent",
     instructions: "Investigate the request before answering.",
-    model: openai("gpt-5-nano"),
+    model: openai("gpt-6-luna"),
     tools: {
       lookupOrder: tool({
         description: "Look up an order",
@@ -79,7 +79,7 @@ if (!agentId) {
 const generateText = createKitaruGenerateText({ agentId });
 
 const result = await generateText({
-  model: openai("gpt-5-nano"),
+  model: openai("gpt-6-luna"),
   prompt: "Triage this support request",
 });
 
@@ -107,7 +107,7 @@ const schema = jsonSchema<{ decision: string }>({
 });
 
 const result = await generateText({
-  model: openai("gpt-5-nano"),
+  model: openai("gpt-6-luna"),
   output: Output.object({ schema }),
   prompt: "Return a decision",
 });
@@ -131,10 +131,10 @@ Model replacement is opt-in. Set `allowedReplayModels` and provide `resolveModel
 ```ts
 const replayOptions = {
   agentId,
-  allowedReplayModels: ["openai/gpt-5-nano"],
+  allowedReplayModels: ["openai/gpt-6-luna"],
   resolveModel: (modelId: string) => {
-    if (modelId === "openai/gpt-5-nano") {
-      return openai("gpt-5-nano");
+    if (modelId === "openai/gpt-6-luna") {
+      return openai("gpt-6-luna");
     }
     return undefined;
   },

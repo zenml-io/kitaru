@@ -4,7 +4,7 @@ This example runs the canonical ten-ticket returns story with TypeScript, AI SDK
 
 All customers, orders, shipments, and actions are synthetic. Every invocation gets a fresh in-memory store. Passthrough replay is safe here for that reason only; do not copy that policy to tools that contact payment, fulfillment, or support systems.
 
-The default `MockLanguageModelV4` path is scripted. Its recordings use the requested model ID `openai/gpt-5-nano` and fixed synthetic token counts. Token figures are scripted rather than measured, while cost remains unavailable because this example does not configure a price calculator. Its fixed outcomes prove the adapter, recording, evaluation, cohort, and replay workflow. They do not prove that prompting caused a real model to improve. The optional OpenAI path is paid, non-deterministic evidence to inspect and never promises the fixed result table below.
+The default `MockLanguageModelV4` path is scripted. Its recordings use the requested model ID `openai/gpt-6-luna` and fixed synthetic token counts. Token figures are scripted rather than measured, while cost remains unavailable because this example does not configure a price calculator. Its fixed outcomes prove the adapter, recording, evaluation, cohort, and replay workflow. They do not prove that prompting caused a real model to improve. The optional OpenAI path is paid, non-deterministic evidence to inspect and never promises the fixed result table below.
 
 From the repository root, enter the example directory before running the commands below unless a command says otherwise:
 

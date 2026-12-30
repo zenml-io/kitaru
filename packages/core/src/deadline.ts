@@ -1,6 +1,5 @@
 export type DeadlineOutcome<T> =
-  | { readonly timedOut: false; readonly value: T }
-  | { readonly timedOut: true };
+  { readonly timedOut: false; readonly value: T } | { readonly timedOut: true };
 
 /**
  * Race `operation` against `timeoutMs`, returning a typed outcome and clearing
