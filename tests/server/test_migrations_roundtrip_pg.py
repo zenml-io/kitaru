@@ -133,3 +133,28 @@ async def test_migrate_database_serializes_concurrent_bootstrap() -> None:
         await engine_a.dispose()
         await engine_b.dispose()
         await drop_test_database(settings)
+
+
+async def test_migrate_database_works_with_single_connection_pool() -> None:
+    """Reuse the lock connection so pool_size=1, max_overflow=0 does not deadlock."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    settings = db_settings()
+    await DatabaseService.create_db(settings)
+    engine = create_async_engine(
+        DatabaseService.generate_database_uri(settings),
+        pool_size=1,
+        max_overflow=0,
+        pool_timeout=2,
+    )
+    try:
+        alembic = Alembic(engine)
+        # Exercise both bootstrap and already-at-head paths on a 1-connection pool.
+        await alembic.migrate_database()
+        await alembic.migrate_database()
+        assert await alembic.current_revisions() == [
+            alembic.script_directory.get_current_head()
+        ]
+    finally:
+        await engine.dispose()
+        await drop_test_database(settings)
