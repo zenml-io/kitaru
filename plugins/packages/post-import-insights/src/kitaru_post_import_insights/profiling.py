@@ -96,7 +96,7 @@ from kitaru_post_import_insights.profiling_state import (
 from kitaru_post_import_insights.resource_inputs import FindingLimits
 from kitaru_post_import_insights.resource_profile import ResourceProfile
 
-ANALYSIS_VERSION = "2026-11-09.1"
+ANALYSIS_VERSION = "2026-11-18.1"
 MAX_DISTRIBUTION_EXAMPLES = 5
 MAX_ROLE_LENGTH = 32
 _DECIMAL_BASE_SIZE = Decimal(0).__sizeof__()
@@ -143,7 +143,7 @@ class ProfilingConfig(_ProfilingModel):
 class ProfilingResult(_ProfilingModel):
     """Stable candidate envelope produced without a model or evaluations."""
 
-    analysis_version: Literal["2026-11-09.1"] = ANALYSIS_VERSION
+    analysis_version: Literal["2026-11-18.1"] = ANALYSIS_VERSION
     content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     coverage: Coverage
     candidates: list[CandidateFinding]
@@ -1705,8 +1705,8 @@ def _build_candidates(state: _State) -> list[CandidateFinding]:
                     "these sessions"
                 ),
                 fallback_description=(
-                    "This identifier mix can seed a cohort for cost, latency, or "
-                    "quality comparisons."
+                    "Compare other models on these exact recorded calls for "
+                    "quality, cost, speed, and openness."
                 ),
                 caveat=(
                     "Identifiers prefer the served model, falling back to the "

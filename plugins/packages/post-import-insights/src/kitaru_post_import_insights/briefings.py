@@ -328,12 +328,12 @@ def build_model_mix_briefing(
         look_first=look_first,
         cohort=cohort,
         hypothesis=(
-            "Check whether swapping the leading model for one candidate changes "
-            "outcome or cost. Run one replay with a single model override and no "
-            "other change."
+            "Check whether another model is better, cheaper, faster, or open for "
+            "these calls: run kitaru/model-swap on these sessions with the "
+            "kitaru-model-swap skill, then review where the candidates differ."
         ),
         held=(
-            "cost per session or the failed-session rate falls on the replayed "
-            "cohort while the other one does not rise."
+            "a candidate is judged right as often as today's model on the reviewed "
+            "differences and is cheaper, faster, or open."
         ),
     )
