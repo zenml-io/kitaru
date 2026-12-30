@@ -351,4 +351,70 @@ describe("createKitaruGenerateText", () => {
     expect(result.toolResults[0]?.output).toBe("final");
     expect(client.updated.at(-1)?.status).toBe("completed");
   });
+
+  it("rejects replay when prompt array contains a tool-approval-response", async () => {
+    const client = new FakeClient();
+    const generate = createKitaruGenerateText({
+      agentId: AGENT_ID,
+      client,
+      environment: {
+        KITARU_REPLAY_ID: "018f0000-0000-7000-8000-000000000101",
+      },
+    });
+
+    await expect(
+      generate({
+        model: new MockLanguageModelV4({ doGenerate: textResponse("unused") }),
+        prompt: [
+          {
+            role: "tool",
+            content: [
+              {
+                approvalId: "approval-1",
+                approved: true,
+                type: "tool-approval-response",
+              },
+            ],
+          },
+        ],
+      }),
+    ).rejects.toThrow(
+      "Replay does not support pre-supplied tool approval messages",
+    );
+  });
+
+  it("fails the session when generateText stops on an unresolved tool-approval-request", async () => {
+    const client = new FakeClient();
+    const execute = vi.fn(async () => "live");
+    const generate = createKitaruGenerateText({
+      agentId: AGENT_ID,
+      client,
+      environment: {},
+    });
+
+    const result = await generate({
+      model: new MockLanguageModelV4({
+        doGenerate: toolResponse([{ id: "call-1", name: "write" }]),
+      }),
+      prompt: "go",
+      tools: {
+        write: tool({
+          execute,
+          inputSchema: EMPTY_INPUT,
+          needsApproval: true,
+        }),
+      },
+    });
+
+    expect(result.content).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "tool-approval-request" }),
+      ]),
+    );
+    expect(execute).not.toHaveBeenCalled();
+    expect(client.updated.at(-1)).toMatchObject({
+      error: "manual_approval_continuation_unsupported",
+      status: "failed",
+    });
+  });
 });

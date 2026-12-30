@@ -501,7 +501,17 @@ export class KitaruTransport {
             failForAbort(attemptDeadline, error);
           }
           if (error instanceof SyntaxError) {
-            value = undefined;
+            if (!response.ok) {
+              value = undefined;
+            } else {
+              throw new KitaruApiError(
+                request.method,
+                request.path,
+                response.status,
+                "Invalid response: malformed JSON body",
+                { cause: error },
+              );
+            }
           } else if (
             request.retry?.retryTransportErrors &&
             attempt + 1 < attempts

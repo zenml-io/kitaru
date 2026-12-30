@@ -374,4 +374,33 @@ describe("KitaruTransport", () => {
       "unsafe path normalization",
     );
   });
+
+  it("throws KitaruApiError instead of returning undefined on malformed 2xx JSON", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(
+      async () =>
+        new Response("{truncated-json", {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    const transport = new KitaruTransport({
+      apiUrl: "https://api.example",
+      fetch,
+      timeoutMs: 1_000,
+    });
+
+    const error = await transport
+      .request({ method: "GET", path: "/v1/sessions" })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(KitaruApiError);
+    expect(error).toMatchObject({
+      kind: "api",
+      method: "GET",
+      path: "/v1/sessions",
+      status: 200,
+    });
+    expect((error as Error).message).toContain("malformed JSON");
+    expect((error as Error).cause).toBeInstanceOf(SyntaxError);
+  });
 });

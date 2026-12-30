@@ -113,7 +113,7 @@ function checkConfiguration(config: Record<string, unknown>): void {
       "Automatic title generation is not supported.",
       "memory_config_unsupported",
     );
-  for (const key of ["workingMemory", "observationalMemory"]) {
+  for (const key of ["workingMemory", "observationalMemory"] as const) {
     const feature = config[key];
     if (feature === undefined || feature === false) continue;
     if (!record(feature))
@@ -123,8 +123,9 @@ function checkConfiguration(config: Record<string, unknown>): void {
       );
     if (
       feature.enabled !== false &&
-      feature.scope !== undefined &&
-      feature.scope !== "thread"
+      (key === "workingMemory"
+        ? feature.scope !== "thread"
+        : feature.scope !== undefined && feature.scope !== "thread")
     )
       unsupported(`${key} must use thread scope.`, "memory_config_unsupported");
   }

@@ -5,7 +5,7 @@
   "examples/typescript/vercel_ai_ticket_resolver/test/workflow.test.ts": 1148,
   "packages/mastra/src/memory-binding.ts": 1478,
   "packages/mastra/src/memory-snapshot.ts": 1303,
-  "packages/mastra/src/stateful-agent.ts": 1811,
+  "packages/mastra/src/stateful-agent.ts": 1809,
   "packages/mastra/src/stateful-files.ts": 1160,
   "packages/mastra/test/signed-url-history.test.ts": 1513,
   "packages/mastra/test/stream-lifecycle.test.ts": 1474,

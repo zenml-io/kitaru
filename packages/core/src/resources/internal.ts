@@ -30,7 +30,13 @@ import {
 import { validateNodes, validateSession } from "../validators.js";
 
 const AUTH_SCHEMES = new Set(["none", "local", "control_plane"]);
-const JOB_KINDS = new Set(["session_run", "import", "evaluation", "replay"]);
+const JOB_KINDS = new Set([
+  "session_run",
+  "import",
+  "evaluation",
+  "replay",
+  "analysis",
+]);
 const JOB_STATUSES = new Set([
   "pending",
   "running",
@@ -53,7 +59,7 @@ const EXPERIMENT_RUN_STATUSES = new Set([
   "failed",
   "canceled",
 ]);
-const TASK_KINDS = new Set(["agent", "evaluator", "importer"]);
+const TASK_KINDS = new Set(["agent", "evaluator", "importer", "analyzer"]);
 const TASK_ON_FAILURE = new Set(["abort", "continue", "ignore"]);
 const TASK_STATUSES = new Set([
   "pending",

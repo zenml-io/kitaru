@@ -419,4 +419,37 @@ describe("execution lifecycle resources", () => {
     expect(error).toMatchObject({ status: 409 });
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+
+  it("accepts analysis jobs, analyzer tasks/specs, and nullable replay job_id", async () => {
+    const { job_id: _omitted, ...replayWithoutJobId } = replay;
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(jsonResponse({ ...job, kind: "analysis" }))
+      .mockResolvedValueOnce(jsonResponse({ ...task, kind: "analyzer" }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          ...taskSpec,
+          details: { kind: "analyzer" },
+          kind: "analyzer",
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ ...replay, job_id: null }))
+      .mockResolvedValueOnce(jsonResponse(replayWithoutJobId));
+    const client = new KitaruClient({ apiUrl: "https://api.example", fetch });
+
+    await expect(client.jobs.get(ID)).resolves.toMatchObject({
+      kind: "analysis",
+    });
+    await expect(client.tasks.get(RELATED_ID)).resolves.toMatchObject({
+      kind: "analyzer",
+    });
+    await expect(client.getTaskSpec(RELATED_ID)).resolves.toMatchObject({
+      kind: "analyzer",
+    });
+    await expect(client.getReplay(ID)).resolves.toMatchObject({
+      id: ID,
+      job_id: null,
+    });
+    await expect(client.getReplay(ID)).resolves.toMatchObject({ id: ID });
+  });
 });

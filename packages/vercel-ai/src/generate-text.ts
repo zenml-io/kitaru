@@ -32,6 +32,7 @@ import { ExecutionTickets } from "./tickets.js";
 import {
   assertSupportedReplayTools,
   hasApprovalResponse,
+  hasUnresolvedApprovalRequest,
   registerReplayTickets,
   wrapTools,
 } from "./tool-wrapper.js";
@@ -209,7 +210,10 @@ export function createKitaruGenerateText(
     }
 
     if (replay.spec) {
-      if (hasApprovalResponse(effectiveOptions.messages)) {
+      if (
+        hasApprovalResponse(effectiveOptions.messages) ||
+        hasApprovalResponse(effectiveOptions.prompt)
+      ) {
         throw new TypeError(
           "Replay does not support pre-supplied tool approval messages",
         );
@@ -318,6 +322,22 @@ export function createKitaruGenerateText(
       }
       if (replay.spec) {
         tickets.assertConsumed();
+      }
+      if (
+        hasUnresolvedApprovalRequest(
+          result as {
+            content: readonly {
+              approvalId?: string;
+              isAutomatic?: boolean;
+              type: string;
+            }[];
+          },
+        )
+      ) {
+        await recorder.fail(
+          new Error("manual_approval_continuation_unsupported"),
+        );
+        return result;
       }
       await recorder.complete(
         safeResultSummary(result, effectiveOptions.output !== undefined),
