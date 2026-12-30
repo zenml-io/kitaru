@@ -19,12 +19,14 @@ import hashlib
 import os
 import sys
 import uuid
+import weakref
 from collections.abc import AsyncGenerator, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
+from weakref import WeakKeyDictionary
 
 import httpx
 import pytest
@@ -48,8 +50,13 @@ from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.credential_store import CredentialStore
 from kitaru.server.adapters.auth.auth_service import AuthService
 from kitaru.server.adapters.db.orm.base import Base
+from kitaru.server.adapters.db.repositories.plugin_repository import (
+    SQLPluginRepository,
+)
+from kitaru.server.api import bootstrap
 from kitaru.server.api.app import create_app
 from kitaru.server.api.config import APISettings
+from kitaru.server.database.migrations.alembic import Alembic
 from kitaru.server.database.service import DatabaseService
 from kitaru.server.domain.account import Account
 from kitaru.task.importer import ImportedNode, ImportedSession
@@ -58,7 +65,8 @@ from kitaru_test_support.accounts import FakeAccountRepository, FakeApiKeyReposi
 from kitaru_test_support.common import FakePasswordHasher
 
 _HYPOTHESIS_DB = DirectoryBasedExampleDatabase(".hypothesis/examples")
-settings.register_profile("dev", max_examples=100, database=_HYPOTHESIS_DB)
+# Keep local runs fast; CI runs 50 deterministic examples and nightly runs 2,000.
+settings.register_profile("dev", max_examples=10, database=_HYPOTHESIS_DB)
 # Hypothesis rejects derandomize=True together with a database (derandomize
 # replaces the database-driven search with a fixed pseudo-random seed). PR
 # runs need that determinism, so "ci" keeps the database off; only the
@@ -67,7 +75,11 @@ settings.register_profile(
     "ci", max_examples=50, derandomize=True, deadline=None, database=None
 )
 settings.register_profile(
-    "nightly", max_examples=2000, deadline=None, database=_HYPOTHESIS_DB
+    "nightly",
+    max_examples=2000,
+    derandomize=False,
+    deadline=None,
+    database=_HYPOTHESIS_DB,
 )
 settings.load_profile(
     os.environ.get("HYPOTHESIS_PROFILE", "ci" if os.environ.get("CI") else "dev")
@@ -195,6 +207,8 @@ def db_settings(**overrides: Any) -> APISettings:
         Settings for the test database.
     """
     values: dict[str, Any] = {
+        "DATABASE_URL": None,
+        "READ_DATABASE_URL": None,
         "DB_HOST": os.environ.get("KITARU_TEST_DB_HOST", "localhost"),
         "DB_PORT": int(os.environ.get("KITARU_TEST_DB_PORT", "5433")),
         # A database per caller. Tests drop their database on teardown, and a
@@ -375,50 +389,164 @@ async def _drop_stale_test_databases() -> None:
         await engine.dispose()
 
 
-@pytest.fixture(scope="session", autouse=True)
-def reap_stale_test_databases() -> None:
-    """Drop test databases left behind by a run that was killed.
-
-    The age gate keeps a concurrent run's live databases out of the reap.
-    """
-    asyncio.run(_drop_stale_test_databases())
-
-
-_repository_template_name: str | None = None
+_stale_dbs_reaped: bool = False
+_repository_template_settings: APISettings | None = None
+_lifespan_template_settings: APISettings | None = None
+_template_locks: WeakKeyDictionary[
+    asyncio.AbstractEventLoop, weakref.ref[asyncio.Lock]
+] = WeakKeyDictionary()
+_CANONICAL_DEFAULT_PLUGIN_DEFINITIONS = bootstrap.DEFAULT_PLUGIN_DEFINITIONS
 
 
-@pytest.fixture(scope="session", autouse=True)
-def repository_database_template(
-    reap_stale_test_databases: None,
-) -> Generator[None, None, None]:
-    """Create one empty repository schema to copy into isolated test databases."""
-    global _repository_template_name
-    if not asyncio.run(postgres_available()):
-        yield
+def _get_template_lock() -> asyncio.Lock:
+    """Return the template synchronization lock for the active event loop."""
+    loop = asyncio.get_running_loop()
+    lock_ref = _template_locks.get(loop)
+    lock = lock_ref() if lock_ref is not None else None
+    if lock is None:
+        lock = asyncio.Lock()
+        _template_locks[loop] = weakref.ref(lock)
+    return lock
+
+
+async def _ensure_stale_test_databases_reaped() -> None:
+    """Drop stale test databases once per session on first PostgreSQL use."""
+    global _stale_dbs_reaped
+    if _stale_dbs_reaped:
         return
-    template_settings = db_settings()
+    await _drop_stale_test_databases()
+    _stale_dbs_reaped = True
 
-    async def create_template() -> None:
+
+def _uses_default_test_database_server(settings: APISettings) -> bool:
+    """Report whether settings target the same PostgreSQL server as the template."""
+    if settings.DATABASE_URL is not None:
+        return False
+    reference = (
+        _lifespan_template_settings
+        if _lifespan_template_settings is not None
+        else db_settings()
+    )
+    return (
+        reference.DATABASE_URL is None
+        and settings.DB_HOST == reference.DB_HOST
+        and settings.DB_PORT == reference.DB_PORT
+        and settings.DB_USER == reference.DB_USER
+        and settings.DB_PWD == reference.DB_PWD
+        and settings.DB_SSL_MODE == reference.DB_SSL_MODE
+        and settings.DB_SSL_CA == reference.DB_SSL_CA
+        and settings.DB_SSL_CERT == reference.DB_SSL_CERT
+        and settings.DB_SSL_KEY == reference.DB_SSL_KEY
+    )
+
+
+def _can_use_lifespan_template(settings: APISettings, *, fresh_db: bool) -> bool:
+    """Report whether a lifespan test can safely clone the initialized template DB."""
+    return (
+        not fresh_db
+        and not settings.SKIP_DB_MIGRATION
+        and bootstrap.DEFAULT_PLUGIN_DEFINITIONS
+        is _CANONICAL_DEFAULT_PLUGIN_DEFINITIONS
+        and _uses_default_test_database_server(settings)
+    )
+
+
+async def _clone_database_from_template(
+    settings: APISettings, template_name: str
+) -> None:
+    """Create a test database by cloning a template database with no connections."""
+    database_name = DatabaseService.application_database_name(settings)
+    admin_engine = create_async_engine(
+        DatabaseService.generate_database_uri(settings, use_default_db=True)
+    )
+    try:
+        async with admin_engine.execution_options(
+            isolation_level="AUTOCOMMIT"
+        ).begin() as connection:
+            await connection.execute(
+                text(f'CREATE DATABASE "{database_name}" TEMPLATE "{template_name}"')
+            )
+    finally:
+        await admin_engine.dispose()
+
+
+async def _ensure_repository_template() -> str:
+    """Create the session-scoped empty schema template database on first use."""
+    global _repository_template_settings
+    await _ensure_stale_test_databases_reaped()
+    if _repository_template_settings is not None:
+        return DatabaseService.application_database_name(_repository_template_settings)
+    template_settings = db_settings()
+    engine: AsyncEngine | None = None
+    try:
         await DatabaseService.create_db(template_settings)
         engine = create_async_engine(
             DatabaseService.generate_database_uri(template_settings)
         )
-        try:
-            async with engine.begin() as connection:
-                await connection.run_sync(Base.metadata.create_all)
-        finally:
-            # PostgreSQL can only copy a template with no open connections.
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        # PostgreSQL can only copy a template with no open connections.
+        await engine.dispose()
+        engine = None
+    except BaseException:
+        if engine is not None:
             await engine.dispose()
+        await drop_test_database(template_settings)
+        raise
+    _repository_template_settings = template_settings
+    return DatabaseService.application_database_name(template_settings)
 
+
+async def _ensure_lifespan_template() -> str:
+    """Create the session-scoped initialized lifespan template database on first use."""
+    global _lifespan_template_settings
+    await _ensure_stale_test_databases_reaped()
+    if _lifespan_template_settings is not None:
+        return DatabaseService.application_database_name(_lifespan_template_settings)
+    template_settings = db_settings()
+    database: DatabaseService | None = None
     try:
-        asyncio.run(create_template())
-        _repository_template_name = DatabaseService.application_database_name(
-            template_settings
-        )
-        yield
-    finally:
-        _repository_template_name = None
-        asyncio.run(drop_test_database(template_settings))
+        await DatabaseService.create_db(template_settings)
+        database = DatabaseService(template_settings)
+        await Alembic(database.engine).migrate_database()
+        async for session in database.get_async_session():
+            await bootstrap.register_default_plugins(SQLPluginRepository(session))
+            await session.commit()
+        # PostgreSQL can only copy a template with no open connections.
+        await database.cleanup()
+        database = None
+    except BaseException:
+        if database is not None:
+            await database.cleanup()
+        await drop_test_database(template_settings)
+        raise
+    _lifespan_template_settings = template_settings
+    return DatabaseService.application_database_name(template_settings)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def cleanup_test_database_templates() -> Generator[None, None, None]:
+    """Drop any lazily created template databases at session teardown."""
+    global _stale_dbs_reaped
+    global _repository_template_settings
+    global _lifespan_template_settings
+    yield
+    repository_template = _repository_template_settings
+    lifespan_template = _lifespan_template_settings
+    _repository_template_settings = None
+    _lifespan_template_settings = None
+    _stale_dbs_reaped = False
+    first_error: BaseException | None = None
+    for template_settings in (repository_template, lifespan_template):
+        if template_settings is None:
+            continue
+        try:
+            asyncio.run(drop_test_database(template_settings))
+        except BaseException as exc:
+            if first_error is None:
+                first_error = exc
+    if first_error is not None:
+        raise first_error
 
 
 async def drop_test_database(settings: APISettings) -> None:
@@ -426,8 +554,13 @@ async def drop_test_database(settings: APISettings) -> None:
 
     Args:
         settings: Settings naming the database to drop.
+
+    Raises:
+        ValueError: The resolved database name does not use the test prefix.
     """
     database_name = DatabaseService.application_database_name(settings)
+    if not database_name.startswith(f"{TEST_DB_PREFIX}_"):
+        raise ValueError(f"Refusing to drop non-test database: {database_name!r}")
     engine = create_async_engine(
         DatabaseService.generate_database_uri(settings, use_default_db=True)
     )
@@ -479,6 +612,8 @@ async def add_missing_orm_columns(engine: AsyncEngine, *tables: str) -> None:
 async def lifespan_client(
     settings: APISettings,
     mutate_app: Callable[[FastAPI], None] | None = None,
+    *,
+    fresh_db: bool = False,
 ) -> AsyncGenerator[httpx.AsyncClient, None]:
     """Run the app through its lifespan on a fresh test database.
 
@@ -486,14 +621,23 @@ async def lifespan_client(
         settings: API server settings.
         mutate_app: Optional hook to mutate the app before its lifespan
             starts.
+        fresh_db: When true, initialize a blank database instead of cloning
+            the session-scoped initialized template database. Pass true when
+            targeting a pre-existing database or testing first-boot behavior.
 
     Yields:
         HTTP client routed to the app.
     """
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    await DatabaseService.create_db(settings)
     try:
+        if _can_use_lifespan_template(settings, fresh_db=fresh_db):
+            async with _get_template_lock():
+                template_name = await _ensure_lifespan_template()
+                await _clone_database_from_template(settings, template_name)
+        else:
+            await _ensure_stale_test_databases_reaped()
+            await DatabaseService.create_db(settings)
         app = create_app(settings)
         if mutate_app is not None:
             mutate_app(app)
@@ -517,37 +661,20 @@ async def pg_session_with_engine() -> AsyncGenerator[
         Session bound to the test database engine, and the engine itself.
     """
     settings = db_settings()
-    if _repository_template_name is None:
-        await DatabaseService.create_db(settings)
-    else:
-        database_name = DatabaseService.application_database_name(settings)
-        admin_engine = create_async_engine(
-            DatabaseService.generate_database_uri(settings, use_default_db=True)
-        )
-        try:
-            async with admin_engine.execution_options(
-                isolation_level="AUTOCOMMIT"
-            ).begin() as connection:
-                await connection.execute(
-                    text(
-                        f'CREATE DATABASE "{database_name}" '
-                        f'TEMPLATE "{_repository_template_name}"'
-                    )
-                )
-        finally:
-            await admin_engine.dispose()
-    engine = create_async_engine(DatabaseService.generate_database_uri(settings))
+    engine: AsyncEngine | None = None
     try:
-        if _repository_template_name is None:
-            async with engine.begin() as connection:
-                await connection.run_sync(Base.metadata.create_all)
+        async with _get_template_lock():
+            template_name = await _ensure_repository_template()
+            await _clone_database_from_template(settings, template_name)
+        engine = create_async_engine(DatabaseService.generate_database_uri(settings))
         session_factory = async_sessionmaker(
             bind=engine, class_=AsyncSession, expire_on_commit=False
         )
         async with session_factory() as session:
             yield session, engine
     finally:
-        await engine.dispose()
+        if engine is not None:
+            await engine.dispose()
         await drop_test_database(settings)
 
 

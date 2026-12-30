@@ -19,8 +19,8 @@ Use this when you need the command catalog beyond the daily loop in the root `AG
 - `just openapi-check`: verify that the committed OpenAPI specification matches the application schema
 - `just changelog-check`: validate the changelog fragments under `changelog.d/`
 - `just fix`: auto-fix formatting, lint issues, and YAML
-- `just test`: run the full pytest suite
-- `just test tests/test_file.py::test_name`: run one targeted test
+- `just test`: run the core pytest suite on 4 workers, skipping slow `mcp_fuzz` properties (`just test-all` includes `mcp_fuzz`)
+- `just test tests/test_file.py::test_name`: forward arguments directly to `uv run pytest` for a targeted run
 - `just lint`: lint only
 - `just typecheck`: type check only
 - `just typos`: typo check only

@@ -16,35 +16,35 @@ check:
     @just lock-check
     @just python-check-env
     @printf '─── Format Check ───────────────────────────────\n'
-    @just format-check
+    @UV_NO_SYNC=1 just format-check
     @printf '\n─── Lint ───────────────────────────────────────\n'
-    @just lint
+    @UV_NO_SYNC=1 just lint
     @printf '\n─── Import Architecture ────────────────────────\n'
-    @just import-check
+    @UV_NO_SYNC=1 just import-check
     @printf '\n─── Python Standards ───────────────────────────\n'
-    @just python-standards-check
+    @UV_NO_SYNC=1 just python-standards-check
     @printf '\n─── File Sizes ─────────────────────────────────\n'
-    @just file-size-check
+    @UV_NO_SYNC=1 just file-size-check
     @printf '\n─── Release Units ──────────────────────────────\n'
     @just release-units-check
     @printf '\n─── Markdown ───────────────────────────────────\n'
-    @just markdown-check
+    @UV_NO_SYNC=1 just markdown-check
     @printf '\n─── MCP Schema ─────────────────────────────────\n'
-    @just mcp-schema-check
+    @UV_NO_SYNC=1 just mcp-schema-check
     @printf '\n─── Example Coverage ───────────────────────────\n'
-    @just example-coverage-audit
+    @UV_NO_SYNC=1 just example-coverage-audit
     @printf '\n─── OpenAPI ────────────────────────────────────\n'
-    @just openapi-check
+    @UV_NO_SYNC=1 just openapi-check
     @printf '\n─── Changelog ──────────────────────────────────\n'
-    @just changelog-check
+    @UV_NO_SYNC=1 just changelog-check
     @printf '\n─── Type Check ─────────────────────────────────\n'
-    @just typecheck
+    @just _typecheck
     @printf '\n─── Plugin Static Checks ───────────────────────\n'
     @just plugin-check
     @printf '\n─── Typos ──────────────────────────────────────\n'
     @just typos
     @printf '\n─── YAML Check ─────────────────────────────────\n'
-    @just yaml-check
+    @UV_NO_SYNC=1 just yaml-check
     @printf '\n─── Actions Lint ───────────────────────────────\n'
     @just actions-lint
     @printf '\n─── Links ──────────────────────────────────────\n'
@@ -106,9 +106,12 @@ changelog-check:
 python-check-env:
     uv sync --frozen --extra server --extra otel --extra mcp --extra cli --extra worker --extra s3 --extra modal --group fuzz
 
+_typecheck:
+    uv run --no-sync ty check
+
 # Run type checker
 typecheck: python-check-env
-    uv run --no-sync ty check
+    @just _typecheck
 
 # Check for typos in source code
 typos:
@@ -150,9 +153,19 @@ fix:
     find .github -type f \( -name '*.yml' -o -name '*.yaml' \) ! -name dependabot.yml -print0 | xargs -0 uv run yamlfix
     uv run python scripts/check_markdown.py --fix
 
-# Run tests (e.g., `just test`, `just test -x`, `just test tests/test_foo.py`)
+# Run tests (no args: 4 workers, skips slow mcp_fuzz; with args: forwards directly to pytest)
+[positional-arguments]
 test *ARGS:
-    uv run pytest {{ ARGS }}
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "$#" -eq 0 ]; then
+        exec uv run pytest -n 4 --dist loadfile -m 'not mcp_fuzz'
+    fi
+    exec uv run pytest "$@"
+
+# Run the entire pytest suite including slow mcp_fuzz properties on 4 workers
+test-all:
+    uv run pytest -n 4 --dist loadfile
 
 # Run tests with coverage and print the least-covered files (e.g., `just coverage tests/cli`)
 coverage *ARGS:
