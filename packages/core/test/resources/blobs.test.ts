@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { KitaruClient } from "../../src/index.js";
+import { jsonResponse } from "../helpers.js";
 
 const ID = "018f0000-0000-7000-8000-000000000001";
 const metadata = {
@@ -10,13 +11,6 @@ const metadata = {
   sha256: "a".repeat(64),
   size: 5,
 };
-
-function jsonResponse(value: unknown, status = 200): Response {
-  return new Response(JSON.stringify(value), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
 
 describe("blobs resource", () => {
   it("uploads bytes with filename and media type", async () => {

@@ -79,27 +79,18 @@ async function invokePassthroughBeforeHooks(
   convertPayload?: PayloadConversion,
 ): Promise<undefined | ToolBeforeHookResult<unknown>> {
   try {
-    const configuredResult = await configuredHook?.(hookContext);
-    if (isSkippedResult(configuredResult)) {
-      completeToolCall(
-        state,
-        callId,
-        sanitizeEvidence?.(configuredResult.output) ?? configuredResult.output,
-        limits,
-        convertPayload,
-      );
-      return configuredResult;
-    }
-    const callerResult = await callerHook?.(hookContext);
-    if (isSkippedResult(callerResult)) {
-      completeToolCall(
-        state,
-        callId,
-        sanitizeEvidence?.(callerResult.output) ?? callerResult.output,
-        limits,
-        convertPayload,
-      );
-      return callerResult;
+    for (const hook of [configuredHook, callerHook]) {
+      const result = await hook?.(hookContext);
+      if (isSkippedResult(result)) {
+        completeToolCall(
+          state,
+          callId,
+          sanitizeEvidence?.(result.output) ?? result.output,
+          limits,
+          convertPayload,
+        );
+        return result;
+      }
     }
     return undefined;
   } catch (error) {

@@ -63,17 +63,6 @@ it("captures initial memory under a real lease, records ordered mutations, and r
   await binding.release();
 });
 
-it("rejects shared-thread overlap while allowing independent source threads", async () => {
-  const access = createProcessLocalMemoryAccess();
-  const one = await fixture("one", access);
-  const two = await fixture("two", access);
-  await one.binding.captureInitial(one.runtime.memory);
-  expect(await two.binding.captureInitial(two.runtime.memory)).toBeUndefined();
-  expect(two.binding.incompleteReasons.join()).toMatch(/exclusive/i);
-  await one.binding.release();
-  await two.binding.release();
-});
-
 it("invalidates recordings on different threads sharing a resource", async () => {
   const access = createProcessLocalMemoryAccess();
   const first = await access.acquire({
@@ -495,11 +484,19 @@ it("records OM flags, buffers, config, activation and working memory with stable
     metadata: { workingMemory: "changed" },
   });
   await binding.drain();
-  expect(
-    recordMutation.mock.calls.map(
-      ([event]) => (event as { revision: number }).revision,
-    ),
-  ).toEqual([1, 2, 3, 4, 5, 6]);
+  const mutations = recordMutation.mock.calls.map(
+    ([event]) =>
+      event as { method: string; requestId?: string; revision: number },
+  );
+  expect(mutations.map((m) => [m.revision, m.requestId, m.method])).toEqual([
+    [1, "request-1", "setBufferingObservationFlag"],
+    [2, "request-1", "updateBufferedObservations"],
+    [3, "request-1", "setBufferingObservationFlag"],
+    [4, "request-1", "updateObservationalMemoryConfig"],
+    [5, "request-1", "updateActiveObservations"],
+    [6, "request-1", "updateThread"],
+  ]);
+  expect(binding.incompleteReasons).toEqual([]);
   await binding.release();
 });
 

@@ -1,4 +1,3 @@
-import type { Agent } from "@mastra/core/agent";
 import type { MastraModelConfig } from "@mastra/core/llm";
 import type { RequestContext } from "@mastra/core/request-context";
 import type { LLMStepResult } from "@mastra/core/stream";
@@ -50,7 +49,6 @@ export interface StreamCapable {
   stream: (...args: never[]) => unknown;
 }
 
-export type MastraAgent = Agent;
 export type GenerateMethod<TAgent extends GenerateCapable> = TAgent["generate"];
 export type StreamMethod<TAgent> = [TAgent] extends [StreamCapable]
   ? TAgent["stream"]

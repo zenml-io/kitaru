@@ -58,6 +58,12 @@ function fail(message: string): never {
   throw new KitaruCredentialError(`Stored Kitaru login is invalid: ${message}`);
 }
 
+function requireString(value: unknown, field: string, optional?: false): string;
+function requireString(
+  value: unknown,
+  field: string,
+  optional: true,
+): string | undefined;
 function requireString(
   value: unknown,
   field: string,
@@ -96,7 +102,7 @@ function parseToken(value: unknown): StoredToken | undefined {
   const accessToken = requireString(
     value.access_token,
     "api_token.access_token",
-  ) as string;
+  );
   let expiresAt: number | undefined;
   if (value.expires_at !== undefined && value.expires_at !== null) {
     if (typeof value.expires_at !== "string") {
@@ -118,7 +124,7 @@ function parseEntry(key: string, value: unknown): StoredEntry {
   if (!isRecord(value)) {
     fail("the selected credential entry must be an object");
   }
-  const urlValue = requireString(value.url, "url") as string;
+  const urlValue = requireString(value.url, "url");
   const normalizedKey = normalizeStoreUrl(key, "credential key");
   const url = normalizeStoreUrl(urlValue, "credential url");
   if (url !== normalizedKey) {
@@ -262,6 +268,24 @@ function durableIdentity(selected: StoredEntry, cp?: StoredEntry): string {
   return `unusable:${fingerprint(selected.key)}`;
 }
 
+function findCanonicalKey(
+  payload: Record<string, unknown>,
+  canonicalUrl: string,
+  label: string,
+): string | undefined {
+  const matchingKeys = Object.keys(payload).filter((candidate) => {
+    try {
+      return normalizeStoreUrl(candidate, "credential key") === canonicalUrl;
+    } catch {
+      return false;
+    }
+  });
+  if (matchingKeys.length > 1) {
+    fail(`credentials.json contains colliding canonical ${label} keys`);
+  }
+  return matchingKeys[0];
+}
+
 async function loadSnapshot(
   configDirectory: string,
   apiUrl: string,
@@ -274,17 +298,7 @@ async function loadSnapshot(
     fail("credentials.json must contain an object");
   }
   const canonicalUrl = normalizeStoreUrl(apiUrl, "server URL");
-  const collidingKeys = Object.keys(payload).filter((candidate) => {
-    try {
-      return normalizeStoreUrl(candidate, "credential key") === canonicalUrl;
-    } catch {
-      return false;
-    }
-  });
-  if (collidingKeys.length > 1) {
-    fail("credentials.json contains colliding canonical server keys");
-  }
-  const key = collidingKeys[0];
+  const key = findCanonicalKey(payload, canonicalUrl, "server");
   if (key === undefined) {
     throw new KitaruCredentialError(
       `No stored Kitaru login exists for ${canonicalUrl}; run kitaru login again`,
@@ -296,20 +310,11 @@ async function loadSnapshot(
   }
   let controlPlane: StoredEntry | undefined;
   if (selected.controlPlaneApiUrl !== undefined) {
-    const controlPlaneKeys = Object.keys(payload).filter((candidate) => {
-      try {
-        return (
-          normalizeStoreUrl(candidate, "credential key") ===
-          selected.controlPlaneApiUrl
-        );
-      } catch {
-        return false;
-      }
-    });
-    if (controlPlaneKeys.length > 1) {
-      fail("credentials.json contains colliding canonical control-plane keys");
-    }
-    const controlPlaneKey = controlPlaneKeys[0];
+    const controlPlaneKey = findCanonicalKey(
+      payload,
+      selected.controlPlaneApiUrl,
+      "control-plane",
+    );
     if (controlPlaneKey !== undefined) {
       controlPlane = parseEntry(controlPlaneKey, payload[controlPlaneKey]);
       if (controlPlane.type !== "control_plane") {
@@ -322,10 +327,6 @@ async function loadSnapshot(
     identity: durableIdentity(selected, controlPlane),
     selected,
   };
-}
-
-function form(values: Readonly<Record<string, string>>): URLSearchParams {
-  return new URLSearchParams(values);
 }
 
 async function exchange(
@@ -478,7 +479,7 @@ export class StoredLoginCredentialProvider
       return exchange(
         this.#fetch,
         `${this.#apiUrl}/api/v1/login`,
-        form({
+        new URLSearchParams({
           device_code: selected.deviceCode,
           device_id: selected.deviceId,
           grant_type: DEVICE_GRANT,
@@ -502,7 +503,10 @@ export class StoredLoginCredentialProvider
           await exchange(
             this.#fetch,
             `${cp.url}/auth/login`,
-            form({ grant_type: "zenml_api_key", password: cp.apiKey }),
+            new URLSearchParams({
+              grant_type: "zenml_api_key",
+              password: cp.apiKey,
+            }),
             signal,
             cp.apiKey,
           )
@@ -513,7 +517,7 @@ export class StoredLoginCredentialProvider
       return exchange(
         this.#fetch,
         `${this.#apiUrl}/api/v1/login`,
-        form({ grant_type: "control-plane" }),
+        new URLSearchParams({ grant_type: "control-plane" }),
         signal,
         controlPlaneCredential,
       );

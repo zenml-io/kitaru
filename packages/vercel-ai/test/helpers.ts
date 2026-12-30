@@ -10,6 +10,7 @@ import type {
   ToolLookupResponse,
 } from "@zenml-io/kitaru";
 import type { AdapterClient } from "@zenml-io/kitaru/adapter";
+import { jsonSchema } from "ai";
 
 export const AGENT_ID = "018f0000-0000-7000-8000-000000000100";
 export const REPLAY_ID = "018f0000-0000-7000-8000-000000000101";
@@ -25,6 +26,43 @@ export const TEST_USAGE = {
   },
   outputTokens: { reasoning: undefined, text: 2, total: 2 },
 };
+
+export const EMPTY_INPUT = jsonSchema<Record<string, never>>({
+  additionalProperties: false,
+  properties: {},
+  type: "object",
+});
+
+export const VALUE_INPUT = jsonSchema<{ value: string }>({
+  additionalProperties: false,
+  properties: { value: { type: "string" } },
+  required: ["value"],
+  type: "object",
+});
+
+export const SECRET_INPUT = jsonSchema<{ authorization: string }>({
+  additionalProperties: false,
+  properties: { authorization: { type: "string" } },
+  required: ["authorization"],
+  type: "object",
+});
+
+export const ANSWER_SCHEMA = jsonSchema<{ answer: string }>(
+  {
+    additionalProperties: false,
+    properties: { answer: { type: "string" } },
+    required: ["answer"],
+    type: "object",
+  },
+  {
+    validate: (value) =>
+      typeof value === "object" &&
+      value !== null &&
+      typeof (value as { answer?: unknown }).answer === "string"
+        ? { success: true, value: value as { answer: string } }
+        : { success: false, error: new TypeError("invalid answer") },
+  },
+);
 
 export function textResponse(text = "done") {
   return {

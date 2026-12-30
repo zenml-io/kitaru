@@ -3,13 +3,14 @@ import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
 import { createKitaruGenerateText } from "../src/index.js";
-import { AGENT_ID, FakeClient, textResponse, toolResponse } from "./helpers.js";
-
-const EMPTY_INPUT = jsonSchema<Record<string, never>>({
-  additionalProperties: false,
-  properties: {},
-  type: "object",
-});
+import {
+  AGENT_ID,
+  ANSWER_SCHEMA,
+  EMPTY_INPUT,
+  FakeClient,
+  textResponse,
+  toolResponse,
+} from "./helpers.js";
 
 describe("createKitaruGenerateText", () => {
   it("returns the native result object and records a no-tool call safely", async () => {
@@ -103,28 +104,12 @@ describe("createKitaruGenerateText", () => {
       client,
       environment: {},
     });
-    const answerSchema = jsonSchema<{ answer: string }>(
-      {
-        additionalProperties: false,
-        properties: { answer: { type: "string" } },
-        required: ["answer"],
-        type: "object",
-      },
-      {
-        validate: (value) =>
-          typeof value === "object" &&
-          value !== null &&
-          typeof (value as { answer?: unknown }).answer === "string"
-            ? { success: true, value: value as { answer: string } }
-            : { success: false, error: new TypeError("invalid answer") },
-      },
-    );
 
     const result = await generate({
       model: new MockLanguageModelV4({
         doGenerate: textResponse('{"answer":"yes"}'),
       }),
-      output: Output.object({ schema: answerSchema }),
+      output: Output.object({ schema: ANSWER_SCHEMA }),
       prompt: "go",
     });
 

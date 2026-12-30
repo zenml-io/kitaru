@@ -18,6 +18,7 @@ import {
 } from "./helpers/memory-agent.js";
 import {
   AGENT_ID,
+  getSessionOutcomes,
   installTestApi,
   ORIGINAL_SESSION_ID,
   REPLAY_ID,
@@ -162,24 +163,6 @@ async function setup(
   return { adapter, api, executions: () => executions, turn };
 }
 
-/** The final status and replay state of every recorded session. */
-function outcomes(api: TestApi): string[] {
-  return api.sessionIds.map((id) => {
-    const update = api.calls
-      .filter(
-        (call) =>
-          call.method === "PATCH" &&
-          call.path.endsWith(id) &&
-          call.body?.status !== "in_progress",
-      )
-      .at(-1);
-    const metadata = update?.body?.metadata as
-      | Record<string, unknown>
-      | undefined;
-    return `${String(update?.body?.status)}/${String(metadata?.mastra_replay_state)}`;
-  });
-}
-
 function nodes(api: TestApi, sessionId: string, name: string) {
   return api
     .nodeBatches(sessionId)
@@ -193,7 +176,7 @@ it("keeps 1,400-row tool turns on an 830-message thread eligible and stores save
     await turn(message);
   await vi.waitFor(
     () =>
-      expect(outcomes(api)).toEqual([
+      expect(getSessionOutcomes(api)).toEqual([
         "completed/eligible",
         "completed/eligible",
         "completed/eligible",
@@ -241,7 +224,7 @@ it("applies application recordingLimits to request evidence without making the t
   });
   await turn("Find records with a long enough question.");
   await vi.waitFor(
-    () => expect(outcomes(api)).toEqual(["completed/eligible"]),
+    () => expect(getSessionOutcomes(api)).toEqual(["completed/eligible"]),
     { timeout: 5_000 },
   );
   const [sessionId] = api.sessionIds;
@@ -278,7 +261,7 @@ it("records a 1,400-row tool result whole so replay serves it from history", asy
   });
   await turn("Find records.");
   await vi.waitFor(
-    () => expect(outcomes(api)).toEqual(["completed/eligible"]),
+    () => expect(getSessionOutcomes(api)).toEqual(["completed/eligible"]),
     { timeout: 5_000 },
   );
   const [baselineId] = api.sessionIds;
@@ -300,7 +283,7 @@ it("records a 1,400-row tool result whole so replay serves it from history", asy
     await replay.consumeStream();
     await vi.waitFor(
       () =>
-        expect(outcomes(api)).toEqual([
+        expect(getSessionOutcomes(api)).toEqual([
           "completed/eligible",
           "completed/undefined",
         ]),

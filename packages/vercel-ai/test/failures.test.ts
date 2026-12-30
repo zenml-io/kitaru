@@ -1,15 +1,15 @@
-import { jsonSchema, tool } from "ai";
+import { tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
 import { createKitaruGenerateText } from "../src/index.js";
-import { AGENT_ID, FakeClient, TEST_USAGE, toolResponse } from "./helpers.js";
-
-const EMPTY_INPUT = jsonSchema<Record<string, never>>({
-  additionalProperties: false,
-  properties: {},
-  type: "object",
-});
+import {
+  AGENT_ID,
+  EMPTY_INPUT,
+  FakeClient,
+  TEST_USAGE,
+  toolResponse,
+} from "./helpers.js";
 
 describe("adapter failures", () => {
   it("records a failed model call after the provider invocation starts", async () => {

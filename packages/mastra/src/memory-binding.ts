@@ -17,8 +17,10 @@ import {
   validateMemorySnapshot,
 } from "./memory-snapshot.js";
 import { getNativeOMModel } from "./om-result-tape.js";
+import { isRecord as record } from "./record.js";
 import {
   describeReplayFailure,
+  getMemoryModelId,
   getReplayReason,
   type MastraReplayReason,
   MastraReplayReasonError,
@@ -584,10 +586,6 @@ export function createRegisteredWriteDomain(
   });
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 /**
  * Collect the thread and resource IDs a mutation names in its arguments.
  *
@@ -758,21 +756,6 @@ function getCreatedRows(
   }
 }
 
-function modelIdentity(model: unknown): string {
-  if (typeof model === "string" && model) return model;
-  if (
-    record(model) &&
-    typeof model.modelId === "string" &&
-    typeof model.provider === "string"
-  )
-    return `${model.provider}/${model.modelId}`;
-  if (record(model) && typeof model.id === "string") return model.id;
-  throw new MastraReplayReasonError(
-    "Observational-memory model has no stable identity.",
-    "om_config_unsupported",
-  );
-}
-
 const BUILTIN_EXTRACTORS = new Set([
   "current-task",
   "suggested-response",
@@ -807,12 +790,16 @@ function projectOMConfig(
 ): Record<string, unknown> {
   const projected = { ...config };
   if (projected.model !== undefined)
-    projected.model = modelIdentity(projected.model);
+    projected.model = getMemoryModelId(
+      projected.model,
+      "om_config_unsupported",
+    );
   for (const name of ["observation", "reflection"]) {
     const phase = projected[name];
     if (!record(phase)) continue;
     const copy = { ...phase };
-    if (copy.model !== undefined) copy.model = modelIdentity(copy.model);
+    if (copy.model !== undefined)
+      copy.model = getMemoryModelId(copy.model, "om_config_unsupported");
     if (Array.isArray(copy.extractors))
       copy.extractors = copy.extractors.map(extractorIdentity);
     projected[name] = copy;

@@ -1,12 +1,7 @@
-import { createRequire } from "node:module";
-import { type JsonValue, KitaruClient } from "@zenml-io/kitaru";
 import {
   projectRecordedInput,
   RunRecorder,
-  recordedPayloadJson,
   resolveReplayContext,
-  runResultSummary,
-  stripSystemMessages,
 } from "@zenml-io/kitaru/adapter";
 import {
   generateText,
@@ -22,12 +17,19 @@ import {
   callerModelSettings,
   parseVercelReplayOverride,
   parseWorkerTaskInput,
-  type SafeReplayOverride,
 } from "./options.js";
 import {
-  recordFailedVercelModelCall,
-  recordVercelStep,
-} from "./step-recorder.js";
+  ADAPTER_VERSION,
+  applyOverride,
+  effectiveInput,
+  handleFailedModelRun,
+  type PendingModelCall,
+  readableModelId,
+  resolveEnvironmentAndClient,
+  resolveReplacementModel,
+  resultSummary,
+} from "./runtime-helpers.js";
+import { recordVercelStep } from "./step-recorder.js";
 import { ExecutionTickets } from "./tickets.js";
 import {
   assertSupportedReplayTools,
@@ -36,19 +38,6 @@ import {
   wrapTools,
 } from "./tool-wrapper.js";
 import type { KitaruGenerateText, KitaruVercelAIOptions } from "./types.js";
-
-const packageMetadata: unknown = createRequire(import.meta.url)(
-  "../package.json",
-);
-if (
-  typeof packageMetadata !== "object" ||
-  packageMetadata === null ||
-  !("version" in packageMetadata) ||
-  typeof packageMetadata.version !== "string"
-) {
-  throw new TypeError("The package manifest must contain a string version");
-}
-const ADAPTER_VERSION = packageMetadata.version;
 
 type RuntimeOptions = Record<string, unknown> & {
   experimental_onLanguageModelCallEnd?: RuntimeCallback<
@@ -73,100 +62,10 @@ type RuntimeResult = {
   text?: unknown;
 };
 
-function readableModelId(model: unknown): string | undefined {
-  if (typeof model === "string") {
-    return model;
-  }
-  if (typeof model !== "object" || model === null) {
-    return undefined;
-  }
-  const candidate = model as Record<string, unknown>;
-  return typeof candidate.modelId === "string" ? candidate.modelId : undefined;
-}
-
-function effectiveRuntimeInput(options: RuntimeOptions): unknown {
-  return options.prompt !== undefined ? options.prompt : options.messages;
-}
-
-function safeResultSummary(
-  result: RuntimeResult,
-  includeOutput: boolean,
-): JsonValue {
-  return recordedPayloadJson(
-    runResultSummary(result, {
-      structuredOutputField: includeOutput ? "output" : undefined,
-    }),
-    "generation result",
-  );
-}
-
-function applyOverride(
-  options: RuntimeOptions,
-  override: SafeReplayOverride | undefined,
-  taskInput: string | JsonValue[] | undefined,
-): void {
-  const effectivePrompt =
-    override?.prompt ?? (typeof taskInput === "string" ? taskInput : undefined);
-  if (effectivePrompt !== undefined) {
-    options.prompt = effectivePrompt;
-    delete options.messages;
-  } else if (taskInput !== undefined) {
-    options.messages = taskInput;
-    delete options.prompt;
-  }
-  if (override?.systemPrompt !== undefined) {
-    options.instructions = override.systemPrompt;
-    delete options.system;
-    // A message array can carry its own system message, which would otherwise
-    // survive alongside the replacement instructions and hide the override.
-    if (options.messages !== undefined) {
-      options.messages = stripSystemMessages(options.messages);
-    }
-    if (Array.isArray(options.prompt)) {
-      options.prompt = stripSystemMessages(options.prompt);
-    }
-  }
-  if (override?.modelSettings) {
-    Object.assign(options, override.modelSettings);
-  }
-}
-
-async function resolveReplacementModel(options: {
-  adapter: KitaruVercelAIOptions;
-  modelId: string | undefined;
-}): Promise<LanguageModel | undefined> {
-  if (options.modelId === undefined) {
-    return undefined;
-  }
-  if (!options.adapter.resolveModel) {
-    throw new TypeError(
-      `Cannot resolve replacement model '${options.modelId}' without resolveModel`,
-    );
-  }
-  const model = await options.adapter.resolveModel(options.modelId);
-  if (model === undefined || model === null) {
-    throw new TypeError(
-      `Replacement model '${options.modelId}' did not resolve`,
-    );
-  }
-  return model;
-}
-
 export function createKitaruGenerateText(
   adapterOptions: KitaruVercelAIOptions,
 ): KitaruGenerateText {
-  const environment = adapterOptions.environment ?? process.env;
-  const client =
-    adapterOptions.client ??
-    new KitaruClient({
-      apiKey:
-        adapterOptions.apiKey ??
-        environment.KITARU_API_TOKEN ??
-        environment.KITARU_API_KEY,
-      apiUrl: adapterOptions.apiUrl ?? environment.KITARU_API_URL,
-      fetch: adapterOptions.fetch,
-      timeoutMs: adapterOptions.timeoutMs,
-    });
+  const { client, environment } = resolveEnvironmentAndClient(adapterOptions);
 
   const boundGenerateText = async (
     callerOptions: RuntimeOptions,
@@ -179,7 +78,7 @@ export function createKitaruGenerateText(
       );
     }
 
-    const callerInput = effectiveRuntimeInput(callerOptions);
+    const callerInput = effectiveInput(callerOptions);
     const replay = await resolveReplayContext({
       allowedReplayModels: adapterOptions.allowedReplayModels,
       callerInput,
@@ -204,7 +103,7 @@ export function createKitaruGenerateText(
       adapter: adapterOptions,
       modelId: replay.replacementModelId,
     });
-    if (replacementModel) {
+    if (replacementModel !== undefined) {
       effectiveOptions.model = replacementModel;
     }
 
@@ -239,12 +138,7 @@ export function createKitaruGenerateText(
     });
     const tickets = new ExecutionTickets(adapterOptions.ticketTimeoutMs);
     const state = recorder.state;
-    let pendingModelCall:
-      | (Pick<
-          LanguageModelCallStartEvent,
-          "callId" | "modelId" | "provider"
-        > & { startedAt: string })
-      | undefined;
+    let pendingModelCall: PendingModelCall | undefined;
 
     try {
       await recorder.initialize();
@@ -320,20 +214,15 @@ export function createKitaruGenerateText(
         tickets.assertConsumed();
       }
       await recorder.complete(
-        safeResultSummary(result, effectiveOptions.output !== undefined),
+        resultSummary(result, effectiveOptions.output !== undefined),
       );
       return result;
     } catch (error) {
-      const primary = state.failure ?? error;
-      if (pendingModelCall !== undefined) {
-        try {
-          await recordFailedVercelModelCall(state, pendingModelCall, primary);
-        } catch {
-          // Preserve the runtime failure if best-effort trace recording fails.
-        }
-      }
-      await recorder.fail(primary);
-      throw primary;
+      return await handleFailedModelRun({
+        error,
+        pendingModelCall,
+        recorder,
+      });
     } finally {
       tickets.cancel(new Error("Kitaru generation finished"));
     }

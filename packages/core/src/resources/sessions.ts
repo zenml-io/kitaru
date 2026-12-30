@@ -30,14 +30,9 @@ const validateSessionPage = createPageValidator(validateSession);
 const validateSessionDetailPage = createPageValidator(validateSessionDetail);
 const validateNodePage = createPageValidator<SessionNodeResponse>(validateNode);
 
-function encodeSessionListParams(params: SessionListParams): QueryParameters {
-  return {
-    ...encodeListParams(params),
-    include_payloads: params.includePayloads,
-  };
-}
-
-function encodeNodeListParams(params: SessionNodeListParams): QueryParameters {
+function encodePayloadListParams(
+  params: SessionListParams | SessionNodeListParams,
+): QueryParameters {
   return {
     ...encodeListParams(params),
     include_payloads: params.includePayloads,
@@ -122,7 +117,7 @@ export class SessionsResource {
       return this.#transport.request({
         method: "GET",
         path: "/api/v1/sessions",
-        query: encodeSessionListParams(params),
+        query: encodePayloadListParams(params),
         signal: options.signal,
         validate: validateSessionDetailPage,
       });
@@ -130,7 +125,7 @@ export class SessionsResource {
     return this.#transport.request({
       method: "GET",
       path: "/api/v1/sessions",
-      query: encodeSessionListParams(params),
+      query: encodePayloadListParams(params),
       signal: options.signal,
       validate: validateSessionPage,
     });
@@ -163,7 +158,7 @@ export class SessionsResource {
     return this.#transport.request({
       method: "GET",
       path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/nodes`,
-      query: encodeNodeListParams(params),
+      query: encodePayloadListParams(params),
       signal: options.signal,
       validate: validateNodePage,
     });

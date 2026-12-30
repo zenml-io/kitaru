@@ -17,7 +17,7 @@ const OVERRIDE_KEYS = new Set([
   "system_prompt",
 ]);
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 

@@ -3,26 +3,21 @@ import {
   MAX_RECORDED_PAYLOAD_CHARS,
   MAX_RECORDED_STRING_CHARS,
 } from "@zenml-io/kitaru/adapter";
-import { jsonSchema, tool } from "ai";
+import { tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
 import { createKitaruGenerateText } from "../src/index.js";
-import { AGENT_ID, FakeClient, textResponse, toolResponse } from "./helpers.js";
+import {
+  AGENT_ID,
+  FakeClient,
+  SECRET_INPUT,
+  textResponse,
+  toolResponse,
+  VALUE_INPUT,
+} from "./helpers.js";
 
 const LONG_TEXT = "y".repeat(MAX_RECORDED_STRING_CHARS + 904);
-const VALUE_INPUT = jsonSchema<{ value: string }>({
-  additionalProperties: false,
-  properties: { value: { type: "string" } },
-  required: ["value"],
-  type: "object",
-});
-const SECRET_INPUT = jsonSchema<{ authorization: string }>({
-  additionalProperties: false,
-  properties: { authorization: { type: "string" } },
-  required: ["authorization"],
-  type: "object",
-});
 
 function nodesOf(client: FakeClient): SessionNodeCreateRequest[] {
   return client.nodeBatches.flatMap((batch) => batch.nodes);

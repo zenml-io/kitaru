@@ -7,16 +7,10 @@ import {
   KitaruClient,
   type SessionCreateRequest,
 } from "../../src/index.js";
+import { jsonResponse } from "../helpers.js";
 
 const ID = "018f0000-0000-7000-8000-000000000001";
 const OWNER_ID = "018f0000-0000-7000-8000-000000000002";
-
-function jsonResponse(value: unknown, status = 200): Response {
-  return new Response(JSON.stringify(value), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
 
 const agent = {
   created: "2026-01-01T00:00:00Z",

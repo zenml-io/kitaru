@@ -23,8 +23,10 @@ import type {
   OMPhase,
   OMResultTapeOptions,
 } from "./om-result-tape.js";
+import { isRecord as record } from "./record.js";
 import type { RecordedClock } from "./replay-clock.js";
 import {
+  getMemoryModelId,
   type MastraReplayReason,
   unsupportedMemoryReplay,
 } from "./replay-reasons.js";
@@ -33,9 +35,7 @@ import {
   restoreInlineFiles,
 } from "./stateful-files.js";
 
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+export { getMemoryModelId };
 
 function unsupported(message: string, reason?: MastraReplayReason): never {
   throw unsupportedMemoryReplay(message, reason);
@@ -69,22 +69,6 @@ export function assertMemoryReplayVersions(
     `requires one of ${supported}; found @mastra/core@${core} with @mastra/memory@${memory}.`,
     "version_mismatch",
   );
-}
-
-/** Save a model identity, never the provider client or its credentials. */
-export function getMemoryModelId(
-  model: unknown,
-  reason: MastraReplayReason = "model_identity_unsupported",
-): string {
-  if (typeof model === "string" && model.length > 0) return model;
-  if (
-    record(model) &&
-    typeof model.modelId === "string" &&
-    typeof model.provider === "string"
-  )
-    return `${model.provider}/${model.modelId}`;
-  if (record(model) && typeof model.id === "string") return model.id;
-  return unsupported("Memory models require a static model identity.", reason);
 }
 
 function checkConfiguration(config: Record<string, unknown>): void {

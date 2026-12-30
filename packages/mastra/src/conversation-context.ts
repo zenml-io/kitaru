@@ -6,13 +6,10 @@ import {
 import type { JsonValue } from "@zenml-io/kitaru";
 import { recordedToolPayloadConversion } from "@zenml-io/kitaru/adapter";
 import { canCaptureMemoryContext } from "./memory-context-support.js";
+import { isRecord } from "./record.js";
 import type { RuntimeGenerateOptions } from "./types.js";
 
 export const CONTEXT_KEY = "mastra_conversation_context";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 export function hasMemoryOptions(options: RuntimeGenerateOptions): boolean {
   return (

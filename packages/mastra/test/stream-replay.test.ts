@@ -7,9 +7,11 @@ import { z } from "zod";
 import { KitaruAgent } from "../src/index.js";
 import {
   AGENT_ID,
+  createChunkStream,
   installTestApi,
   ORIGINAL_SESSION_ID,
   REPLAY_ID,
+  readTextStream,
 } from "./helpers.js";
 
 afterEach(() => {
@@ -17,28 +19,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
-
-function chunks(values: unknown[]): ReadableStream<unknown> {
-  return new ReadableStream({
-    start(controller) {
-      for (const value of values) controller.enqueue(value);
-      controller.close();
-    },
-  });
-}
-
-async function text(stream: {
-  getReader(): { read(): Promise<{ done: boolean; value?: string }> };
-}): Promise<string> {
-  let result = "";
-  const reader = stream.getReader();
-  while (true) {
-    const next = await reader.read();
-    if (next.done) break;
-    result += next.value ?? "";
-  }
-  return result;
-}
 
 it("replays a native Mastra stream with a history-mocked tool", async () => {
   vi.stubEnv("KITARU_REPLAY_ID", REPLAY_ID);
@@ -61,7 +41,7 @@ it("replays a native Mastra stream with a history-mocked tool", async () => {
   let calls = 0;
   const model = new MastraLanguageModelV2Mock({
     doStream: async () => ({
-      stream: chunks(
+      stream: createChunkStream(
         ++calls === 1
           ? [
               { type: "stream-start", warnings: [] },
@@ -123,7 +103,7 @@ it("replays a native Mastra stream with a history-mocked tool", async () => {
   const output = await wrapped.stream("ignored caller input");
   expect(output).toBe(nativeResult);
   expect(api.calls.some((call) => call.method === "PATCH")).toBe(false);
-  await expect(text(output.textStream)).resolves.toBe("sunny");
+  await expect(readTextStream(output.textStream)).resolves.toBe("sunny");
   expect(execute).not.toHaveBeenCalled();
   expect(calls).toBe(2);
   expect(
@@ -156,7 +136,7 @@ it("stops later tools and model steps after a replay policy miss", async () => {
     doStream: async () => {
       modelCalls += 1;
       return {
-        stream: chunks([
+        stream: createChunkStream([
           { type: "stream-start", warnings: [] },
           {
             input: "{}",

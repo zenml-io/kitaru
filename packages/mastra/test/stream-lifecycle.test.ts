@@ -11,6 +11,7 @@ import {
   FakeAgent,
   installTestApi,
   invokeTool,
+  readTextStream,
   textStep,
 } from "./helpers.js";
 
@@ -215,24 +216,9 @@ function cancellableAgent(): Agent {
   });
 }
 
-async function text(output: {
-  textStream: {
-    getReader(): {
-      read(): Promise<{ done: boolean; value?: string }>;
-    };
-  };
-}): Promise<string> {
-  const reader = output.textStream.getReader();
-  let result = "";
-  while (true) {
-    const next = await reader.read();
-    if (next.done) return result;
-    result += next.value ?? "";
-  }
-}
-
 async function errorChannels(
-  output: Parameters<typeof text>[0] & {
+  output: {
+    textStream: Parameters<typeof readTextStream>[0];
     getFullOutput(): Promise<unknown>;
   },
   first: "aggregate" | "text",
@@ -240,7 +226,7 @@ async function errorChannels(
   const readAggregate = () => output.getFullOutput().catch((error) => error);
   const readText = () =>
     Promise.race([
-      text(output).then(
+      readTextStream(output.textStream).then(
         () => "resolved" as const,
         () => "rejected" as const,
       ),
@@ -685,7 +671,7 @@ describe("stream recording lifecycle", () => {
       });
 
       const output = await recorded.stream("hello");
-      await expect(text(output)).resolves.toBe("done");
+      await expect(readTextStream(output.textStream)).resolves.toBe("done");
       await expect(output.getFullOutput()).resolves.toMatchObject({
         text: "done",
       });
@@ -832,7 +818,7 @@ describe("stream recording lifecycle", () => {
       });
 
       const output = await recorded.stream("hello");
-      await expect(text(output)).resolves.toBe("done");
+      await expect(readTextStream(output.textStream)).resolves.toBe("done");
       await vi.waitFor(() => expect(reporter).toHaveBeenCalledTimes(1));
     },
   );
@@ -850,7 +836,7 @@ describe("stream recording lifecycle", () => {
     });
 
     const output = await recorded.stream("prompt-with-secret-token");
-    await text(output);
+    await readTextStream(output.textStream);
     await vi.waitFor(() => expect(warning).toHaveBeenCalledTimes(1));
 
     const rendered = warning.mock.calls.flat().join(" ");
@@ -869,7 +855,7 @@ describe("stream recording lifecycle", () => {
     });
 
     const output = await recorded.stream("hello");
-    await expect(text(output)).resolves.toBe(answer);
+    await expect(readTextStream(output.textStream)).resolves.toBe(answer);
     expect(api.calls.at(-1)?.body?.outputs).toMatchObject({ text: answer });
   });
 
@@ -971,7 +957,7 @@ describe("stream recording lifecycle", () => {
     });
 
     const output = await recorded.stream("hello", { onError: callerError });
-    await expect(text(output)).resolves.toBe("partial");
+    await expect(readTextStream(output.textStream)).resolves.toBe("partial");
     await expect(output.getFullOutput()).rejects.toThrow(
       "native model stream failed",
     );
@@ -1403,18 +1389,7 @@ describe("stream recording lifecycle", () => {
         throw nativeError;
       },
     });
-    const nativeAggregate = await native
-      .getFullOutput()
-      .catch((error) => error);
-    const nativeText = await Promise.race([
-      text(native).then(
-        () => "resolved",
-        () => "rejected",
-      ),
-      new Promise<"timeout">((resolve) =>
-        setTimeout(() => resolve("timeout"), 50),
-      ),
-    ]);
+    const nativeResult = await errorChannels(native, "aggregate");
 
     installTestApi();
     const wrappedError = new Error("wrapped finish hook");
@@ -1428,23 +1403,20 @@ describe("stream recording lifecycle", () => {
         throw wrappedError;
       },
     });
-    const wrappedAggregate = await wrapped
-      .getFullOutput()
-      .catch((error) => error);
-    const wrappedText = await Promise.race([
-      text(wrapped).then(
-        () => "resolved",
-        () => "rejected",
-      ),
-      new Promise<"timeout">((resolve) =>
-        setTimeout(() => resolve("timeout"), 50),
-      ),
-    ]);
+    const wrappedResult = await errorChannels(wrapped, "aggregate");
 
+    const nativeAggregate = nativeResult.aggregate as {
+      id: unknown;
+      cause: unknown;
+    };
+    const wrappedAggregate = wrappedResult.aggregate as {
+      id: unknown;
+      cause: unknown;
+    };
     expect(wrappedAggregate.id).toBe(nativeAggregate.id);
     expect(wrappedAggregate.cause).toBe(wrappedError);
     expect(nativeAggregate.cause).toBe(nativeError);
-    expect(wrappedText).toBe(nativeText);
+    expect(wrappedResult.text).toBe(nativeResult.text);
   });
 
   it("does not recategorize a caller step-hook failure", async () => {

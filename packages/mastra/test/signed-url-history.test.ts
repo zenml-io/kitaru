@@ -10,7 +10,15 @@ import {
   type MemoryReplayFileCall,
 } from "../src/stateful-agent.js";
 import { textStream } from "./helpers/memory-agent.js";
-import { AGENT_ID, installTestApi, REPLAY_ID } from "./helpers.js";
+import {
+  AGENT_ID,
+  createAttachmentProcessor,
+  createUrlResolvingProcessor,
+  getFinalSessionUpdate,
+  installTestApi,
+  installTestApiWithDataUrls,
+  REPLAY_ID,
+} from "./helpers.js";
 
 const DOWNLOAD_TOKEN = "3f2b8c1e-7d4a-4e5f-9a6b-0c1d2e3f4a5b";
 const ATTACHMENT_URL = `https://firebasestorage.googleapis.com/v0/b/app-bucket/o/uploads%2Fquote.pdf?alt=media&token=${DOWNLOAD_TOKEN}`;
@@ -23,41 +31,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
-
-/** Send file bytes to the model on each step while history keeps the URL. */
-function createAttachmentProcessor(
-  resolveFile: MemoryReplayAgentBindings["resolveFile"],
-): InputProcessor {
-  return {
-    id: "attachments",
-    async processInputStep({ messages }) {
-      return {
-        messages: await Promise.all(
-          messages.map(async (message) => ({
-            ...message,
-            content: {
-              ...message.content,
-              parts: await Promise.all(
-                message.content.parts.map(async (part) => {
-                  if (
-                    part.type !== "file" ||
-                    !/^[a-z][a-z0-9+.-]*:\/\//i.test(String(part.data))
-                  )
-                    return part;
-                  const file = await resolveFile(String(part.data));
-                  return {
-                    ...part,
-                    data: Buffer.from(file.bytes).toString("base64"),
-                  };
-                }),
-              ),
-            },
-          })),
-        ),
-      };
-    },
-  };
-}
 
 /** A thread whose history holds the attachment's signed URL, not its bytes. */
 async function seedAttachmentHistory(
@@ -119,17 +92,7 @@ async function seedAttachmentHistory(
 }
 
 it("keeps a thread with a signed attachment URL in history replayable on every turn", async () => {
-  const nativeFetch = globalThis.fetch;
-  const api = installTestApi();
-  const apiFetch = globalThis.fetch;
-  // Mastra hands base64 file parts to the model as data: URLs it reads back.
-  vi.stubGlobal("fetch", ((
-    input: Parameters<typeof fetch>[0],
-    init: Parameters<typeof fetch>[1],
-  ) =>
-    String(input).startsWith("data:")
-      ? nativeFetch(input, init)
-      : apiFetch(input, init)) as typeof fetch);
+  const api = installTestApiWithDataUrls();
   const { store, domain } = await seedAttachmentHistory();
   const prompts: string[] = [];
   const model = new MastraLanguageModelV2Mock({
@@ -171,14 +134,7 @@ it("keeps a thread with a signed attachment URL in history replayable on every t
     },
   );
   const final = (sessionId: string | undefined) =>
-    api.calls
-      .filter(
-        (call) =>
-          call.method === "PATCH" &&
-          call.path.endsWith(`/${sessionId}`) &&
-          call.body?.status !== "in_progress",
-      )
-      .at(-1)?.body;
+    getFinalSessionUpdate(api.calls, sessionId);
   const encodedBytes = Buffer.from(ATTACHMENT_BYTES).toString("base64");
   try {
     const turns = ["What does it cost?", "Which dates?", "Any extras?"];
@@ -228,16 +184,7 @@ it("keeps a thread with a signed attachment URL in history replayable on every t
 });
 
 it("keeps a turn eligible when a processor swaps a file part whose message also lists the URL as an attachment", async () => {
-  const nativeFetch = globalThis.fetch;
-  const api = installTestApi();
-  const apiFetch = globalThis.fetch;
-  vi.stubGlobal("fetch", ((
-    input: Parameters<typeof fetch>[0],
-    init: Parameters<typeof fetch>[1],
-  ) =>
-    String(input).startsWith("data:")
-      ? nativeFetch(input, init)
-      : apiFetch(input, init)) as typeof fetch);
+  const api = installTestApiWithDataUrls();
   const { store, domain } = await seedAttachmentHistory("", true, true);
   const prompts: string[] = [];
   const model = new MastraLanguageModelV2Mock({
@@ -358,44 +305,6 @@ it("records a turn as ineligible when history holds an undeclared attachment URL
   }
 });
 
-/**
- * Resolve the attachment URL `select` reads from a message part, and send a
- * file part's bytes instead of its URL.
- */
-function createUrlResolvingProcessor(
-  resolveFile: MemoryReplayAgentBindings["resolveFile"],
-  select: (part: { type: string; text?: string; data?: unknown }) => unknown,
-): InputProcessor {
-  return {
-    id: "url-attachments",
-    async processInputStep({ messages }) {
-      return {
-        messages: await Promise.all(
-          messages.map(async (message) => ({
-            ...message,
-            content: {
-              ...message.content,
-              parts: await Promise.all(
-                message.content.parts.map(async (part) => {
-                  const url = select(part);
-                  if (url === undefined) return part;
-                  const file = await resolveFile(url as string);
-                  return part.type === "file"
-                    ? {
-                        ...part,
-                        data: Buffer.from(file.bytes).toString("base64"),
-                      }
-                    : part;
-                }),
-              ),
-            },
-          })),
-        ),
-      };
-    },
-  };
-}
-
 it.each([
   [
     "a file part",
@@ -430,16 +339,7 @@ it.each([
 ])(
   "answers natively when a processor resolves a history URL from %s",
   async (_, withFilePart, metadata, createProcessor) => {
-    const nativeFetch = globalThis.fetch;
-    const api = installTestApi();
-    const apiFetch = globalThis.fetch;
-    vi.stubGlobal("fetch", ((
-      input: Parameters<typeof fetch>[0],
-      init: Parameters<typeof fetch>[1],
-    ) =>
-      String(input).startsWith("data:")
-        ? nativeFetch(input, init)
-        : apiFetch(input, init)) as typeof fetch);
+    const api = installTestApiWithDataUrls();
     const { store, domain } = await seedAttachmentHistory("", withFilePart);
     const model = new MastraLanguageModelV2Mock({
       provider: "fixture",
@@ -607,14 +507,7 @@ async function observedAttachmentAgent(
     },
   );
   const closed = (index: number) =>
-    api.calls
-      .filter(
-        (call) =>
-          call.method === "PATCH" &&
-          call.path.endsWith(`/${api.sessionIds[index]}`) &&
-          call.body?.status !== "in_progress",
-      )
-      .at(-1)?.body;
+    getFinalSessionUpdate(api.calls, api.sessionIds[index]);
   /** Record a baseline turn and return its closed session. */
   async function record() {
     const output = await adapter.stream("What does it cost?", {
@@ -787,16 +680,7 @@ async function seedHistoryAttachments(urls: readonly string[] = HISTORY_URLS) {
 }
 
 it("captures attachment URLs from history without declaring them in files", async () => {
-  const nativeFetch = globalThis.fetch;
-  const api = installTestApi();
-  const apiFetch = globalThis.fetch;
-  vi.stubGlobal("fetch", ((
-    input: Parameters<typeof fetch>[0],
-    init: Parameters<typeof fetch>[1],
-  ) =>
-    String(input).startsWith("data:")
-      ? nativeFetch(input, init)
-      : apiFetch(input, init)) as typeof fetch);
+  const api = installTestApiWithDataUrls();
   const { store, domain } = await seedHistoryAttachments();
   const prompts: string[] = [];
   const model = new MastraLanguageModelV2Mock({
@@ -840,14 +724,7 @@ it("captures attachment URLs from history without declaring them in files", asyn
     },
   );
   const final = (sessionId: string | undefined) =>
-    api.calls
-      .filter(
-        (call) =>
-          call.method === "PATCH" &&
-          call.path.endsWith(`/${sessionId}`) &&
-          call.body?.status !== "in_progress",
-      )
-      .at(-1)?.body;
+    getFinalSessionUpdate(api.calls, sessionId);
   const encodedPhotos = HISTORY_URLS.map((url) =>
     Buffer.from(photoBytes(url)).toString("base64"),
   );
@@ -900,16 +777,7 @@ it("captures attachment URLs from history without declaring them in files", asyn
 });
 
 it("answers natively when a resolved history attachment exceeds the capture limit", async () => {
-  const nativeFetch = globalThis.fetch;
-  const api = installTestApi();
-  const apiFetch = globalThis.fetch;
-  vi.stubGlobal("fetch", ((
-    input: Parameters<typeof fetch>[0],
-    init: Parameters<typeof fetch>[1],
-  ) =>
-    String(input).startsWith("data:")
-      ? nativeFetch(input, init)
-      : apiFetch(input, init)) as typeof fetch);
+  const api = installTestApiWithDataUrls();
   const { store, domain } = await seedHistoryAttachments();
   const model = new MastraLanguageModelV2Mock({
     provider: "fixture",
@@ -971,16 +839,7 @@ it("answers natively when a resolved history attachment exceeds the capture limi
 });
 
 it("keeps a long thread eligible when only its recalled attachments are resolved", async () => {
-  const nativeFetch = globalThis.fetch;
-  const api = installTestApi();
-  const apiFetch = globalThis.fetch;
-  vi.stubGlobal("fetch", ((
-    input: Parameters<typeof fetch>[0],
-    init: Parameters<typeof fetch>[1],
-  ) =>
-    String(input).startsWith("data:")
-      ? nativeFetch(input, init)
-      : apiFetch(input, init)) as typeof fetch);
+  const api = installTestApiWithDataUrls();
   // More attachments than the 64-file limit, 17.5 MB in total, and the oldest
   // two outside the recall window: one deleted, one whose download hangs.
   const tokens = Array.from(
@@ -1043,14 +902,7 @@ it("keeps a long thread eligible when only its recalled attachments are resolved
     },
   );
   const final = (sessionId: string | undefined) =>
-    api.calls
-      .filter(
-        (call) =>
-          call.method === "PATCH" &&
-          call.path.endsWith(`/${sessionId}`) &&
-          call.body?.status !== "in_progress",
-      )
-      .at(-1)?.body;
+    getFinalSessionUpdate(api.calls, sessionId);
   const recent = urls.slice(-16);
   try {
     const turns = ["What is in the scans?", "Which room?", "When?", "Why?"];
@@ -1211,16 +1063,7 @@ it("records a turn as ineligible when observational memory downloads an unresolv
 });
 
 it("captures attachment URLs sent in each turn's input without declaring them in files", async () => {
-  const nativeFetch = globalThis.fetch;
-  const api = installTestApi();
-  const apiFetch = globalThis.fetch;
-  vi.stubGlobal("fetch", ((
-    input: Parameters<typeof fetch>[0],
-    init: Parameters<typeof fetch>[1],
-  ) =>
-    String(input).startsWith("data:")
-      ? nativeFetch(input, init)
-      : apiFetch(input, init)) as typeof fetch);
+  const api = installTestApiWithDataUrls();
   const store = new InMemoryStore();
   const domain = store.stores.memory;
   if (!domain) throw new Error("Missing native memory domain");
@@ -1273,14 +1116,7 @@ it("captures attachment URLs sent in each turn's input without declaring them in
     },
   );
   const final = (sessionId: string | undefined) =>
-    api.calls
-      .filter(
-        (call) =>
-          call.method === "PATCH" &&
-          call.path.endsWith(`/${sessionId}`) &&
-          call.body?.status !== "in_progress",
-      )
-      .at(-1)?.body;
+    getFinalSessionUpdate(api.calls, sessionId);
   const encoded = urls.map((url) =>
     Buffer.from(fileBytes(url)).toString("base64"),
   );
@@ -1345,16 +1181,7 @@ it("captures attachment URLs sent in each turn's input without declaring them in
 });
 
 it("records a turn as ineligible when a processor fetches an input URL itself", async () => {
-  const nativeFetch = globalThis.fetch;
-  const api = installTestApi();
-  const apiFetch = globalThis.fetch;
-  vi.stubGlobal("fetch", ((
-    input: Parameters<typeof fetch>[0],
-    init: Parameters<typeof fetch>[1],
-  ) =>
-    String(input).startsWith("data:")
-      ? nativeFetch(input, init)
-      : apiFetch(input, init)) as typeof fetch);
+  const api = installTestApiWithDataUrls();
   const store = new InMemoryStore();
   const domain = store.stores.memory;
   if (!domain) throw new Error("Missing native memory domain");
@@ -1435,16 +1262,7 @@ it("records a turn as ineligible when a processor fetches an input URL itself", 
 });
 
 it("records a turn as ineligible when a processor fetches a history URL itself", async () => {
-  const nativeFetch = globalThis.fetch;
-  const api = installTestApi();
-  const apiFetch = globalThis.fetch;
-  vi.stubGlobal("fetch", ((
-    input: Parameters<typeof fetch>[0],
-    init: Parameters<typeof fetch>[1],
-  ) =>
-    String(input).startsWith("data:")
-      ? nativeFetch(input, init)
-      : apiFetch(input, init)) as typeof fetch);
+  const api = installTestApiWithDataUrls();
   const { store, domain } = await seedAttachmentHistory();
   const model = new MastraLanguageModelV2Mock({
     provider: "fixture",

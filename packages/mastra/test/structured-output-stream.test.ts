@@ -5,16 +5,7 @@ import { RunRecorder } from "@zenml-io/kitaru/adapter";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { prepareStructuredOutputModel } from "../src/structured-output-model.js";
-import { AGENT_ID, installTestApi } from "./helpers.js";
-
-function streamOf(chunks: unknown[]): ReadableStream<unknown> {
-  return new ReadableStream({
-    start(controller) {
-      for (const chunk of chunks) controller.enqueue(chunk);
-      controller.close();
-    },
-  });
-}
+import { AGENT_ID, createChunkStream, installTestApi } from "./helpers.js";
 
 const finish = {
   type: "finish",
@@ -113,7 +104,7 @@ describe("structured output provider streams", () => {
         },
       },
     ];
-    const test = await setup(() => streamOf(chunks));
+    const test = await setup(() => createChunkStream(chunks));
     expect(await collect((await test.open()).stream)).toEqual(chunks);
     expect(test.nodes()[0]).toMatchObject({
       tokens: {
@@ -141,7 +132,7 @@ describe("structured output provider streams", () => {
           },
         },
       ];
-      const test = await setup(() => streamOf(chunks), version);
+      const test = await setup(() => createChunkStream(chunks), version);
       expect(await collect((await test.open()).stream)).toEqual(chunks);
       expect(test.nodes()).toHaveLength(1);
       expect(test.nodes()[0]).toMatchObject({
@@ -163,7 +154,7 @@ describe("structured output provider streams", () => {
   );
 
   it("preserves non-enumerable symbols and getters on the stream result", async () => {
-    const test = await setup(() => streamOf([finish]));
+    const test = await setup(() => createChunkStream([finish]));
     const modelConfig = {
       specificationVersion: "v2",
       provider: "test-provider",
@@ -172,7 +163,7 @@ describe("structured output provider streams", () => {
       doGenerate: async () => {
         throw new Error("Unexpected doGenerate");
       },
-      doStream: async () => ({ stream: streamOf([finish]) }),
+      doStream: async () => ({ stream: createChunkStream([finish]) }),
     } as MastraModelConfig;
     const agent = new Agent({
       id: "metadata-test",
@@ -189,7 +180,7 @@ describe("structured output provider streams", () => {
       return metadata;
     };
     const nativeResult = Object.defineProperties(
-      { stream: streamOf([finish]) },
+      { stream: createChunkStream([finish]) },
       {
         [metadataKey]: { value: metadata, enumerable: false },
         metadata: { get: getMetadata, enumerable: false },
@@ -230,7 +221,7 @@ describe("structured output provider streams", () => {
       { type: "error", error },
       { ...finish, finishReason: "error" },
     ];
-    const test = await setup(() => streamOf(chunks));
+    const test = await setup(() => createChunkStream(chunks));
     const received = await collect((await test.open()).stream);
     expect(received).toEqual(chunks);
     expect(received[0]).toBe(chunks[0]);
@@ -273,7 +264,7 @@ describe("structured output provider streams", () => {
   });
 
   it("records EOF without a finish event as incomplete", async () => {
-    const test = await setup(() => streamOf([]));
+    const test = await setup(() => createChunkStream([]));
     expect(await collect((await test.open()).stream)).toEqual([]);
     expect(test.nodes()).toHaveLength(1);
     expect(test.nodes()[0]).toMatchObject({
@@ -323,7 +314,7 @@ describe("structured output provider streams", () => {
                 controller.error(providerError);
               },
             })
-          : streamOf([finish]),
+          : createChunkStream([finish]),
       );
       vi.spyOn(test.client, "upsertSessionNodes").mockRejectedValue(
         recordingError,
@@ -341,7 +332,7 @@ describe("structured output provider streams", () => {
     let attempts = 0;
     const test = await setup(() => {
       if (attempts++ === 0) throw failure;
-      return streamOf([finish]);
+      return createChunkStream([finish]);
     });
     await expect(test.open()).rejects.toBe(failure);
     expect(test.onAttemptFinish).toHaveBeenLastCalledWith(failure);

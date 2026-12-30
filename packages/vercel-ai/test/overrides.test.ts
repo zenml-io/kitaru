@@ -1,4 +1,4 @@
-import { jsonSchema, tool } from "ai";
+import { tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
@@ -6,18 +6,13 @@ import { createKitaruGenerateText } from "../src/index.js";
 import { MAX_WORKER_TASK_INPUT_CHARS } from "../src/options.js";
 import {
   AGENT_ID,
+  EMPTY_INPUT,
   FakeClient,
   replayEnvironment,
   replaySpec,
   TASK_ID,
   textResponse,
 } from "./helpers.js";
-
-const EMPTY_INPUT = jsonSchema<Record<string, never>>({
-  additionalProperties: false,
-  properties: {},
-  type: "object",
-});
 
 describe("inputs and replay overrides", () => {
   it.each([

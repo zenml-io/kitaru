@@ -1,12 +1,8 @@
-import { createRequire } from "node:module";
-import { type JsonValue, KitaruClient } from "@zenml-io/kitaru";
+import type { JsonValue } from "@zenml-io/kitaru";
 import {
   projectRecordedInput,
   RunRecorder,
-  recordedPayloadJson,
   resolveReplayContext,
-  runResultSummary,
-  stripSystemMessages,
 } from "@zenml-io/kitaru/adapter";
 import {
   type AgentCallParameters,
@@ -27,12 +23,19 @@ import {
   callerModelSettings,
   parseVercelReplayOverride,
   parseWorkerTaskInput,
-  type SafeReplayOverride,
 } from "./options.js";
 import {
-  recordFailedVercelModelCall,
-  recordVercelStep,
-} from "./step-recorder.js";
+  ADAPTER_VERSION,
+  applyOverride,
+  effectiveInput,
+  handleFailedModelRun,
+  type PendingModelCall,
+  readableModelId,
+  resolveEnvironmentAndClient,
+  resolveReplacementModel,
+  resultSummary,
+} from "./runtime-helpers.js";
+import { recordVercelStep } from "./step-recorder.js";
 import { ExecutionTickets } from "./tickets.js";
 import {
   assertSupportedReplayTools,
@@ -41,19 +44,6 @@ import {
   wrapTools,
 } from "./tool-wrapper.js";
 import type { KitaruToolLoopAgent, KitaruVercelAIOptions } from "./types.js";
-
-const packageMetadata: unknown = createRequire(import.meta.url)(
-  "../package.json",
-);
-if (
-  typeof packageMetadata !== "object" ||
-  packageMetadata === null ||
-  !("version" in packageMetadata) ||
-  typeof packageMetadata.version !== "string"
-) {
-  throw new TypeError("The package manifest must contain a string version");
-}
-const ADAPTER_VERSION = packageMetadata.version;
 
 type RuntimeSettings = Record<string, unknown> & {
   messages?: unknown;
@@ -65,59 +55,9 @@ type RuntimeSettings = Record<string, unknown> & {
 interface InvocationState {
   currentModelSettings?: Record<string, JsonValue>;
   includeOutput?: boolean;
-  pendingModelCall?: Pick<
-    LanguageModelCallStartEvent,
-    "callId" | "modelId" | "provider"
-  > & {
-    modelSettings?: Record<string, JsonValue>;
-    startedAt: string;
-  };
+  pendingModelCall?: PendingModelCall;
   recorder?: Awaited<ReturnType<typeof RunRecorder.create>>;
   tickets?: ExecutionTickets;
-}
-
-function readableModelId(model: unknown): string | undefined {
-  if (typeof model === "string") {
-    return model;
-  }
-  if (typeof model !== "object" || model === null) {
-    return undefined;
-  }
-  const candidate = model as Record<string, unknown>;
-  return typeof candidate.modelId === "string" ? candidate.modelId : undefined;
-}
-
-function effectiveInput(settings: RuntimeSettings): unknown {
-  return settings.prompt !== undefined ? settings.prompt : settings.messages;
-}
-
-function applyOverride(
-  settings: RuntimeSettings,
-  override: SafeReplayOverride | undefined,
-  taskInput: string | JsonValue[] | undefined,
-): void {
-  const effectivePrompt =
-    override?.prompt ?? (typeof taskInput === "string" ? taskInput : undefined);
-  if (effectivePrompt !== undefined) {
-    settings.prompt = effectivePrompt;
-    delete settings.messages;
-  } else if (taskInput !== undefined) {
-    settings.messages = taskInput;
-    delete settings.prompt;
-  }
-  if (override?.systemPrompt !== undefined) {
-    settings.instructions = override.systemPrompt;
-    delete settings.system;
-    if (settings.messages !== undefined) {
-      settings.messages = stripSystemMessages(settings.messages);
-    }
-    if (Array.isArray(settings.prompt)) {
-      settings.prompt = stripSystemMessages(settings.prompt);
-    }
-  }
-  if (override?.modelSettings) {
-    Object.assign(settings, override.modelSettings);
-  }
 }
 
 function hasUnresolvedApprovalRequest(result: {
@@ -137,15 +77,6 @@ function hasUnresolvedApprovalRequest(result: {
       part.type === "tool-approval-request" &&
       part.isAutomatic !== true &&
       !resolvedApprovalIds.has(part.approvalId),
-  );
-}
-
-function resultSummary(result: unknown, includeOutput: boolean): JsonValue {
-  return recordedPayloadJson(
-    runResultSummary(result, {
-      structuredOutputField: includeOutput ? "output" : undefined,
-    }),
-    "generation result",
   );
 }
 
@@ -181,18 +112,7 @@ function createKitaruToolLoopAgentImpl<
   settings: ToolLoopAgentSettings<CALL_OPTIONS, TOOLS, RUNTIME_CONTEXT, OUTPUT>,
   adapterOptions: KitaruVercelAIOptions,
 ): KitaruToolLoopAgent<CALL_OPTIONS, TOOLS, RUNTIME_CONTEXT, OUTPUT> {
-  const environment = adapterOptions.environment ?? process.env;
-  const client =
-    adapterOptions.client ??
-    new KitaruClient({
-      apiKey:
-        adapterOptions.apiKey ??
-        environment.KITARU_API_TOKEN ??
-        environment.KITARU_API_KEY,
-      apiUrl: adapterOptions.apiUrl ?? environment.KITARU_API_URL,
-      fetch: adapterOptions.fetch,
-      timeoutMs: adapterOptions.timeoutMs,
-    });
+  const { client, environment } = resolveEnvironmentAndClient(adapterOptions);
 
   function invocationAgent(state: InvocationState) {
     const callerPrepareCall = settings.prepareCall;
@@ -257,21 +177,12 @@ function createKitaruToolLoopAgentImpl<
             ? undefined
             : parseWorkerTaskInput(replay.effectiveRuntimeInput);
         applyOverride(runtime, override, taskInput);
-        if (replay.replacementModelId !== undefined) {
-          if (!adapterOptions.resolveModel) {
-            throw new TypeError(
-              `Cannot resolve replacement model '${replay.replacementModelId}' without resolveModel`,
-            );
-          }
-          const replacement = await adapterOptions.resolveModel(
-            replay.replacementModelId,
-          );
-          if (replacement === undefined || replacement === null) {
-            throw new TypeError(
-              `Replacement model '${replay.replacementModelId}' did not resolve`,
-            );
-          }
-          runtime.model = replacement;
+        const replacementModel = await resolveReplacementModel({
+          adapter: adapterOptions,
+          modelId: replay.replacementModelId,
+        });
+        if (replacementModel !== undefined) {
+          runtime.model = replacementModel;
         }
         if (replay.spec) {
           if (
@@ -416,20 +327,11 @@ function createKitaruToolLoopAgentImpl<
         );
         return result;
       } catch (error) {
-        const primary = state.recorder?.state.failure ?? error;
-        if (state.pendingModelCall !== undefined && state.recorder) {
-          try {
-            await recordFailedVercelModelCall(
-              state.recorder.state,
-              state.pendingModelCall,
-              primary,
-            );
-          } catch {
-            // Preserve the runtime failure if best-effort trace recording fails.
-          }
-        }
-        await state.recorder?.fail(primary);
-        throw primary;
+        return await handleFailedModelRun({
+          error,
+          pendingModelCall: state.pendingModelCall,
+          recorder: state.recorder,
+        });
       } finally {
         state.tickets?.cancel(new Error("Kitaru generation finished"));
       }

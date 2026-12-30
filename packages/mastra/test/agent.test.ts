@@ -114,7 +114,7 @@ describe("KitaruAgent", () => {
 
     const result = await recorded.generate("hello", {
       structuredOutput: { schema: {} },
-    } as never);
+    });
 
     expect(result).toBe(expected);
     expect(api.nodeBatches().at(-1)?.[0]).toMatchObject({
@@ -135,7 +135,7 @@ describe("KitaruAgent", () => {
     await expect(
       recorded.generate("hello", {
         structuredOutput: { model: "internal-model", schema: {} },
-      } as never),
+      }),
     ).rejects.toThrow(
       "Kitaru structuredOutput.model requires an agent with the public getModel() method",
     );

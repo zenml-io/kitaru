@@ -305,26 +305,15 @@ export function createInlineContentReferencer(
   return <T>(value: T) => visit(value) as T;
 }
 
-/**
- * Write each `InlineFileContent` in `value` back as the content it replaced.
- *
- * Throws when a referenced file was not recorded, so replay never restores a
- * message with content that differs from the recorded one.
- */
-export function restoreInlineFiles<T>(
-  value: T,
-  readFile: (reference: string) => ResolvedMemoryFile | undefined,
-): T {
+const WALK_CHILDREN = Symbol("walk-children");
+
+/** Copy-on-write recursive walk over arrays and plain objects. */
+function createCopyOnWriteWalker(
+  transform: (current: unknown) => unknown,
+): (value: unknown) => unknown {
   function visit(current: unknown): unknown {
-    if (current instanceof InlineFileContent) {
-      const file = readFile(current.reference);
-      if (!file)
-        throw new MastraReplayReasonError(
-          "Unsupported Mastra memory replay: inline file content was not recorded.",
-          "memory_store_shape_unsupported",
-        );
-      return encodeInlineData(file.bytes, current.form);
-    }
+    const replaced = transform(current);
+    if (replaced !== WALK_CHILDREN) return replaced;
     if (Array.isArray(current)) {
       const items = current.map(visit);
       return items.some((item, index) => item !== current[index])
@@ -340,7 +329,29 @@ export function restoreInlineFiles<T>(
     });
     return changed ? Object.fromEntries(entries) : current;
   }
-  return visit(value) as T;
+  return visit;
+}
+
+/**
+ * Write each `InlineFileContent` in `value` back as the content it replaced.
+ *
+ * Throws when a referenced file was not recorded, so replay never restores a
+ * message with content that differs from the recorded one.
+ */
+export function restoreInlineFiles<T>(
+  value: T,
+  readFile: (reference: string) => ResolvedMemoryFile | undefined,
+): T {
+  return createCopyOnWriteWalker((current) => {
+    if (!(current instanceof InlineFileContent)) return WALK_CHILDREN;
+    const file = readFile(current.reference);
+    if (!file)
+      throw new MastraReplayReasonError(
+        "Unsupported Mastra memory replay: inline file content was not recorded.",
+        "memory_store_shape_unsupported",
+      );
+    return encodeInlineData(file.bytes, current.form);
+  })(value) as T;
 }
 
 /** The references of every `InlineFileContent` in `value`. */
@@ -375,24 +386,11 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 function createFilePartVisitor(
   replacePart: (part: Record<string, unknown>) => Record<string, unknown>,
 ): (value: unknown) => unknown {
-  function visit(current: unknown): unknown {
-    if (Array.isArray(current)) {
-      const items = current.map(visit);
-      return items.some((item, index) => item !== current[index])
-        ? items
-        : current;
-    }
-    if (!isPlainRecord(current)) return current;
-    if (isFilePart(current)) return replacePart(current);
-    let changed = false;
-    const entries = Object.entries(current).map(([key, item]) => {
-      const next = visit(item);
-      if (next !== item) changed = true;
-      return [key, next] as const;
-    });
-    return changed ? Object.fromEntries(entries) : current;
-  }
-  return visit;
+  return createCopyOnWriteWalker((current) =>
+    isPlainRecord(current) && isFilePart(current)
+      ? replacePart(current)
+      : WALK_CHILDREN,
+  );
 }
 
 /**

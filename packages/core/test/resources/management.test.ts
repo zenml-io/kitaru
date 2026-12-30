@@ -8,17 +8,11 @@ import {
   type InvestigationCreateRequest,
   KitaruClient,
 } from "../../src/index.js";
+import { jsonResponse } from "../helpers.js";
 
 const ID = "018f0000-0000-7000-8000-000000000001";
 const OWNER_ID = "018f0000-0000-7000-8000-000000000002";
 const RELATED_ID = "018f0000-0000-7000-8000-000000000003";
-
-function jsonResponse(value: unknown, status = 200): Response {
-  return new Response(JSON.stringify(value), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
 
 const investigation = {
   agent_id: RELATED_ID,

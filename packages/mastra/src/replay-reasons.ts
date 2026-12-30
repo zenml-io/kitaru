@@ -3,6 +3,7 @@ import {
   MastraReplayBudgetError,
   RecordedSensitiveKeyError,
 } from "@zenml-io/kitaru/adapter";
+import { isRecord } from "./record.js";
 
 /**
  * Why a recorded Mastra memory turn cannot be replayed.
@@ -111,6 +112,25 @@ export function unsupportedMemoryReplay(
 ): MastraReplayReasonError {
   return new MastraReplayReasonError(
     `Unsupported Mastra memory replay: ${message}`,
+    reason,
+  );
+}
+
+/** Save a model identity, never the provider client or its credentials. */
+export function getMemoryModelId(
+  model: unknown,
+  reason: MastraReplayReason = "model_identity_unsupported",
+): string {
+  if (typeof model === "string" && model.length > 0) return model;
+  if (
+    isRecord(model) &&
+    typeof model.modelId === "string" &&
+    typeof model.provider === "string"
+  )
+    return `${model.provider}/${model.modelId}`;
+  if (isRecord(model) && typeof model.id === "string") return model.id;
+  throw unsupportedMemoryReplay(
+    "Memory models require a static model identity.",
     reason,
   );
 }

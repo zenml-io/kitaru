@@ -11,22 +11,7 @@ import { describe, expect, it } from "vitest";
 
 import { composeStopConditions } from "../../src/failure.js";
 import { ExecutionTickets } from "../../src/tickets.js";
-
-const TEST_USAGE = {
-  inputTokens: {
-    cacheRead: undefined,
-    cacheWrite: undefined,
-    noCache: 3,
-    total: 3,
-  },
-  outputTokens: { reasoning: undefined, text: 2, total: 2 },
-};
-
-const EMPTY_INPUT = jsonSchema<Record<string, never>>({
-  additionalProperties: false,
-  properties: {},
-  type: "object",
-});
+import { EMPTY_INPUT, TEST_USAGE } from "../helpers.js";
 
 describe("AI SDK 7 compatibility", () => {
   it("validates call options before prepareCall or provider execution", async () => {

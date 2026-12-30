@@ -272,10 +272,6 @@ async function replay(
   // A replay process may exit as soon as its stream has been read, so the
   // session must already be closed by then.
   expect(patches(fixture.api.calls.slice(start))).toHaveLength(1);
-  await vi.waitFor(
-    () => expect(patches(fixture.api.calls.slice(start))).toHaveLength(1),
-    { timeout: 10_000 },
-  );
   return fixture.api.calls.slice(start);
 }
 

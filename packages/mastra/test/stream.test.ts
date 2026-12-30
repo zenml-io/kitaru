@@ -8,7 +8,14 @@ import { z } from "zod";
 import { KitaruAgent } from "../src/index.js";
 import { isSupportedMastraStreamVersion } from "../src/stream-recording.js";
 import type { RuntimeStreamOptions } from "../src/types.js";
-import { AGENT_ID, FakeAgent, installTestApi, REPLAY_ID } from "./helpers.js";
+import {
+  AGENT_ID,
+  createChunkStream,
+  FakeAgent,
+  installTestApi,
+  REPLAY_ID,
+  readTextStream,
+} from "./helpers.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -40,15 +47,6 @@ function streamChunks(parts: string[]): ReadableStream<unknown> {
   });
 }
 
-function rawChunks(values: unknown[]): ReadableStream<unknown> {
-  return new ReadableStream({
-    start(controller) {
-      for (const value of values) controller.enqueue(value);
-      controller.close();
-    },
-  });
-}
-
 function realAgent(parts = ["hello ", "world"]): Agent {
   const model = new MastraLanguageModelV2Mock({
     doStream: async () => ({ stream: streamChunks(parts) as never }),
@@ -61,21 +59,6 @@ function realAgent(parts = ["hello ", "world"]): Agent {
     model,
     name: "Stream agent",
   });
-}
-
-async function collect(stream: {
-  getReader(): {
-    read(): Promise<{ done: boolean; value?: string }>;
-  };
-}): Promise<string> {
-  let value = "";
-  const reader = stream.getReader();
-  while (true) {
-    const next = await reader.read();
-    if (next.done) break;
-    value += next.value ?? "";
-  }
-  return value;
 }
 
 class FakeStreamAgent extends FakeAgent {
@@ -146,7 +129,9 @@ describe("KitaruAgent.stream", () => {
 
     expect(output).toBe(nativeResult);
     expect(api.calls.some((call) => call.method === "PATCH")).toBe(false);
-    await expect(collect(output.textStream)).resolves.toBe("hello world");
+    await expect(readTextStream(output.textStream)).resolves.toBe(
+      "hello world",
+    );
     expect(api.calls.at(-1)?.body).toMatchObject({
       outputs: { finish_reason: "stop", step_count: 1, text: "hello world" },
       status: "completed",
@@ -224,7 +209,7 @@ describe("KitaruAgent.stream", () => {
       doStream: async () => {
         modelCall += 1;
         return {
-          stream: rawChunks(
+          stream: createChunkStream(
             modelCall === 1
               ? [
                   { type: "stream-start", warnings: [] },
@@ -327,7 +312,7 @@ describe("KitaruAgent.stream", () => {
       },
     });
 
-    await expect(collect(output.textStream)).resolves.toBe("sunny");
+    await expect(readTextStream(output.textStream)).resolves.toBe("sunny");
     expect(execute).toHaveBeenCalledWith(
       { city: "Amsterdam", token: "tool-secret" },
       expect.anything(),
@@ -403,7 +388,7 @@ describe("KitaruAgent.stream", () => {
       modelSettings: { temperature: 0.2 },
     });
 
-    await collect(output.textStream);
+    await readTextStream(output.textStream);
     // The adapter resolves defaults for preflight, public tool resolution
     // resolves them again, and Mastra resolves them for native execution.
     expect(resolutions).toBe(3);
@@ -456,8 +441,8 @@ describe("KitaruAgent.stream", () => {
     const first = await recorded.stream("first");
     const second = await recorded.stream("second");
     const [secondText, firstText] = await Promise.all([
-      collect(second.textStream),
-      collect(first.textStream),
+      readTextStream(second.textStream),
+      readTextStream(first.textStream),
     ]);
 
     expect([firstText, secondText]).toEqual(["answer-1", "answer-2"]);
@@ -485,6 +470,17 @@ describe("KitaruAgent.stream", () => {
     ["resumeContext", { resumeData: {} }],
     ["_skipBgTaskWait", true],
     ["structuredOutput", { model: "secondary", schema: {} }],
+    [
+      "structuredOutput",
+      Object.assign(
+        Object.create({
+          get model() {
+            return "secondary";
+          },
+        }),
+        { schema: {} },
+      ),
+    ],
   ])(
     "rejects unsupported %s before recording or execution",
     async (key, value) => {

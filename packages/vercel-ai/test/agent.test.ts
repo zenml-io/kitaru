@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from "vitest";
 import { createKitaruToolLoopAgent } from "../src/index.js";
 import {
   AGENT_ID,
+  ANSWER_SCHEMA,
+  EMPTY_INPUT,
   FakeClient,
   reasoningResponse,
   replayEnvironment,
@@ -61,11 +63,7 @@ describe("createKitaruToolLoopAgent", () => {
         tools: {
           work: tool({
             execute: async () => "done",
-            inputSchema: jsonSchema<Record<never, never>>({
-              additionalProperties: false,
-              properties: {},
-              type: "object",
-            }),
+            inputSchema: EMPTY_INPUT,
           }),
         },
       },
@@ -138,11 +136,7 @@ describe("createKitaruToolLoopAgent", () => {
         tools: {
           work: tool({
             execute: async () => "done",
-            inputSchema: jsonSchema<Record<never, never>>({
-              additionalProperties: false,
-              properties: {},
-              type: "object",
-            }),
+            inputSchema: EMPTY_INPUT,
           }),
         },
       },
@@ -259,11 +253,7 @@ describe("createKitaruToolLoopAgent", () => {
         tools: {
           work: tool({
             execute: async () => "done",
-            inputSchema: jsonSchema<Record<never, never>>({
-              additionalProperties: false,
-              properties: {},
-              type: "object",
-            }),
+            inputSchema: EMPTY_INPUT,
             onInputStart: () => {
               throw callbackError;
             },
@@ -304,11 +294,7 @@ describe("createKitaruToolLoopAgent", () => {
         tools: {
           work: tool({
             execute: async () => "done",
-            inputSchema: jsonSchema<Record<never, never>>({
-              additionalProperties: false,
-              properties: {},
-              type: "object",
-            }),
+            inputSchema: EMPTY_INPUT,
           }),
         },
       },
@@ -385,22 +371,6 @@ describe("createKitaruToolLoopAgent", () => {
 
   it("records structured output configured by prepareCall", async () => {
     const client = new FakeClient();
-    const answerSchema = jsonSchema<{ answer: string }>(
-      {
-        additionalProperties: false,
-        properties: { answer: { type: "string" } },
-        required: ["answer"],
-        type: "object",
-      },
-      {
-        validate: (value) =>
-          typeof value === "object" &&
-          value !== null &&
-          typeof (value as { answer?: unknown }).answer === "string"
-            ? { success: true, value: value as { answer: string } }
-            : { success: false, error: new TypeError("invalid answer") },
-      },
-    );
     const agent = createKitaruToolLoopAgent(
       {
         model: new MockLanguageModelV4({
@@ -408,7 +378,7 @@ describe("createKitaruToolLoopAgent", () => {
         }),
         prepareCall: (call) => ({
           ...call,
-          output: Output.object({ schema: answerSchema }),
+          output: Output.object({ schema: ANSWER_SCHEMA }),
         }),
       },
       { agentId: AGENT_ID, client, environment: {} },
@@ -503,11 +473,7 @@ describe("createKitaruToolLoopAgent", () => {
         tools: {
           work: tool({
             execute,
-            inputSchema: jsonSchema<Record<never, never>>({
-              additionalProperties: false,
-              properties: {},
-              type: "object",
-            }),
+            inputSchema: EMPTY_INPUT,
           }),
         },
       },

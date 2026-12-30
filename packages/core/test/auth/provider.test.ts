@@ -6,13 +6,7 @@ import {
   type RenewableCredentialProvider,
 } from "../../src/auth/index.js";
 import { KitaruTransport } from "../../src/transport.js";
-
-function jsonResponse(value: unknown, status = 200): Response {
-  return new Response(JSON.stringify(value), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
+import { jsonResponse } from "../helpers.js";
 
 describe("credential providers", () => {
   it("wraps a static credential in a stable, non-renewable identity", async () => {

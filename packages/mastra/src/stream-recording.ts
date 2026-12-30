@@ -38,7 +38,11 @@ import {
   StreamLifecycle,
 } from "./stream-lifecycle.js";
 import { createToolHooks } from "./tool-policies.js";
-import type { KitaruAgentOptions, RuntimeStreamOptions } from "./types.js";
+import type {
+  KitaruAgentOptions,
+  RuntimeGenerateOptions,
+  RuntimeStreamOptions,
+} from "./types.js";
 
 export type { StatefulStreamRecording } from "./stream-lifecycle.js";
 
@@ -143,7 +147,9 @@ export function assertStreamSupported(
   }
 }
 
-function usesSecondaryStructuredModel(options: RuntimeStreamOptions): boolean {
+export function usesSecondaryStructuredModel(
+  options: RuntimeGenerateOptions,
+): boolean {
   return (
     isRecord(options.structuredOutput) &&
     options.structuredOutput.model !== undefined &&
@@ -240,7 +246,7 @@ function withCancelableEvidence(
   };
 }
 
-function getTripwireReason(value: unknown): string | undefined {
+export function getTripwireReason(value: unknown): string | undefined {
   if (!isRecord(value) || !isRecord(value.tripwire)) return undefined;
   return typeof value.tripwire.reason === "string" && value.tripwire.reason
     ? value.tripwire.reason
