@@ -18,6 +18,8 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from sqlalchemy.exc import MultipleResultsFound
+
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.replay import BaselineEvaluationMode, ReplayStatus
 from kitaru.api_models.v1.tag import TagResourceType
@@ -462,6 +464,34 @@ class FakeReplayRepository:
             if replay.job_id is not None and replay.job_id in job_id_set
         }
 
+    async def get_many_by_result_session_ids(
+        self, session_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, Replay]:
+        """Bulk-load the replay that produced each session, keyed by session id.
+
+        Args:
+            session_ids: Ids of the produced sessions.
+
+        Raises:
+            MultipleResultsFound: More than one replay shares a result session id.
+
+        Returns:
+            Replays keyed by result session id, sessions not produced by a
+            replay omitted.
+        """
+        session_id_set = set(session_ids)
+        replays: dict[uuid.UUID, Replay] = {}
+        for replay in self._replays.values():
+            result_session_id = replay.result_session_id
+            if result_session_id is None or result_session_id not in session_id_set:
+                continue
+            if result_session_id in replays:
+                raise MultipleResultsFound(
+                    f"Multiple replays found for result session {result_session_id}"
+                )
+            replays[result_session_id] = replay.model_copy()
+        return replays
+
     async def query(
         self, replay_filter: ReplayFilter
     ) -> tuple[list[Replay], str | None]:
@@ -698,6 +728,24 @@ class FakeImportRepository:
         if import_ is None:
             raise ImportNotFound(import_id)
         return import_.model_copy()
+
+    async def get_many(
+        self, import_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, Import]:
+        """Bulk-load imports by id, keyed by id, missing ids omitted.
+
+        Args:
+            import_ids: Ids of the imports to load.
+
+        Returns:
+            Stored imports keyed by id.
+        """
+        wanted = set(import_ids)
+        return {
+            import_id: import_.model_copy()
+            for import_id, import_ in self._imports.items()
+            if import_id in wanted
+        }
 
     async def get_by_job_id(self, job_id: uuid.UUID) -> Import | None:
         """Load the import owning a job, if any.

@@ -14,9 +14,11 @@
 """Tests for the payload store."""
 
 import uuid
+from collections.abc import Sequence
 
 import pytest
 
+from kitaru.server.domain.blob import Blob, BlobNotFound
 from kitaru.server.domain.payload import Payload
 from kitaru.server.domain.session import Session
 from kitaru_test_support import build_payload_store
@@ -135,3 +137,83 @@ async def test_resolve_mutates_the_payload_assigned_to_a_session_field() -> None
     await fakes.store.resolve([session.inputs])
     assert session.inputs is ref_only
     assert session.inputs.value == value
+
+
+async def test_resolve_dedupes_blob_ids_and_sha256s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fetch each unique blob id and sha256 once even across repeated payloads."""
+    fakes = build_payload_store(threshold_bytes=10)
+    padded = "q" * 50
+    text_payload = Payload.from_text(f'"{padded}"')
+    json_payload = Payload.from_json(padded)
+    await fakes.store.offload([text_payload, json_payload], OWNER_ID)
+    assert text_payload.blob_id is not None
+    assert json_payload.blob_id is not None
+
+    requested_blob_ids: list[list[uuid.UUID]] = []
+    requested_sha256s: list[list[str]] = []
+    original_repo_get_many = fakes.blob_repository.get_many
+    original_store_get_many = fakes.blob_data_store.get_many
+
+    async def recording_repo_get_many(
+        blob_ids: Sequence[uuid.UUID],
+    ) -> dict[uuid.UUID, Blob]:
+        requested_blob_ids.append(list(blob_ids))
+        return await original_repo_get_many(blob_ids)
+
+    async def recording_store_get_many(sha256s: Sequence[str]) -> dict[str, bytes]:
+        requested_sha256s.append(list(sha256s))
+        return await original_store_get_many(sha256s)
+
+    monkeypatch.setattr(fakes.blob_repository, "get_many", recording_repo_get_many)
+    monkeypatch.setattr(fakes.blob_data_store, "get_many", recording_store_get_many)
+
+    refs = [
+        Payload.from_ref(text_payload.blob_id),
+        Payload.from_ref(text_payload.blob_id),
+        Payload.from_ref(json_payload.blob_id),
+        Payload.from_ref(json_payload.blob_id),
+    ]
+    await fakes.store.resolve(refs)
+
+    assert requested_blob_ids == [[text_payload.blob_id, json_payload.blob_id]]
+    assert len(requested_sha256s) == 1
+    assert len(requested_sha256s[0]) == 1
+    assert refs[0].value == f'"{padded}"'
+    assert refs[1].value == f'"{padded}"'
+    assert refs[2].value == padded
+    assert refs[3].value == padded
+
+
+async def test_resolve_isolates_mutable_json_values() -> None:
+    """Mutating one resolved JSON payload must not alias another sharing the blob."""
+    fakes = build_payload_store(threshold_bytes=10)
+    offloaded = Payload.from_json({"nested": ["a" * 30]})
+    await fakes.store.offload([offloaded], OWNER_ID)
+    assert offloaded.blob_id is not None
+
+    first = Payload.from_ref(offloaded.blob_id)
+    second = Payload.from_ref(offloaded.blob_id)
+    await fakes.store.resolve([first, second])
+
+    first.value["nested"].append("mutated")
+    assert second.value == {"nested": ["a" * 30]}
+
+
+async def test_resolve_missing_blob_raises_without_mutating_siblings() -> None:
+    """Missing blob ids raise BlobNotFound before any payload is mutated."""
+    fakes = build_payload_store(threshold_bytes=10)
+    offloaded = Payload.from_json({"a": "z" * 30})
+    await fakes.store.offload([offloaded], OWNER_ID)
+    assert offloaded.blob_id is not None
+
+    present = Payload.from_ref(offloaded.blob_id)
+    missing_id = uuid.uuid4()
+    missing = Payload.from_ref(missing_id)
+
+    with pytest.raises(BlobNotFound, match=str(missing_id)):
+        await fakes.store.resolve([present, missing])
+
+    assert present.resolved is False
+    assert missing.resolved is False

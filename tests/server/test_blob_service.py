@@ -15,7 +15,7 @@
 
 import hashlib
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 
 import pytest
 
@@ -28,6 +28,7 @@ from kitaru.server.application.models.auth import (
 from kitaru.server.application.services.blob_service import BlobService
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.blob import (
+    Blob,
     BlobAccessDenied,
     BlobInUse,
     BlobNotFound,
@@ -108,6 +109,155 @@ async def test_upload_blob_dedup(service: BlobService) -> None:
     assert created_second is False
     assert second.id == first.id
     assert second.sha256 == first.sha256
+
+
+async def test_upload_blob_dedup_skips_data_store_put(
+    service: BlobService, data_store: FakeBlobDataStore
+) -> None:
+    """Skip writing bytes to the data store when (sha256, media_type) already exists."""
+    put_calls: list[str] = []
+    original_put = data_store.put
+
+    async def recording_put(sha256: str, data: bytes) -> None:
+        put_calls.append(sha256)
+        await original_put(sha256, data)
+
+    data_store.put = recording_put  # type: ignore[method-assign]
+
+    first, created_first = await service.upload_blob(
+        _chunks(b"same-bytes"), media_type="text/plain", actor=ACTOR
+    )
+    second, created_second = await service.upload_blob(
+        _chunks(b"same-bytes"), media_type="text/plain", actor=ACTOR
+    )
+    third, created_third = await service.upload_blob(
+        _chunks(b"same-bytes"), media_type="application/json", actor=ACTOR
+    )
+
+    assert created_first is True
+    assert created_second is False
+    assert second.id == first.id
+    assert created_third is True
+    assert third.id != first.id
+    assert put_calls == [first.sha256, third.sha256]
+
+
+async def test_upload_blob_repairs_missing_database_content(
+    service: BlobService, data_store: FakeBlobDataStore
+) -> None:
+    """Re-uploading an existing database blob repairs missing backing content."""
+    first, created_first = await service.upload_blob(
+        _chunks(b"repair-me"), media_type="text/plain", actor=ACTOR
+    )
+    assert created_first is True
+    await data_store.delete(first.sha256)
+    assert await data_store.exists(first.sha256) is False
+
+    repaired, created_second = await service.upload_blob(
+        _chunks(b"repair-me"), media_type="text/plain", actor=ACTOR
+    )
+    assert created_second is False
+    assert repaired.id == first.id
+    _, downloaded = await service.download_blob(repaired.id, actor=ACTOR)
+    assert downloaded == b"repair-me"
+
+
+async def test_upload_blob_s3_dedup_and_off_db_upload_ordering(
+    repository: FakeBlobRepository,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S3 uploads check/put S3 before touching the DB and skip put on S3 hits."""
+    db_store = FakeBlobDataStore()
+    s3_store = FakeBlobDataStore()
+    s3_service = BlobService(
+        repository=repository,
+        data_stores=BlobDataStores(
+            {
+                BlobStorageBackend.DATABASE: db_store,
+                BlobStorageBackend.S3: s3_store,
+            },
+            BlobStorageBackend.S3,
+        ),
+        max_size_bytes=64,
+    )
+
+    events: list[str] = []
+    original_s3_exists = s3_store.exists
+    original_s3_put = s3_store.put
+    original_repo_get_many = repository.get_many_by_sha256s
+    original_repo_create = repository.create
+
+    async def recording_s3_exists(sha256: str) -> bool:
+        events.append("s3.exists")
+        return await original_s3_exists(sha256)
+
+    async def recording_s3_put(sha256: str, data: bytes) -> None:
+        events.append("s3.put")
+        await original_s3_put(sha256, data)
+
+    async def recording_repo_get_many(
+        sha256s: Sequence[str],
+    ) -> dict[tuple[str, str], Blob]:
+        events.append("repo.get_many_by_sha256s")
+        return await original_repo_get_many(sha256s)
+
+    async def recording_repo_create(blob: Blob) -> tuple[Blob, bool]:
+        events.append("repo.create")
+        return await original_repo_create(blob)
+
+    monkeypatch.setattr(s3_store, "exists", recording_s3_exists)
+    monkeypatch.setattr(s3_store, "put", recording_s3_put)
+    monkeypatch.setattr(repository, "get_many_by_sha256s", recording_repo_get_many)
+    monkeypatch.setattr(repository, "create", recording_repo_create)
+
+    # S3 miss: exists -> put -> repo.create (no DB query before S3 upload).
+    first, created_first = await s3_service.upload_blob(
+        _chunks(b"s3-payload"), media_type="text/plain", actor=ACTOR
+    )
+    assert created_first is True
+    assert first.stored_in is BlobStorageBackend.S3
+    assert events == ["s3.exists", "s3.put", "repo.create"]
+
+    # S3 hit: exists -> repo.create (skips S3 put completely).
+    events.clear()
+    second, created_second = await s3_service.upload_blob(
+        _chunks(b"s3-payload"), media_type="text/plain", actor=ACTOR
+    )
+    assert created_second is False
+    assert second.id == first.id
+    assert events == ["s3.exists", "repo.create"]
+
+    # Missing S3 object repair on re-upload.
+    await s3_store.delete(first.sha256)
+    events.clear()
+    repaired, created_repaired = await s3_service.upload_blob(
+        _chunks(b"s3-payload"), media_type="text/plain", actor=ACTOR
+    )
+    assert created_repaired is False
+    assert repaired.id == first.id
+    assert events == ["s3.exists", "s3.put", "repo.create"]
+    _, downloaded = await s3_service.download_blob(repaired.id, actor=ACTOR)
+    assert downloaded == b"s3-payload"
+
+    # Existing row pointing to DATABASE with missing DB bytes is also repaired.
+    legacy_blob = await create_blob(
+        repository,
+        ACTOR.account.id,
+        content=b"legacy-db-bytes",
+        media_type="text/plain",
+        data_store=None,
+    )
+    assert await db_store.exists(legacy_blob.sha256) is False
+    repaired_legacy, created_legacy = await s3_service.upload_blob(
+        _chunks(b"legacy-db-bytes"), media_type="text/plain", actor=ACTOR
+    )
+    assert created_legacy is False
+    assert repaired_legacy.id == legacy_blob.id
+    assert repaired_legacy.stored_in is BlobStorageBackend.DATABASE
+    _, legacy_downloaded = await s3_service.download_blob(
+        repaired_legacy.id, actor=ACTOR
+    )
+    assert legacy_downloaded == b"legacy-db-bytes"
 
 
 async def test_upload_blob_streams_in_chunks(

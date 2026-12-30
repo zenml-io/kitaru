@@ -159,6 +159,17 @@ class JobRepository(Protocol):
         """
         ...
 
+    async def start_pending(
+        self, job_ids: Sequence[uuid.UUID], started_at: datetime
+    ) -> None:
+        """Move pending jobs among the ids to running in one batch.
+
+        Args:
+            job_ids: Ids of the jobs to start.
+            started_at: Start time to stamp on newly running jobs.
+        """
+        ...
+
     async def delete(self, job_id: uuid.UUID) -> None:
         """Delete a job by id, cascading its tasks.
 

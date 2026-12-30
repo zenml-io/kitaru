@@ -193,6 +193,17 @@ class TaskRepository(Protocol):
         """
         ...
 
+    async def has_non_terminal(self, job_id: uuid.UUID) -> bool:
+        """Report whether a job still holds any non-terminal task.
+
+        Args:
+            job_id: Id the tasks belong to.
+
+        Returns:
+            Whether at least one task of the job is not in a terminal status.
+        """
+        ...
+
     async def stamp_heartbeats(
         self, task_ids: Sequence[uuid.UUID], worker_id: uuid.UUID, now: datetime
     ) -> tuple[dict[uuid.UUID, datetime | None], set[uuid.UUID]]:

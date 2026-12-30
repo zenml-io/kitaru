@@ -14,6 +14,7 @@
 """Connection repository interface."""
 
 import uuid
+from collections.abc import Sequence
 from typing import Protocol
 
 from kitaru.server.application.models.connection import ConnectionFilter
@@ -49,6 +50,19 @@ class ConnectionRepository(Protocol):
 
         Returns:
             Stored connection.
+        """
+        ...
+
+    async def get_many(
+        self, connection_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, Connection]:
+        """Bulk-load connections by id, keyed by id, missing ids omitted.
+
+        Args:
+            connection_ids: Ids of the connections to load.
+
+        Returns:
+            Stored connections keyed by id.
         """
         ...
 

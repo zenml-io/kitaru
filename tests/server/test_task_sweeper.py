@@ -68,6 +68,7 @@ class _StubDatabase:
         """Initialize the session log."""
         self.sessions: list[_RecordingSession] = []
         self.engine: Any = None
+        self.auxiliary_engine: Any = None
 
     async def get_async_session(self) -> AsyncGenerator[Any, None]:
         """Yield a fresh recording session.

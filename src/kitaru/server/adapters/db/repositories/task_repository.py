@@ -35,6 +35,7 @@ from kitaru.api_models.v1.worker import WorkerScope
 from kitaru.server.adapters.db.filtering import FilterBinding, compile_filter_expression
 from kitaru.server.adapters.db.orm.job import JobORM
 from kitaru.server.adapters.db.orm.task import (
+    NON_TERMINAL_STATUS_VALUES,
     TASK_EVALUATOR_PAIR_UNIQUE_CONSTRAINT,
     TERMINAL_STATUS_VALUES,
     TaskORM,
@@ -439,6 +440,26 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
             Whether at least one task is in flight.
         """
         statement = select(exists().where(TaskORM.status.in_(IN_FLIGHT_STATUS_VALUES)))
+        return bool(await self._session.scalar(statement))
+
+    async def has_non_terminal(self, job_id: uuid.UUID) -> bool:
+        """Report whether a job still holds any non-terminal task.
+
+        Uses an explicit status IN list so PostgreSQL probes
+        ``ix_task_job_id_status`` directly per non-terminal status.
+
+        Args:
+            job_id: Id the tasks belong to.
+
+        Returns:
+            Whether at least one task of the job is not in a terminal status.
+        """
+        statement = select(
+            exists().where(
+                TaskORM.job_id == job_id,
+                TaskORM.status.in_(NON_TERMINAL_STATUS_VALUES),
+            )
+        )
         return bool(await self._session.scalar(statement))
 
     async def stamp_heartbeats(

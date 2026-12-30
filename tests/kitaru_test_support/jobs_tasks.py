@@ -238,6 +238,23 @@ class FakeJobRepository:
         """
         return [await self.update(job) for job in jobs]
 
+    async def start_pending(
+        self, job_ids: Sequence[uuid.UUID], started_at: datetime
+    ) -> None:
+        """Move pending jobs among the ids to running in one batch.
+
+        Args:
+            job_ids: Ids of the jobs to start.
+            started_at: Start time to stamp on newly running jobs.
+        """
+        for job_id in sorted(set(job_ids)):
+            stored = self._jobs.get(job_id)
+            if stored is None or stored.status is not JobStatus.PENDING:
+                continue
+            started = stored.model_copy()
+            started.start(started_at)
+            await self.update(started)
+
     async def delete(self, job_id: uuid.UUID) -> None:
         """Delete a job by id, cascading its tasks.
 
@@ -577,6 +594,19 @@ class FakeTaskRepository:
         return any(
             task.status in (TaskStatus.CLAIMED, TaskStatus.RUNNING)
             for task in self._tasks.values()
+        )
+
+    async def has_non_terminal(self, job_id: uuid.UUID) -> bool:
+        """Report whether a job still holds any non-terminal task.
+
+        Args:
+            job_id: Id the tasks belong to.
+
+        Returns:
+            Whether at least one task of the job is not in a terminal status.
+        """
+        return any(
+            task.job_id == job_id and not task.terminal for task in self._tasks.values()
         )
 
     async def stamp_heartbeats(

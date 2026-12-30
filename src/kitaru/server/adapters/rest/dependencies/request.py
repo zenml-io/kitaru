@@ -83,16 +83,20 @@ async def get_auth_session(
 
 
 def get_engine(request: Request) -> AsyncEngine:
-    """Provide the application database engine.
+    """Provide the auxiliary database engine for out-of-band writes.
+
+    Independent transactions that commit outside the request session use this
+    dedicated pool so a request never checks out two connections from the
+    primary pool at once.
 
     Args:
         request: Incoming request.
 
     Returns:
-        Engine attached to the application state.
+        Auxiliary engine attached to the application state.
     """
     database: DatabaseService = request.app.state.database
-    return database.engine
+    return database.auxiliary_engine
 
 
 def get_app_settings(request: Request) -> APISettings:

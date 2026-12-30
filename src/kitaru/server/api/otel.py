@@ -15,7 +15,7 @@
 
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from importlib.metadata import version
 from typing import Any
 
@@ -253,13 +253,26 @@ def configure_otel(settings: APISettings, app: FastAPI) -> None:
     logger.info("OpenTelemetry instrumentation is enabled.")
 
 
-def instrument_engine(engine: AsyncEngine) -> None:
-    """Instrument a database engine for OpenTelemetry tracing.
+def instrument_engines(engines: Sequence[AsyncEngine]) -> None:
+    """Instrument one or more database engines for OpenTelemetry tracing.
+
+    ``SQLAlchemyInstrumentor`` is a singleton, so every distinct engine must be
+    passed in one ``instrument(engines=...)`` call rather than calling
+    ``instrument`` repeatedly.
 
     Args:
-        engine: Async database engine to instrument.
+        engines: Async database engines to instrument.
     """
     if not _configured:
+        return
+    seen_ids: set[int] = set()
+    sync_engines = []
+    for engine in engines:
+        sync_engine = engine.sync_engine
+        if id(sync_engine) not in seen_ids:
+            seen_ids.add(id(sync_engine))
+            sync_engines.append(sync_engine)
+    if not sync_engines:
         return
     try:
         from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
@@ -267,12 +280,21 @@ def instrument_engine(engine: AsyncEngine) -> None:
         instrumentor = SQLAlchemyInstrumentor()
         # Async engines route their queries through the underlying sync
         # engine, which is what the instrumentation hooks into.
-        instrumentor.instrument(engine=engine.sync_engine)
+        instrumentor.instrument(engines=sync_engines)
         _uninstrument_callbacks.append(instrumentor.uninstrument)
     except ImportError:
         logger.debug("opentelemetry-instrumentation-sqlalchemy is not installed.")
     except Exception:
-        logger.exception("Failed to instrument the database engine.")
+        logger.exception("Failed to instrument database engines.")
+
+
+def instrument_engine(engine: AsyncEngine) -> None:
+    """Instrument a database engine for OpenTelemetry tracing.
+
+    Args:
+        engine: Async database engine to instrument.
+    """
+    instrument_engines([engine])
 
 
 def shutdown_otel() -> None:

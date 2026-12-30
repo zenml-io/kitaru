@@ -14,7 +14,7 @@
 """SQL plugin and plugin version repository."""
 
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 
 from sqlalchemy import Select, select, update
 
@@ -109,6 +109,20 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
         """
         row = await self._get_row(plugin_id)
         return row.to_domain()
+
+    async def get_many(
+        self, plugin_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, Plugin]:
+        """Bulk-load plugins by id, keyed by id, missing ids omitted.
+
+        Args:
+            plugin_ids: Ids of the plugins to load.
+
+        Returns:
+            Stored plugins keyed by id.
+        """
+        rows = await self._load_by_ids(list(plugin_ids))
+        return {plugin_id: row.to_domain() for plugin_id, row in rows.items()}
 
     async def get_by_name(self, kind: PluginKind, name: str) -> Plugin:
         """Load a plugin by kind and name.
@@ -301,6 +315,25 @@ class SQLPluginRepository(BaseSQLRepository[PluginORM]):
         if row is None:
             raise PluginVersionIdNotFound(plugin_version_id)
         return row.to_domain()
+
+    async def get_many_versions_by_ids(
+        self, plugin_version_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, PluginVersion]:
+        """Bulk-load plugin versions by id, keyed by id, missing ids omitted.
+
+        Args:
+            plugin_version_ids: Ids of the plugin versions to load.
+
+        Returns:
+            Stored plugin versions keyed by id.
+        """
+        if not plugin_version_ids:
+            return {}
+        statement = select(PluginVersionORM).where(
+            PluginVersionORM.id.in_(list(plugin_version_ids))
+        )
+        rows = (await self._session.scalars(statement)).all()
+        return {row.id: row.to_domain() for row in rows}
 
     async def query_versions(
         self, version_filter: PluginVersionFilter

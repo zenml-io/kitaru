@@ -34,6 +34,22 @@ class DatabaseBlobDataStore:
         """
         self._session = session
 
+    async def exists(self, sha256: str) -> bool:
+        """Report whether content is stored under its hash.
+
+        Args:
+            sha256: Content hash.
+
+        Returns:
+            Whether content exists for the hash.
+        """
+        statement = select(
+            select(BlobContentORM.sha256)
+            .where(BlobContentORM.sha256 == sha256)
+            .exists()
+        )
+        return bool(await self._session.scalar(statement))
+
     async def put(self, sha256: str, data: bytes) -> None:
         """Store content under its hash, idempotent on a repeat hash.
 

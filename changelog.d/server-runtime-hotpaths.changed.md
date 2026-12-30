@@ -1,0 +1,2 @@
+- Reduced database query overhead on server runtime hot paths: successful multi-task worker claims now load execution-spec inputs and start jobs in O(1) batched queries, and intermediate task completions check for remaining live tasks without loading every sibling task under the job lock.
+- Reduced blob and response overhead by skipping redundant content writes on duplicate uploads while repairing missing content, checking S3 existence before opening database transactions, deduplicating blob reads during payload resolution, and lowering HTTP gzip compression to level 4.

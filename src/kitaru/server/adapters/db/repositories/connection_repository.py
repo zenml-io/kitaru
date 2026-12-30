@@ -14,7 +14,7 @@
 """SQL connection repository."""
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from sqlalchemy import select, update
 
@@ -115,6 +115,20 @@ class SQLConnectionRepository(BaseSQLRepository[ConnectionORM]):
         """
         row = await self._get_row(connection_id)
         return row.to_domain()
+
+    async def get_many(
+        self, connection_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, Connection]:
+        """Bulk-load connections by id, keyed by id, missing ids omitted.
+
+        Args:
+            connection_ids: Ids of the connections to load.
+
+        Returns:
+            Stored connections keyed by id.
+        """
+        rows = await self._load_by_ids(list(connection_ids))
+        return {connection_id: row.to_domain() for connection_id, row in rows.items()}
 
     async def get_default(self, provider: str) -> Connection | None:
         """Load the default connection of a provider, if any.

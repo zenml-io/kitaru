@@ -21,7 +21,7 @@ from typing import Any
 
 from kitaru.server.application.interfaces.blob_data_store import BlobDataStores
 from kitaru.server.application.interfaces.blob_repository import BlobRepository
-from kitaru.server.domain.blob import Blob, BlobStorageBackend
+from kitaru.server.domain.blob import Blob, BlobNotFound, BlobStorageBackend
 from kitaru.server.domain.payload import Payload, PayloadMediaType
 
 
@@ -166,6 +166,7 @@ class PayloadStore:
             payloads: Payloads to resolve.
 
         Raises:
+            BlobNotFound: A referenced blob id is missing from the registry.
             RuntimeError: A blob's backend has no configured data store.
         """
         candidates: list[tuple[Payload, uuid.UUID]] = []
@@ -175,19 +176,21 @@ class PayloadStore:
         if not candidates:
             return
 
-        registry = await self._repository.get_many(
-            [blob_id for _, blob_id in candidates]
-        )
+        unique_blob_ids = list(dict.fromkeys(blob_id for _, blob_id in candidates))
+        registry = await self._repository.get_many(unique_blob_ids)
+        for blob_id in unique_blob_ids:
+            if blob_id not in registry:
+                raise BlobNotFound(blob_id)
 
-        blobs_by_backend: dict[BlobStorageBackend, list[Blob]] = {}
-        for _, blob_id in candidates:
-            blob = registry[blob_id]
-            blobs_by_backend.setdefault(blob.stored_in, []).append(blob)
+        sha256s_by_backend: dict[BlobStorageBackend, list[str]] = {}
+        for blob in registry.values():
+            sha256s_by_backend.setdefault(blob.stored_in, []).append(blob.sha256)
 
         data_by_sha256: dict[str, bytes] = {}
-        for backend, blobs in blobs_by_backend.items():
+        for backend, sha256s in sha256s_by_backend.items():
             store = self._data_stores.get_store(backend)
-            data_by_sha256.update(await store.get_many([blob.sha256 for blob in blobs]))
+            unique_sha256s = list(dict.fromkeys(sha256s))
+            data_by_sha256.update(await store.get_many(unique_sha256s))
 
         for payload, blob_id in candidates:
             blob = registry[blob_id]

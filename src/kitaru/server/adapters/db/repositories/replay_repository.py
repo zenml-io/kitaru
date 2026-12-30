@@ -17,6 +17,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 
 from sqlalchemy import NotNullable, func, select
+from sqlalchemy.exc import MultipleResultsFound
 
 from kitaru.api_models.v1.replay import ReplayStatus
 from kitaru.server.adapters.db.filtering import (
@@ -187,6 +188,38 @@ class SQLReplayRepository(BaseSQLRepository[ReplayORM]):
         statement = select(ReplayORM).where(ReplayORM.job_id.in_(list(job_ids)))
         rows = (await self._session.scalars(statement)).all()
         return {row.job_id: row.to_domain() for row in rows if row.job_id is not None}
+
+    async def get_many_by_result_session_ids(
+        self, session_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, Replay]:
+        """Bulk-load the replay that produced each session, keyed by session id.
+
+        Args:
+            session_ids: Ids of the produced sessions.
+
+        Raises:
+            MultipleResultsFound: More than one replay shares a result session id.
+
+        Returns:
+            Replays keyed by result session id, sessions not produced by a
+            replay omitted.
+        """
+        if not session_ids:
+            return {}
+        statement = select(ReplayORM).where(
+            ReplayORM.result_session_id.in_(list(session_ids))
+        )
+        rows = (await self._session.scalars(statement)).all()
+        replays: dict[uuid.UUID, Replay] = {}
+        for row in rows:
+            if row.result_session_id is None:
+                continue
+            if row.result_session_id in replays:
+                raise MultipleResultsFound(
+                    f"Multiple replays found for result session {row.result_session_id}"
+                )
+            replays[row.result_session_id] = row.to_domain()
+        return replays
 
     async def query(
         self, replay_filter: ReplayFilter

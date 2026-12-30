@@ -17,7 +17,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 
-from sqlalchemy import not_, or_, select
+from sqlalchemy import not_, or_, select, update
 
 from kitaru.api_models.v1.job import JobStatus
 from kitaru.api_models.v1.task import TaskStatus
@@ -247,6 +247,42 @@ class SQLJobRepository(BaseSQLRepository[JobORM]):
             rows.append(row)
         await self._flush()
         return [row.to_domain() for row in rows]
+
+    async def start_pending(
+        self, job_ids: Sequence[uuid.UUID], started_at: datetime
+    ) -> None:
+        """Move pending jobs among the ids to running in one batch.
+
+        Locks matching pending rows in ascending id order so this transaction
+        matches the lock order the cancellation path takes.
+
+        Args:
+            job_ids: Ids of the jobs to start.
+            started_at: Start time to stamp on newly running jobs.
+        """
+        if not job_ids:
+            return
+        locked = (
+            select(JobORM.id)
+            .where(
+                JobORM.id.in_(list(job_ids)),
+                JobORM.status == JobStatus.PENDING.value,
+            )
+            .order_by(JobORM.id.asc())
+            .with_for_update()
+        )
+        statement = (
+            update(JobORM)
+            .where(JobORM.id.in_(locked))
+            .values(
+                status=JobStatus.RUNNING.value,
+                started_at=started_at,
+                updated=started_at,
+            )
+            .execution_options(synchronize_session="fetch")
+        )
+        await self._session.execute(statement)
+        await self._session.flush()
 
     async def delete(self, job_id: uuid.UUID) -> None:
         """Delete a job by id, cascading its tasks.

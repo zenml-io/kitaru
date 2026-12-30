@@ -106,7 +106,7 @@ async def _run_unit(
 
     async def body(session: AsyncSession) -> None:
         tracker = get_server_analytics(session, analytics)
-        await unit(build(session, database.engine, settings, tracker))
+        await unit(build(session, database.auxiliary_engine, settings, tracker))
 
     await _run_transaction(database, body, label)
 
@@ -167,8 +167,12 @@ async def _read_candidates(
     async for session in database.get_async_session():
         try:
             tracker = get_server_analytics(session, analytics)
-            tasks = get_task_service(session, database.engine, settings, tracker)
-            jobs = get_job_service(session, database.engine, settings, tracker)
+            tasks = get_task_service(
+                session, database.auxiliary_engine, settings, tracker
+            )
+            jobs = get_job_service(
+                session, database.auxiliary_engine, settings, tracker
+            )
             task_ids = await tasks.list_stale_task_ids(now)
             job_ids = await tasks.list_unpropagated_cancel_job_ids()
             expired_pending_job_ids = await jobs.list_expired_pending_job_ids(

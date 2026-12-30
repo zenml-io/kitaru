@@ -257,3 +257,51 @@ def test_shutdown_otel_is_idempotent(fake_exporters: None) -> None:
     otel.shutdown_otel()
 
     assert otel._configured is False
+
+
+async def test_instrument_engines_passes_all_distinct_engines_in_one_call(
+    fake_exporters: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pass every distinct sync engine in one SQLAlchemyInstrumentor call."""
+    from kitaru.server.database.service import DatabaseService
+
+    instrument_calls: list[list[object]] = []
+    uninstrument_calls = 0
+
+    class _FakeSQLAlchemyInstrumentor:
+        def instrument(self, *, engines: Sequence[object]) -> None:
+            instrument_calls.append(list(engines))
+
+        def uninstrument(self) -> None:
+            nonlocal uninstrument_calls
+            uninstrument_calls += 1
+
+    monkeypatch.setattr(
+        "opentelemetry.instrumentation.sqlalchemy.SQLAlchemyInstrumentor",
+        _FakeSQLAlchemyInstrumentor,
+    )
+
+    otel.configure_otel(_settings_with_endpoint(), FastAPI())
+    database = DatabaseService(local_settings(DB_READ_HOST="replica-host"))
+    try:
+        otel.instrument_engines(
+            [
+                database.engine,
+                database.auxiliary_engine,
+                database.read_engine,
+                database.engine,
+            ]
+        )
+    finally:
+        await database.cleanup()
+
+    assert instrument_calls == [
+        [
+            database.engine.sync_engine,
+            database.auxiliary_engine.sync_engine,
+            database.read_engine.sync_engine,
+        ]
+    ]
+    otel.shutdown_otel()
+    assert uninstrument_calls == 1

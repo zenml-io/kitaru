@@ -21,7 +21,7 @@ from kitaru.server.application.interfaces.blob_data_store import BlobDataStores
 from kitaru.server.application.interfaces.blob_repository import BlobRepository
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.resource_access import check_task_blob_read
-from kitaru.server.domain.blob import Blob, BlobTooLarge
+from kitaru.server.domain.blob import Blob, BlobStorageBackend, BlobTooLarge
 
 
 class BlobService:
@@ -54,8 +54,13 @@ class BlobService:
 
         The content is hashed and buffered chunk by chunk, so the cap holds
         the whole way through and the buffer is used directly for the store
-        put without a second read. The put runs before the registry write,
-        so a failed request orphans content instead of dangling a ref.
+        put without a second read. For database-backed storage, an existing
+        registry entry for ``(sha256, media_type)`` skips rewriting bytes when
+        backing content is present and repairs missing content when absent. For
+        object-store backends, existence and upload run directly against the
+        object store before opening any database transaction so slow uploads do
+        not hold a primary database connection. Concurrent identical uploads
+        deduplicate safely at registry creation.
 
         Args:
             content: Upload content, read in chunks.
@@ -78,7 +83,29 @@ class BlobService:
             hasher.update(chunk)
             buffer.extend(chunk)
         sha256 = hasher.hexdigest()
-        await self._data_stores.get_write_store().put(sha256, bytes(buffer))
+        data = bytes(buffer)
+        if self._data_stores.backend is BlobStorageBackend.DATABASE:
+            existing = (await self._repository.get_many_by_sha256s([sha256])).get(
+                (sha256, media_type)
+            )
+            if existing is not None:
+                existing_store = self._data_stores.get_store(existing.stored_in)
+                if not await existing_store.exists(sha256):
+                    await existing_store.put(sha256, data)
+                return existing, False
+            await self._data_stores.get_write_store().put(sha256, data)
+            blob = Blob(
+                owner_id=actor.account.id,
+                sha256=sha256,
+                size=size,
+                media_type=media_type,
+                stored_in=self._data_stores.backend,
+            )
+            return await self._repository.create(blob)
+
+        write_store = self._data_stores.get_write_store()
+        if not await write_store.exists(sha256):
+            await write_store.put(sha256, data)
         blob = Blob(
             owner_id=actor.account.id,
             sha256=sha256,
@@ -86,7 +113,12 @@ class BlobService:
             media_type=media_type,
             stored_in=self._data_stores.backend,
         )
-        return await self._repository.create(blob)
+        stored, created = await self._repository.create(blob)
+        if not created and stored.stored_in is not self._data_stores.backend:
+            stored_store = self._data_stores.get_store(stored.stored_in)
+            if not await stored_store.exists(sha256):
+                await stored_store.put(sha256, data)
+        return stored, created
 
     async def get_blob(self, blob_id: uuid.UUID, actor: AuthContext) -> Blob:
         """Get a blob's metadata by id.

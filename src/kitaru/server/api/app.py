@@ -95,7 +95,7 @@ from kitaru.server.api.bootstrap import (
     register_default_plugins,
 )
 from kitaru.server.api.config import APISettings
-from kitaru.server.api.otel import configure_otel, instrument_engine, shutdown_otel
+from kitaru.server.api.otel import configure_otel, instrument_engines, shutdown_otel
 from kitaru.server.api.task_sweeper import start_task_sweeper, stop_task_sweeper
 from kitaru.server.api.ui import get_ui_version, register_ui
 from kitaru.server.api.user_activity import UserActivityRecorder
@@ -324,7 +324,9 @@ def create_app(settings: APISettings) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         database = DatabaseService(settings)
-        instrument_engine(database.engine)
+        instrument_engines(
+            [database.engine, database.auxiliary_engine, database.read_engine]
+        )
         if not settings.SKIP_DB_MIGRATION:
             await database.create_db_and_tables()
         app.state.database = database
@@ -396,7 +398,7 @@ def create_app(settings: APISettings) -> FastAPI:
         lifespan=lifespan,
         root_path=settings.ROOT_URL_PATH,
     )
-    app.add_middleware(GZipMiddleware, minimum_size=1024)
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_allow_origins,

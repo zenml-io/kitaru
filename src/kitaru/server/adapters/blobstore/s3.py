@@ -58,6 +58,21 @@ class S3BlobDataStore:
             return f"{self._prefix}/{sha256}"
         return sha256
 
+    async def exists(self, sha256: str) -> bool:
+        """Report whether content is stored under its hash.
+
+        Args:
+            sha256: Content hash.
+
+        Returns:
+            Whether content exists for the hash.
+        """
+        try:
+            await obstore.head_async(self._store, self._key(sha256))
+        except FileNotFoundError:
+            return False
+        return True
+
     async def put(self, sha256: str, data: bytes) -> None:
         """Store content under its hash, idempotent on a repeat hash.
 

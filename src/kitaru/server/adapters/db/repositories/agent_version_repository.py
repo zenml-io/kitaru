@@ -252,6 +252,36 @@ class SQLAgentVersionRepository(BaseSQLRepository[AgentVersionORM]):
         secret_ids = await self._load_secret_ids(agent_version_id)
         return row.to_domain(secret_ids)
 
+    async def get_many_runnable(
+        self, agent_version_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, AgentVersion]:
+        """Bulk-load agent versions whose agents are not deleted.
+
+        Args:
+            agent_version_ids: Ids of the agent versions to load.
+
+        Returns:
+            Stored runnable agent versions keyed by id, missing ids and
+            versions of deleted agents omitted.
+        """
+        if not agent_version_ids:
+            return {}
+        statement = (
+            select(AgentVersionORM)
+            .join(AgentORM, AgentORM.id == AgentVersionORM.agent_id)
+            .where(
+                AgentVersionORM.id.in_(list(agent_version_ids)),
+                AgentORM.deleted_at.is_(None),
+            )
+        )
+        rows = (await self._session.scalars(statement)).all()
+        secret_ids_by_version = await self._load_secret_ids_bulk(
+            [row.id for row in rows]
+        )
+        return {
+            row.id: row.to_domain(secret_ids_by_version.get(row.id, [])) for row in rows
+        }
+
     async def get_agent_id(self, agent_version_id: uuid.UUID) -> uuid.UUID:
         """Load the id of the agent a version belongs to.
 

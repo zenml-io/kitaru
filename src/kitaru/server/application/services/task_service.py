@@ -235,17 +235,19 @@ class TaskService:
         claimed = await self._repository.claim_pending(
             worker.scope, worker_id, max_tasks, now
         )
+        if not claimed:
+            return []
         job_ids = sorted({task.job_id for task in claimed})
-        owners = await self._jobs.get_many(job_ids)
-        # Start the jobs in ascending id order so this transaction locks job
-        # rows in the order the cancellation path locks them in.
-        for job_id in job_ids:
-            await self._transitions.start_job(job_id)
+        # Lock every claimed job in ascending id order before starting pending
+        # jobs or failing/canceling tasks on already-running jobs, matching the
+        # cancellation path's lock order.
+        owners = await self._jobs.get_many_locked(job_ids)
+        await self._transitions.start_jobs(job_ids)
+        spec_outcomes = await self._spec_builder.build_specs(claimed)
         results: list[ClaimedTask] = []
         for task in claimed:
-            try:
-                spec = await self._spec_builder.build_spec(task)
-            except NotFoundError:
+            outcome = spec_outcomes[task.id]
+            if isinstance(outcome, NotFoundError):
                 # A task names its inputs by id, so one of them can be deleted
                 # between the enqueue and this claim. The task is canceled and
                 # left out of the batch, which drains its job the same way any
@@ -254,18 +256,18 @@ class TaskService:
                     task, partial(Task.cancel, now=now)
                 )
                 continue
-            except IncompatiblePluginVersion as exc:
+            if isinstance(outcome, IncompatiblePluginVersion):
                 # The stored version stays readable. Fail the task so the
                 # caller sees why it cannot run, and leave it out of the batch.
                 await self._transitions.apply_status(
                     task,
-                    partial(Task.fail, error=str(exc), result=None, now=now),
+                    partial(Task.fail, error=str(outcome), result=None, now=now),
                 )
                 continue
             results.append(
                 ClaimedTask(
                     task=task,
-                    spec=spec,
+                    spec=outcome,
                     job_owner_id=owners[task.job_id].owner_id,
                 )
             )

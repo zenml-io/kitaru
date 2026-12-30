@@ -14,6 +14,7 @@
 """Agent version repository interface."""
 
 import uuid
+from collections.abc import Sequence
 from typing import Protocol
 
 from kitaru.server.application.models.agent_version import AgentVersionFilter
@@ -67,6 +68,20 @@ class AgentVersionRepository(Protocol):
 
         Returns:
             Stored agent version.
+        """
+        ...
+
+    async def get_many_runnable(
+        self, agent_version_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, AgentVersion]:
+        """Bulk-load agent versions whose agents are not deleted.
+
+        Args:
+            agent_version_ids: Ids of the agent versions to load.
+
+        Returns:
+            Stored runnable agent versions keyed by id, missing ids and
+            versions of deleted agents omitted.
         """
         ...
 

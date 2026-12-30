@@ -17,6 +17,7 @@ import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 
 import pytest
+from sqlalchemy.exc import MultipleResultsFound
 
 from conftest import pg_session_with_engine, postgres_available
 from kitaru.api_models.v1.filter import FilterOp
@@ -376,3 +377,33 @@ async def test_exists_for_replay_config(setup: Setup) -> None:
         )
     )
     assert await repository.exists_for_replay_config(config_id) is True
+
+
+async def test_get_many_by_result_session_ids_raises_on_duplicates(
+    setup: Setup,
+) -> None:
+    """Raise MultipleResultsFound when two replays share a result session id."""
+    repository, owner_id, make_job_id, make_config_id, make_session_id = setup
+    config_id = await make_config_id()
+    shared_result_session_id = await make_session_id()
+    await repository.create(
+        Replay(
+            owner_id=owner_id,
+            job_id=await make_job_id(),
+            replay_config_id=config_id,
+            baseline_session_id=await make_session_id(),
+            result_session_id=shared_result_session_id,
+        )
+    )
+    await repository.create(
+        Replay(
+            owner_id=owner_id,
+            job_id=await make_job_id(),
+            replay_config_id=config_id,
+            baseline_session_id=await make_session_id(),
+            result_session_id=shared_result_session_id,
+        )
+    )
+
+    with pytest.raises(MultipleResultsFound):
+        await repository.get_many_by_result_session_ids([shared_result_session_id])

@@ -114,7 +114,7 @@ class TaskTransitions:
         stored = await self._write_transition(task, transition)
         if not stored.terminal:
             return stored
-        job = await self.advance_job(stored.job_id)
+        job = await self.advance_job(stored.job_id, triggering_task=stored)
         await self._track_task_terminal(stored, job)
         return stored
 
@@ -143,28 +143,32 @@ class TaskTransitions:
             )
         return stored
 
-    async def start_job(self, job_id: uuid.UUID) -> None:
-        """Move a pending job to running, leaving an already started job alone.
+    async def start_jobs(self, job_ids: Sequence[uuid.UUID]) -> None:
+        """Move every pending job among the ids to running in one batch.
+
+        Locks pending job rows in ascending id order so this transaction
+        matches the lock order the cancellation path takes. Missing or
+        already-started jobs are skipped.
 
         Args:
-            job_id: Id of the job.
-
-        Raises:
-            JobNotFound: No job has this id.
+            job_ids: Ids of the jobs to start.
         """
-        job = await self._jobs.get(job_id, exclusive=True)
-        if job.status is not JobStatus.PENDING:
+        if not job_ids:
             return
-        job.start(datetime.now(UTC))
-        await self._jobs.update(job)
+        await self._jobs.start_pending(sorted(set(job_ids)), datetime.now(UTC))
 
-    async def advance_job(self, job_id: uuid.UUID) -> Job:
+    async def advance_job(
+        self, job_id: uuid.UUID, *, triggering_task: Task | None = None
+    ) -> Job:
         """Stamp an abort failure on the job and settle it once its tasks drain.
 
         Locks the job row and no task row.
 
         Args:
             job_id: Id of the job.
+            triggering_task: Terminal task whose transition triggered this
+                check, when known. Avoids hydrating every sibling task while
+                non-terminal tasks remain.
 
         Raises:
             JobNotFound: No job has this id.
@@ -173,8 +177,23 @@ class TaskTransitions:
             Loaded job, settled if this call drained its tasks.
         """
         job = await self._jobs.get(job_id, exclusive=True)
-        # Read the tasks after the job row lock to prevent race conditions
-        # during concurrent task settlements.
+        if job.settled:
+            return job
+        # Check live tasks after acquiring the job row lock so concurrent task
+        # settlements serialize on the lock and see committed terminal states.
+        if await self._tasks.has_non_terminal(job_id):
+            if triggering_task is not None:
+                if (
+                    job.cancel_requested_at is None
+                    and triggering_task.counted_hard_failure
+                    and triggering_task.on_failure is TaskOnFailure.ABORT
+                ):
+                    job.request_cancel(datetime.now(UTC))
+                    await self._jobs.update(job)
+                return job
+            tasks = await self._tasks.list_by_job(job_id)
+            await self._request_cancel_on_abort(job, tasks)
+            return job
         tasks = await self._tasks.list_by_job(job_id)
         await self._request_cancel_on_abort(job, tasks)
         return await self._settle_drained_job(job, tasks)

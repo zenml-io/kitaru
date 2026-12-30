@@ -304,6 +304,24 @@ class FakeConnectionRepository:
             raise ConnectionNotFound(connection_id)
         return connection.model_copy()
 
+    async def get_many(
+        self, connection_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, Connection]:
+        """Bulk-load connections by id, keyed by id, missing ids omitted.
+
+        Args:
+            connection_ids: Ids of the connections to load.
+
+        Returns:
+            Stored connections keyed by id.
+        """
+        wanted = set(connection_ids)
+        return {
+            connection_id: connection.model_copy()
+            for connection_id, connection in self._connections.items()
+            if connection_id in wanted
+        }
+
     async def get_default(self, provider: str) -> Connection | None:
         """Load the default connection of a provider, if any.
 
@@ -657,6 +675,29 @@ class FakeAgentVersionRepository:
         if agent is None or agent.deleted_at is not None:
             raise AgentNotFound(agent_version.agent_id)
         return agent_version
+
+    async def get_many_runnable(
+        self, agent_version_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, AgentVersion]:
+        """Bulk-load agent versions whose agents are not deleted.
+
+        Args:
+            agent_version_ids: Ids of the agent versions to load.
+
+        Returns:
+            Stored runnable agent versions keyed by id, missing ids and
+            versions of deleted agents omitted.
+        """
+        result: dict[uuid.UUID, AgentVersion] = {}
+        for version_id in set(agent_version_ids):
+            version = self._versions.get(version_id)
+            if version is None:
+                continue
+            agent = self._agents._agents.get(version.agent_id)
+            if agent is None or agent.deleted_at is not None:
+                continue
+            result[version_id] = version.model_copy()
+        return result
 
     async def get_agent_id(self, agent_version_id: uuid.UUID) -> uuid.UUID:
         """Load the id of the agent a version belongs to.
