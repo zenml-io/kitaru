@@ -13,6 +13,8 @@
 #  limitations under the License.
 """Every reversible migration survives an upgrade, downgrade, upgrade cycle."""
 
+import asyncio
+
 import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -86,4 +88,48 @@ async def test_migrate_database_bootstraps_and_stamps_empty_database() -> None:
         ]
     finally:
         await engine.dispose()
+        await drop_test_database(settings)
+
+
+async def test_migrate_database_rolls_back_tables_if_stamp_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Leave the database empty when stamping fails during bootstrap."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    settings = db_settings()
+    await DatabaseService.create_db(settings)
+    engine = create_async_engine(DatabaseService.generate_database_uri(settings))
+    try:
+        alembic = Alembic(engine)
+
+        def fail_stamp(*_args: object, **_kwargs: object) -> list[object]:
+            raise RuntimeError("stamp boom")
+
+        monkeypatch.setattr(alembic.script_directory, "_stamp_revs", fail_stamp)
+        with pytest.raises(RuntimeError, match="stamp boom"):
+            await alembic.migrate_database()
+        assert await alembic.db_is_empty() is True
+    finally:
+        await engine.dispose()
+        await drop_test_database(settings)
+
+
+async def test_migrate_database_serializes_concurrent_bootstrap() -> None:
+    """Serialize two replicas bootstrapping an empty database concurrently."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    settings = db_settings()
+    await DatabaseService.create_db(settings)
+    engine_a = create_async_engine(DatabaseService.generate_database_uri(settings))
+    engine_b = create_async_engine(DatabaseService.generate_database_uri(settings))
+    try:
+        alembic_a = Alembic(engine_a)
+        alembic_b = Alembic(engine_b)
+        await asyncio.gather(alembic_a.migrate_database(), alembic_b.migrate_database())
+        head = alembic_a.script_directory.get_current_head()
+        assert await alembic_a.current_revisions() == [head]
+    finally:
+        await engine_a.dispose()
+        await engine_b.dispose()
         await drop_test_database(settings)

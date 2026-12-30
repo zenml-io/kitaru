@@ -33,6 +33,9 @@ from kitaru.server.adapters.db.orm.base import Base
 
 logger = logging.getLogger(__name__)
 
+# Fixed int64 key for PostgreSQL pg_advisory_lock serializing concurrent startups.
+_MIGRATION_ADVISORY_LOCK_KEY = 0x6B69746172750001
+
 exclude_tables: list[str] = []
 
 _RevIdType = str | Sequence[str]
@@ -221,10 +224,28 @@ class Alembic:
     async def migrate_database(self) -> None:
         """Bring the database schema to the latest revision.
 
+        Serializes concurrent callers via a PostgreSQL advisory lock so two
+        starting replicas cannot race during empty-database bootstrap.
+
         Raises:
             RuntimeError: More than one revision is stamped, or the database
                 is non-empty without an Alembic revision stamp.
         """
+        async with self.engine.connect() as lock_conn:
+            await lock_conn.execute(
+                sqlalchemy.text("SELECT pg_advisory_lock(:key)"),
+                {"key": _MIGRATION_ADVISORY_LOCK_KEY},
+            )
+            try:
+                await self._migrate_database_unlocked()
+            finally:
+                await lock_conn.execute(
+                    sqlalchemy.text("SELECT pg_advisory_unlock(:key)"),
+                    {"key": _MIGRATION_ADVISORY_LOCK_KEY},
+                )
+
+    async def _migrate_database_unlocked(self) -> None:
+        """Inspect and migrate the schema while holding the migration lock."""
         revisions = await self.current_revisions()
         if len(revisions) >= 1:
             if len(revisions) > 1:

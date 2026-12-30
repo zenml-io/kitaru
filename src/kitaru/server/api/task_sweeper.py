@@ -68,18 +68,19 @@ async def _run_transaction(
     Returns:
         Result of the body, or ``None`` when it failed.
     """
+    result: T | None = None
     async for session in database.get_async_session():
         try:
             body_result = await body(session)
             await session.commit()
-            return body_result
+            result = body_result
         except Exception as exc:
             await session.rollback()
             if isinstance(exc, DBAPIError) and is_lock_not_available(exc):
                 logger.debug("Sweep unit %s skipped a contended row.", label)
             else:
                 logger.warning("Sweep unit %s failed: %s", label, exc)
-    return None
+    return result
 
 
 async def _run_unit(
