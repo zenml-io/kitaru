@@ -14,94 +14,34 @@
 """PydanticAI adapter tests for history ignore_args and redacted fail previews."""
 
 import uuid
-from datetime import UTC, datetime
-from typing import Any, ClassVar
+from typing import Any
 
 import pytest
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-import kitaru_pydantic_ai.capability as capability_module
 from kitaru.api_models.v1.replay import (
-    BaselineEvaluationMode,
-    ReplayResponse,
-    ReplayStatus,
     ToolLookupMatch,
-    ToolLookupRequest,
     ToolLookupResponse,
 )
 from kitaru.api_models.v1.replay_config import (
     HistoryConfig,
     HistoryScope,
     StaticConfig,
-    ToolPolicy,
     ToolPolicyOnMiss,
 )
-from kitaru.api_models.v1.session import (
-    SessionCreateRequest,
-    SessionUpdateRequest,
-)
-from kitaru.api_models.v1.session_node import NodeStatus, SessionNodeBatchRequest
+from kitaru.api_models.v1.session_node import NodeStatus
 from kitaru.cache_keys import compute_tool_cache_key
 from kitaru_pydantic_ai import KitaruAgent, ToolPolicyMissError
 
-
-class _FakeSessions:
-    def __init__(self, session_id: uuid.UUID) -> None:
-        self._session_id = session_id
-        self.ingested_batches: list[SessionNodeBatchRequest] = []
-        self.updates: list[SessionUpdateRequest] = []
-
-    async def create(self, request: SessionCreateRequest) -> Any:
-        del request
-        return type("_Session", (), {"id": self._session_id})()
-
-    async def ingest_nodes(
-        self, session_id: uuid.UUID, batch: SessionNodeBatchRequest
-    ) -> list[Any]:
-        del session_id
-        self.ingested_batches.append(batch)
-        return []
-
-    async def update(
-        self, session_id: uuid.UUID, request: SessionUpdateRequest
-    ) -> None:
-        del session_id
-        self.updates.append(request)
+from ._helpers import FakeClient as _FakeClient
+from ._helpers import install_fake_client, nodes, replay_spec
 
 
-class _FakeReplays:
-    def __init__(self, replay: ReplayResponse, response: ToolLookupResponse) -> None:
-        self._replay = replay
-        self._response = response
-        self.lookups: list[tuple[uuid.UUID, ToolLookupRequest]] = []
-
-    async def get(self, replay_id: uuid.UUID) -> ReplayResponse:
-        del replay_id
-        return self._replay
-
-    async def tool_lookup(
-        self, replay_id: uuid.UUID, request: ToolLookupRequest
-    ) -> ToolLookupResponse:
-        self.lookups.append((replay_id, request))
-        return self._response
-
-
-class _FakeClient:
-    instances: ClassVar[list["_FakeClient"]] = []
-    next_replay: ClassVar[ReplayResponse | None] = None
-    next_lookup_response: ClassVar[ToolLookupResponse] = ToolLookupResponse(match=None)
-
-    def __init__(self, **kwargs: Any) -> None:
-        del kwargs
-        assert self.next_replay is not None
-        self.sessions = _FakeSessions(uuid.uuid4())
-        self.replays = _FakeReplays(self.next_replay, self.next_lookup_response)
-        self.instances.append(self)
-
-    async def close(self) -> None:
-        return None
+@pytest.fixture(autouse=True)
+def _fake_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_fake_client(monkeypatch)
 
 
 def _install_replay(
@@ -109,29 +49,10 @@ def _install_replay(
     policy: Any,
     lookup_response: ToolLookupResponse | None = None,
 ) -> None:
-    now = datetime.now(UTC)
-    replay = ReplayResponse(
-        id=uuid.uuid4(),
-        job_id=uuid.uuid4(),
-        experiment_run_id=None,
-        baseline_session_id=uuid.uuid4(),
-        result_session_id=None,
-        override=None,
-        tool_policy=ToolPolicy(default=policy, tools={}),
-        evaluators=[],
-        evaluate_baselines=False,
-        baseline_evaluation_mode=BaselineEvaluationMode.NONE,
-        status=ReplayStatus.PENDING,
-        error=None,
-        created=now,
-        updated=now,
-    )
-    _FakeClient.instances.clear()
-    _FakeClient.next_replay = replay
+    spec = replay_spec(policy)
+    _FakeClient.next_fixture = spec
     _FakeClient.next_lookup_response = lookup_response or ToolLookupResponse(match=None)
-    monkeypatch.setattr(capability_module, "KitaruAPIClient", _FakeClient)
-    monkeypatch.setenv("KITARU_REPLAY_ID", str(replay.id))
-    monkeypatch.delenv("KITARU_TASK_ID", raising=False)
+    monkeypatch.setenv("KITARU_REPLAY_ID", str(spec.replay.id))
 
 
 def _weather_agent(real_calls: list[dict[str, Any]]) -> Agent[None, str]:
@@ -229,17 +150,12 @@ async def test_history_fail_miss_redacts_secrets_in_error_and_persisted_nodes(
     assert "dummy-credential-value" not in error_text
 
     client = _FakeClient.instances[0]
-    persisted_errors = [
-        node.error
-        for batch in client.sessions.ingested_batches
-        for node in batch.nodes
-        if node.error
-    ]
+    persisted_errors = [node.error for node in nodes(client) if node.error]
     assert persisted_errors
     assert all("dummy-credential-value" not in text for text in persisted_errors)
     assert all(
         "dummy-credential-value" not in (update.error or "")
-        for update in client.sessions.updates
+        for _, update in client.sessions.updated
     )
 
 

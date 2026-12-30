@@ -572,7 +572,7 @@ def _build_tree(
     parents = {
         node.external_id: parent
         for node, parent in nodes_with_parents
-        if node.external_id is not None and parent in by_id
+        if parent in by_id
     }
     depths: dict[str, int] = {}
     for node_id in parents:
@@ -607,11 +607,10 @@ def _build_tree(
     return roots
 
 
-def _node(span: dict[str, Any], trace_id: str) -> tuple[ImportedNode, str | None]:
+def _node(
+    span: dict[str, Any], trace_id: str, span_id: str
+) -> tuple[ImportedNode, str | None]:
     """Normalize one Phoenix span and its parent identity."""
-    span_id = _span_id(span)
-    if not span_id:
-        raise InvalidImport("Phoenix span lacks trace_id or span_id")
     raw_attributes = _attributes(span)
     node_type, tool_name = _node_type(span, raw_attributes)
     status = _node_status(span)
@@ -791,6 +790,7 @@ class PhoenixTraceImporter:
         """Normalize one Phoenix trace."""
         if not spans:
             raise InvalidImport("Phoenix trace contains no spans")
+        validated: list[tuple[dict[str, Any], str]] = []
         for span in spans:
             span_trace_id = _trace_id(span)
             if span_trace_id and span_trace_id != trace_id:
@@ -798,18 +798,24 @@ class PhoenixTraceImporter:
                     f"Phoenix trace '{trace_id}' contains span from trace "
                     f"'{span_trace_id}'"
                 )
-            if not _span_id(span):
+            span_id = _span_id(span)
+            if not span_id:
                 raise InvalidImport("Phoenix span lacks trace_id or span_id")
+            validated.append((span, span_id))
 
         source_instance = _get_source_instance(spans, trace_metadata, params)
-        ordered = sorted(
-            spans,
-            key=lambda span: (
-                _datetime(span.get("start_time")) or datetime.min.replace(tzinfo=UTC),
-                _span_id(span) or "",
+        ordered_pairs = sorted(
+            validated,
+            key=lambda item: (
+                _datetime(item[0].get("start_time"))
+                or datetime.min.replace(tzinfo=UTC),
+                item[1],
             ),
         )
-        nodes_with_parents = [_node(span, trace_id) for span in ordered]
+        ordered = [span for span, _ in ordered_pairs]
+        nodes_with_parents = [
+            _node(span, trace_id, span_id) for span, span_id in ordered_pairs
+        ]
         node_ids = {node.external_id for node, _ in nodes_with_parents}
         root_indexes = [
             index

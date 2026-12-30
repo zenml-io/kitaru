@@ -81,15 +81,6 @@ def _get_retry_after(exc: Exception) -> float | None:
     return _parse_retry_after(exc.response.headers.get("Retry-After"))
 
 
-def _get_query_client() -> AsyncLogfireQueryClient:
-    """Build a Query API client from the read token in the environment.
-
-    Returns:
-        Query API client.
-    """
-    return AsyncLogfireQueryClient(get_required_env("LOGFIRE_READ_TOKEN"))
-
-
 @asynccontextmanager
 async def _open_http_client(read_token: str) -> AsyncGenerator[httpx.AsyncClient, None]:
     """Open an HTTP client for the Query API region of a read token.
@@ -133,7 +124,9 @@ async def wait_for_trace(trace_id: str, min_timestamp: datetime) -> None:
     # an end timestamp, and the row count is stable across two
     # consecutive polls.
     previous_count: int | None = None
-    async with _get_query_client() as client:
+    async with AsyncLogfireQueryClient(
+        get_required_env("LOGFIRE_READ_TOKEN")
+    ) as client:
         while True:
             results = await client.query_json_rows(sql, min_timestamp=min_timestamp)
             rows = results["rows"]

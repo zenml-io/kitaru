@@ -339,18 +339,12 @@ def test_real_deep_agent_factory_runs_through_runner(
 ) -> None:
     from deepagents import create_deep_agent
     from langchain.agents import create_agent
-    from langchain_core.language_models.fake_chat_models import (
-        FakeMessagesListChatModel,
-    )
     from langchain_core.messages import AIMessage
     from langchain_core.tools import tool
 
     from kitaru_langgraph import KitaruGraphRunner
 
-    class ToolCallingFakeModel(FakeMessagesListChatModel):
-        # The stock fake rejects bind_tools, which every agent factory calls.
-        def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
-            return self
+    from .fixtures import ToolCallingFakeModel
 
     @tool
     def add(a: int, b: int) -> int:

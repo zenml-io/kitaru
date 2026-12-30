@@ -21,13 +21,15 @@ import pytest
 
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.session_node import NodeType
-from kitaru.task.importer import ImportedNode, ImportedSession, ImportFailure
+from kitaru.task.importer import ImportedSession, ImportFailure
 from kitaru_braintrust_importer.importer import (
     BraintrustProjectLogImporter,
     InvalidImport,
     importer,
     parse,
 )
+
+from ._helpers import flatten
 
 
 def params(
@@ -52,11 +54,6 @@ def sessions(
         )
         if isinstance(item, ImportedSession)
     ]
-
-
-def flatten(nodes: list[ImportedNode]) -> list[ImportedNode]:
-    """Flatten imported nodes depth-first for assertions."""
-    return [node for root in nodes for node in (root, *flatten(root.children))]
 
 
 def event(

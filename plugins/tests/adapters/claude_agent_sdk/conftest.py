@@ -4,14 +4,20 @@
 """Provider-free Kitaru client fixtures for Claude adapter tests."""
 
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
+from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, SdkMcpTool
 
 import kitaru_claude_agent_sdk.recording as recording_module
+import kitaru_claude_agent_sdk.runner as runner_module
+from kitaru.api_models.v1.replay import ReplayResponse
 from kitaru.api_models.v1.task import AgentTaskDetails
+from kitaru.client import KitaruAPIClient
+from kitaru_claude_agent_sdk import KitaruClaudeRunner
+from kitaru_claude_agent_sdk.recording import InvocationRecorder
 
 
 class FakeSessions:
@@ -91,3 +97,71 @@ def isolate_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def nodes(client: FakeClient) -> list[Any]:
     """Flatten all persisted node batches."""
     return [node for _, batch in client.sessions.node_batches for node in batch.nodes]
+
+
+def terminal_result() -> ResultMessage:
+    """Build a minimal successful ResultMessage for replay tests."""
+    return ResultMessage(
+        subtype="success",
+        duration_ms=1,
+        duration_api_ms=1,
+        is_error=False,
+        num_turns=1,
+        session_id="session-1",
+        total_cost_usd=0,
+        usage={},
+        result="done",
+        uuid="result-1",
+    )
+
+
+async def start_recorder(
+    client: FakeClient, prompt: str = "hello"
+) -> InvocationRecorder:
+    """Start an InvocationRecorder backed by a fake client."""
+    return await InvocationRecorder.start(
+        client=cast(KitaruAPIClient, client),
+        inputs=prompt,
+        agent_id=uuid.uuid4(),
+        agent_version_id=None,
+        session_name=None,
+        replay=False,
+        safe_options={"model": "claude-test", "permission_mode": "default"},
+    )
+
+
+async def bind_replay_tools(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    replay: ReplayResponse,
+    servers: list[Any],
+    client: FakeClient | None = None,
+    options: ClaudeAgentOptions | None = None,
+) -> tuple[list[SdkMcpTool[Any]], FakeClient, ClaudeAgentOptions]:
+    """Bind replayable SDK MCP servers through KitaruClaudeRunner."""
+    active_client = client or FakeClient()
+    active_client.replay = replay
+    monkeypatch.setattr(
+        runner_module.recording_module, "KitaruAPIClient", lambda: active_client
+    )
+    monkeypatch.setenv("KITARU_REPLAY_ID", str(replay.id))
+    captured_tools: list[SdkMcpTool[Any]] = []
+
+    def fake_server_factory(**kwargs: Any) -> dict[str, Any]:
+        captured_tools.extend(kwargs["tools"])
+        return {"type": "sdk", "name": kwargs["name"], "instance": object()}
+
+    async def fake_query(**_: Any) -> AsyncIterator[ResultMessage]:
+        yield terminal_result()
+
+    monkeypatch.setattr(runner_module, "create_sdk_mcp_server", fake_server_factory)
+    monkeypatch.setattr(runner_module, "sdk_query", fake_query)
+    supplied_options = options or ClaudeAgentOptions(tools=[])
+    await anext(
+        KitaruClaudeRunner(agent_id=uuid.uuid4()).query(
+            prompt="hello",
+            options=supplied_options,
+            replayable_servers=servers,
+        )
+    )
+    return captured_tools, active_client, supplied_options

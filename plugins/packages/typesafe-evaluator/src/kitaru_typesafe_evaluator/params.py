@@ -13,9 +13,10 @@
 #  permissions and limitations under the License.
 """Params accepted by the judge evaluator."""
 
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from typesafe_sdk import ChoiceModel, NoulModel, ScoreModel
 
 from kitaru.api_models.v1.evaluation import EvaluationName
 
@@ -31,10 +32,6 @@ class _Question(BaseModel):
 
     instructions: str = Field(min_length=1)
 
-    def to_wire(self) -> dict[str, Any]:
-        """Build the question object jev receives."""
-        return self.model_dump(include={"type", "instructions", "criteria"})
-
 
 class NoulQuestion(_Question):
     """Yes/no question answered with the probability of yes."""
@@ -42,6 +39,10 @@ class NoulQuestion(_Question):
     type: Literal["noul"]
     pass_when: Literal["yes", "no"] | None = None
     decisive_at: float = Field(default=0.8, gt=0.5, le=1.0)
+
+    def to_wire(self) -> NoulModel:
+        """Build the question object jev receives."""
+        return {"type": self.type, "instructions": self.instructions}
 
 
 class ChoiceQuestion(_Question):
@@ -60,12 +61,28 @@ class ChoiceQuestion(_Question):
             )
         return self
 
+    def to_wire(self) -> ChoiceModel:
+        """Build the question object jev receives."""
+        return {
+            "type": self.type,
+            "instructions": self.instructions,
+            "criteria": dict(self.criteria),
+        }
+
 
 class ScoreQuestion(_Question):
     """Question answered with a position on ordered levels."""
 
     type: Literal["score"]
     criteria: list[str] = Field(min_length=2, max_length=MAX_SCORE_LEVELS)
+
+    def to_wire(self) -> ScoreModel:
+        """Build the question object jev receives."""
+        return {
+            "type": self.type,
+            "instructions": self.instructions,
+            "criteria": list(self.criteria),
+        }
 
 
 Question = Annotated[

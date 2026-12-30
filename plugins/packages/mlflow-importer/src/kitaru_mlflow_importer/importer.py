@@ -70,14 +70,6 @@ class InvalidImport(ValueError):
     """Raised when an MLflow payload cannot be normalized."""
 
 
-@dataclass(frozen=True, slots=True)
-class _TextMatch:
-    """Text selected from a provider payload."""
-
-    selector: str
-    text: str
-
-
 @dataclass(slots=True)
 class _Span:
     """One decoded MLflow span."""
@@ -537,13 +529,12 @@ def _content_match(
     depth: int = 0,
     *,
     visible_output_only: bool = False,
-) -> _TextMatch | None:
-    """Return one scalar text value and its selector."""
+) -> str | None:
+    """Return one scalar text value's selector."""
     if depth > 8:
         return None
     if isinstance(value, str):
-        text = value.strip()
-        return _TextMatch(selector, text) if text else None
+        return selector if value.strip() else None
     if isinstance(value, list):
         matches = [
             match
@@ -593,8 +584,8 @@ def _message_matches(
     depth: int = 0,
     *,
     visible_output_only: bool = False,
-) -> list[_TextMatch]:
-    """Return text matches for one nested message role."""
+) -> list[str]:
+    """Return text selectors for one nested message role."""
     if depth > 12:
         return []
     if isinstance(value, list):
@@ -622,7 +613,7 @@ def _message_matches(
                 )
             ):
                 return [match]
-    matches: list[_TextMatch] = []
+    matches: list[str] = []
     for key, child in value.items():
         matches.extend(
             _message_matches(
@@ -636,51 +627,30 @@ def _message_matches(
     return matches
 
 
-def _input_text_selector(value: Any) -> str | None:
-    """Return the primary user input selector."""
-    messages = _message_matches(value, "user")
+def _get_text_selector(
+    value: Any,
+    role: str,
+    fallback_keys: tuple[str, ...],
+    *,
+    allow_root_string: bool = True,
+    visible_output_only: bool = False,
+) -> str | None:
+    """Return the primary text selector for one message role."""
+    messages = _message_matches(value, role, visible_output_only=visible_output_only)
     if messages:
-        return messages[-1].selector
-    if isinstance(value, str):
+        return messages[-1]
+    if allow_root_string and isinstance(value, str):
         return "" if value.strip() else None
     if isinstance(value, dict):
-        for key in ("prompt", "query", "question", "input", "user_input", "message"):
-            if key in value and (
-                match := _content_match(value[key], _child_selector("", key))
-            ):
-                return match.selector
-    return None
-
-
-def _output_text_selector(value: Any) -> str | None:
-    """Return the primary assistant output selector."""
-    messages = _message_matches(value, "assistant", visible_output_only=True)
-    if messages:
-        return messages[-1].selector
-    if isinstance(value, str):
-        return "" if value.strip() else None
-    if isinstance(value, dict):
-        for key in ("answer", "result", "response", "output", "text", "content"):
+        for key in fallback_keys:
             if key in value and (
                 match := _content_match(
-                    value[key], _child_selector("", key), visible_output_only=True
+                    value[key],
+                    _child_selector("", key),
+                    visible_output_only=visible_output_only,
                 )
             ):
-                return match.selector
-    return None
-
-
-def _system_prompt_selector(value: Any) -> str | None:
-    """Return the latest system prompt selector."""
-    messages = _message_matches(value, "system")
-    if messages:
-        return messages[-1].selector
-    if isinstance(value, dict):
-        for key in ("system", "system_prompt", "instructions"):
-            if key in value and (
-                match := _content_match(value[key], _child_selector("", key))
-            ):
-                return match.selector
+                return match
     return None
 
 
@@ -706,7 +676,7 @@ def _reasoning_selectors(value: Any) -> list[str]:
                         item[key], _child_selector(selector, key), depth + 1
                     )
                 ):
-                    found.append(match.selector)
+                    found.append(match)
                     break
             return
         for key in ("reasoning", "reasoning_content"):
@@ -715,7 +685,7 @@ def _reasoning_selectors(value: Any) -> list[str]:
                     item[key], _child_selector(selector, key), depth + 1
                 )
             ):
-                found.append(match.selector)
+                found.append(match)
         for key, child in item.items():
             _collect(child, _child_selector(selector, key), depth + 1)
 
@@ -889,10 +859,24 @@ def _build_nodes(trace: _Trace, span: _Span) -> _Subtree:
         metadata=metadata,
         children=[subtree.node for subtree in subtrees],
     )
-    node.input_text_selector = _input_text_selector(node.inputs)
-    node.output_text_selector = _output_text_selector(node.outputs)
+    node.input_text_selector = _get_text_selector(
+        node.inputs,
+        "user",
+        ("prompt", "query", "question", "input", "user_input", "message"),
+    )
+    node.output_text_selector = _get_text_selector(
+        node.outputs,
+        "assistant",
+        ("answer", "result", "response", "output", "text", "content"),
+        visible_output_only=True,
+    )
     if node_type is NodeType.LLM_CALL:
-        node.system_prompt_selector = _system_prompt_selector(node.inputs)
+        node.system_prompt_selector = _get_text_selector(
+            node.inputs,
+            "system",
+            ("system", "system_prompt", "instructions"),
+            allow_root_string=False,
+        )
         node.reasoning_selectors = _reasoning_selectors(node.outputs)
     return _Subtree(
         node=node,

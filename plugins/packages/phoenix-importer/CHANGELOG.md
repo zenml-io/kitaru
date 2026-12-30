@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Deduplicate span-fetching retry calls and simplify span ID and tree checks without changing import behavior.
+
 ## 0.5.0 - 2026-11-25
 
 - Normalize OpenInference messages and tool calls, preserve message text, and populate prompt, reply, system prompt, and visible reasoning selectors for readable imported model calls.

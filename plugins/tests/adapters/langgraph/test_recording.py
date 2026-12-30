@@ -8,7 +8,6 @@ import pytest
 from deepagents import create_deep_agent
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelCallLimitMiddleware
-from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, LLMResult
 from langchain_core.runnables import RunnableConfig, RunnableLambda
@@ -22,12 +21,7 @@ from kitaru_langgraph.callbacks import AsyncKitaruCallback
 from kitaru_langgraph.capture import CapturePolicy
 from kitaru_langgraph.recording import ROOT_EXTERNAL_ID, InvocationRecorder
 
-
-class ToolCallingFakeModel(FakeMessagesListChatModel):
-    """Allow the agent factory to bind tools to a deterministic fake model."""
-
-    def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
-        return self
+from .fixtures import ToolCallingFakeModel
 
 
 def _make_agent_runner() -> KitaruGraphRunner[Any, Any]:

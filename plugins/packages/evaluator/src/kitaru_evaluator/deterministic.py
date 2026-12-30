@@ -43,10 +43,8 @@ _JSON_TYPES = {"null", "boolean", "number", "integer", "string", "array", "objec
 _WORKFLOW_MODES = {"exact_order", "in_order", "contains_all", "exact_set"}
 
 
-def _token_fields(tokens: Any) -> Any:
+def _token_fields(tokens: Any) -> dict[str, int | None]:
     """Select the token fields used by the evaluator bundles."""
-    if tokens is None:
-        return None
     return {
         "cached_input_tokens": tokens.cached_input_tokens,
         "input_tokens": tokens.input_tokens,
@@ -88,11 +86,6 @@ def _finding_result(
         format_finding_evidence(findings, explanation),
         max_score=max_score,
     )
-
-
-def _analysis_nodes(view: SessionView) -> list[SessionNodeResponse]:
-    """Return session nodes in their materialized session order."""
-    return list(view.nodes)
 
 
 def _positions(nodes: list[SessionNodeResponse]) -> dict[uuid.UUID, int]:
@@ -201,7 +194,7 @@ def _resource_value(value: Decimal | int | None) -> str:
 
 def session_diagnostics(session: SessionView) -> list[EvaluationResult]:
     """Describe materialized session completeness and internal consistency."""
-    nodes = _analysis_nodes(session)
+    nodes = session.nodes
     positions = _positions(nodes)
     ordered = [node.id for node in session.nodes] == sorted(
         node.id for node in session.nodes
@@ -481,26 +474,20 @@ def output_contract(
             )
         )
     if type_requirements is not None:
-        mismatches: list[dict[str, str]] = []
+        mismatches = 0
         if output_available:
-            for path, expected_type in sorted(type_requirements.items()):
+            for path, expected_type in type_requirements.items():
                 found, value = resolve_pointer(normalized_output, path)
                 observed_type = _json_type(value) if found else "missing"
                 matches = observed_type == expected_type or (
                     expected_type == "number" and observed_type == "integer"
                 )
                 if not matches:
-                    mismatches.append(
-                        {
-                            "expected": expected_type,
-                            "observed": observed_type,
-                            "path": path,
-                        }
-                    )
+                    mismatches += 1
         results.append(
             _float_result(
                 "type_requirements",
-                len(mismatches) if output_available else 0,
+                mismatches if output_available else 0,
                 "JSON type requirement mismatches at RFC 6901 paths.",
                 max_score=len(type_requirements),
                 passed=(False if mismatches else True if terminal else None)
@@ -513,11 +500,7 @@ def output_contract(
 
 def _tool_calls(session: SessionView) -> list[SessionNodeResponse]:
     """Project tool calls in session order."""
-    return [
-        node
-        for node in _analysis_nodes(session)
-        if node.node_type is NodeType.TOOL_CALL
-    ]
+    return [node for node in session.nodes if node.node_type is NodeType.TOOL_CALL]
 
 
 def _tool_identity(node: SessionNodeResponse) -> tuple[str, str] | None:
@@ -587,7 +570,7 @@ def _cycle_findings(
 def trajectory_signals(session: SessionView) -> list[EvaluationResult]:
     """Describe exact retries, adjacent repetition, and bounded short cycles."""
     calls = _tool_calls(session)
-    positions = _positions(_analysis_nodes(session))
+    positions = _positions(session.nodes)
     identities = [_tool_identity(call) for call in calls]
     repeats: list[dict[str, Any]] = []
     retries: list[dict[str, Any]] = []
@@ -647,7 +630,7 @@ def _is_empty(value: Any) -> bool:
 def tool_health(session: SessionView) -> list[EvaluationResult]:
     """Describe recorded tool failures and result-payload health."""
     calls = _tool_calls(session)
-    positions = _positions(_analysis_nodes(session))
+    positions = _positions(session.nodes)
     failed = [
         {"index": positions[node.id], "tool_name": node.tool_name}
         for node in calls
@@ -726,7 +709,7 @@ def timing_profile(
 ) -> list[EvaluationResult]:
     """Describe wall-clock and node timing evidence without outlier labels."""
     limit = _validate_limit(evidence_limit)
-    nodes = _analysis_nodes(session)
+    nodes = session.nodes
     positions = _positions(nodes)
     intervals: list[tuple[datetime, datetime, SessionNodeResponse, Decimal]] = []
     invalid: list[dict[str, Any]] = []
@@ -887,7 +870,7 @@ def resource_budget(
         raise ValueError("at least one resource ceiling is required")
     results: list[EvaluationResult] = []
     terminal = _is_terminal(session)
-    nodes = _analysis_nodes(session)
+    nodes = session.nodes
     tool_count = sum(node.node_type is NodeType.TOOL_CALL for node in nodes)
     llm_count = sum(node.node_type is NodeType.LLM_CALL for node in nodes)
     node_cost, node_cost_complete = _sum_cost(nodes)
@@ -1068,16 +1051,14 @@ def tool_policy(
             )
         )
     if max_calls_per_tool is not None:
-        violations = [
-            {"count": counts[name], "maximum": maximum, "tool_name": name}
-            for name, maximum in maximums.items()
-            if counts[name] > maximum
-        ]
-        passed = False if violations else True if complete else None
+        violation_count = sum(
+            counts[name] > maximum for name, maximum in maximums.items()
+        )
+        passed = False if violation_count else True if complete else None
         results.append(
             _float_result(
                 "per_tool_maximums",
-                len(violations),
+                violation_count,
                 "Per-tool call maximum violations.",
                 max_score=len(maximums),
                 passed=passed,
@@ -1090,9 +1071,7 @@ def tool_policy(
 
 def _llm_calls(session: SessionView) -> list[SessionNodeResponse]:
     """Project LLM calls in session order."""
-    return [
-        node for node in _analysis_nodes(session) if node.node_type is NodeType.LLM_CALL
-    ]
+    return [node for node in session.nodes if node.node_type is NodeType.LLM_CALL]
 
 
 def _get_tool_name_coverage(
@@ -1111,7 +1090,7 @@ def _get_tool_name_coverage(
 def llm_call_signals(session: SessionView) -> list[EvaluationResult]:
     """Describe exact LLM call repetition, failures, and metadata coverage."""
     calls = _llm_calls(session)
-    positions = _positions(_analysis_nodes(session))
+    positions = _positions(session.nodes)
     failed = [
         {"index": positions[node.id]}
         for node in calls
@@ -1198,43 +1177,39 @@ def model_policy(
         raise ValueError("at least one model policy rule is required")
     results: list[EvaluationResult] = []
     calls = _llm_calls(session)
-    positions = _positions(_analysis_nodes(session))
     terminal = _is_terminal(session)
     can_pass = terminal and bool(calls)
     if models is not None:
-        violations = [
-            {"index": positions[node.id], "model": node.model}
-            for node in calls
-            if node.model is not None and node.model not in models
-        ]
+        violation_count = sum(
+            node.model is not None and node.model not in models for node in calls
+        )
         complete = can_pass and all(node.model is not None for node in calls)
         results.append(
             _float_result(
                 "allowed_models",
-                len(violations),
+                violation_count,
                 "Calls outside the allowed exact served model names.",
                 max_score=len(calls),
-                passed=False if violations else True if complete else None,
+                passed=False if violation_count else True if complete else None,
             )
         )
     if providers is not None:
-        violations = [
-            {"index": positions[node.id], "provider": node.model_provider}
+        violation_count = sum(
+            node.model_provider is not None and node.model_provider not in providers
             for node in calls
-            if node.model_provider is not None and node.model_provider not in providers
-        ]
+        )
         complete = can_pass and all(node.model_provider is not None for node in calls)
         results.append(
             _float_result(
                 "allowed_providers",
-                len(violations),
+                violation_count,
                 "Calls outside the allowed exact provider names.",
                 max_score=len(calls),
-                passed=False if violations else True if complete else None,
+                passed=False if violation_count else True if complete else None,
             )
         )
     if require_requested_model_match:
-        mismatches = find_model_name_differences(calls, positions)
+        mismatches = find_model_name_differences(calls, _positions(session.nodes))
         complete = can_pass and all(
             node.requested_model is not None and node.model is not None
             for node in calls

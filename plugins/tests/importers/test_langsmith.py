@@ -22,7 +22,7 @@ import pytest
 from kitaru.api_models.v1.imports import ImportFailure
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
-from kitaru.task.importer import ImportedNode, ImportedSession
+from kitaru.task.importer import ImportedSession
 from kitaru_langsmith_importer.importer import (
     InvalidImport,
     LangSmithRunImporter,
@@ -30,10 +30,7 @@ from kitaru_langsmith_importer.importer import (
     parse,
 )
 
-
-def jsonl(*records: dict[str, Any]) -> bytes:
-    """Encode run records as JSONL."""
-    return b"\n".join(json.dumps(record).encode() for record in records)
+from ._helpers import flatten, jsonl
 
 
 def run(
@@ -81,22 +78,6 @@ def sessions(
         for item in LangSmithRunImporter().parse(content, params or {})
         if isinstance(item, ImportedSession)
     ]
-
-
-def failures(
-    content: bytes, params: dict[str, Any] | None = None
-) -> list[ImportFailure]:
-    """Return isolated failures from one payload."""
-    return [
-        item
-        for item in LangSmithRunImporter().parse(content, params or {})
-        if isinstance(item, ImportFailure)
-    ]
-
-
-def flatten(nodes: list[ImportedNode]) -> list[ImportedNode]:
-    """Flatten imported nodes depth-first."""
-    return [node for root in nodes for node in (root, *flatten(root.children))]
 
 
 def test_importer_instance_parse_matches_module_parse() -> None:
@@ -449,7 +430,8 @@ def test_project_name_alias_preserves_identity_precedence(
 
 def test_missing_project_identity_explains_import_params() -> None:
     """Include a copyable remedy when the export omits its project identity."""
-    [failure] = failures(jsonl(run("root", "trace", project_id=None)))
+    [failure] = list(parse(jsonl(run("root", "trace", project_id=None)), {}))
+    assert isinstance(failure, ImportFailure)
 
     assert '--params \'{"source_instance":"my-project"}\'' in failure.error
     assert "project_name" in failure.error

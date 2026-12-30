@@ -3,8 +3,7 @@
 import asyncio
 import json
 import traceback
-from collections.abc import Sequence
-from typing import Any, Literal, NoReturn, overload
+from typing import Any, Literal, NoReturn
 
 import pytest
 from hypothesis import given
@@ -20,6 +19,8 @@ from kitaru_langgraph.codec import (
     decode_tool_outcome,
     encode_tool_outcome,
 )
+
+from .fixtures import TrackingSequence
 
 
 def _assert_same_nested_types(actual: Any, expected: Any) -> None:
@@ -355,25 +356,6 @@ def test_cyclic_command_state_is_lossy_instead_of_recursing() -> None:
 
 
 def test_pre_encoding_reads_only_one_item_past_nested_collection_limit() -> None:
-    class TrackingSequence(Sequence[int]):
-        def __init__(self) -> None:
-            self.accessed: list[int] = []
-
-        def __len__(self) -> int:
-            return 1_000_000
-
-        @overload
-        def __getitem__(self, index: int) -> int: ...
-
-        @overload
-        def __getitem__(self, index: slice) -> Sequence[int]: ...
-
-        def __getitem__(self, index: int | slice) -> int | Sequence[int]:
-            if isinstance(index, slice):
-                return []
-            self.accessed.append(index)
-            return index
-
     values = TrackingSequence()
 
     envelope = encode_tool_outcome(
@@ -387,25 +369,6 @@ def test_pre_encoding_reads_only_one_item_past_nested_collection_limit() -> None
 
 
 def test_pre_encoding_field_limit_bounds_nested_collection_work() -> None:
-    class TrackingSequence(Sequence[int]):
-        def __init__(self) -> None:
-            self.accessed: list[int] = []
-
-        def __len__(self) -> int:
-            return 1_000_000
-
-        @overload
-        def __getitem__(self, index: int) -> int: ...
-
-        @overload
-        def __getitem__(self, index: slice) -> Sequence[int]: ...
-
-        def __getitem__(self, index: int | slice) -> int | Sequence[int]:
-            if isinstance(index, slice):
-                return []
-            self.accessed.append(index)
-            return index
-
     values = TrackingSequence()
 
     envelope = encode_tool_outcome(

@@ -362,11 +362,6 @@ def _node_status(record: dict[str, Any]) -> NodeStatus:
     return NodeStatus.COMPLETED
 
 
-def _payload(record: dict[str, Any], *names: str) -> Any:
-    """Return the first decoded payload attribute."""
-    return _attribute(record, *names)
-
-
 def _tokens(record: dict[str, Any]) -> TokenUsage | None:
     """Map OpenTelemetry GenAI token attributes."""
     values = (
@@ -664,7 +659,7 @@ class LogfireRecordsImporter:
                 ),
                 default=None,
             )
-            turn_input = _payload(
+            turn_input = _attribute(
                 root,
                 "input",
                 "inputs",
@@ -673,7 +668,7 @@ class LogfireRecordsImporter:
                 "gen_ai.input.messages",
                 "gen_ai.prompt",
             )
-            turn_output = _payload(
+            turn_output = _attribute(
                 root,
                 "output",
                 "outputs",
@@ -706,7 +701,7 @@ class LogfireRecordsImporter:
                         or row.get("message")
                     )
                     error = str(error_value) if error_value else "Logfire span failed"
-                inputs = _payload(
+                inputs = _attribute(
                     row,
                     "input",
                     "inputs",
@@ -717,7 +712,7 @@ class LogfireRecordsImporter:
                     "tool.arguments",
                     "gen_ai.tool.call.arguments",
                 )
-                outputs = _payload(
+                outputs = _attribute(
                     row,
                     "output",
                     "outputs",

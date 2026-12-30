@@ -15,7 +15,6 @@
 
 import json
 import uuid
-from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -23,9 +22,6 @@ import pytest
 from agents import Agent, FunctionTool, RunConfig
 
 from kitaru.api_models.v1.replay import (
-    BaselineEvaluationMode,
-    ReplayResponse,
-    ReplayStatus,
     ToolLookupMatch,
     ToolLookupRequest,
     ToolLookupResponse,
@@ -33,8 +29,6 @@ from kitaru.api_models.v1.replay import (
 from kitaru.api_models.v1.replay_config import (
     HistoryConfig,
     HistoryScope,
-    PassthroughConfig,
-    ToolPolicy,
     ToolPolicyOnMiss,
 )
 from kitaru.api_models.v1.session_node import NodeStatus
@@ -42,27 +36,7 @@ from kitaru.cache_keys import compute_tool_cache_key
 from kitaru.client import KitaruAPIClient
 from kitaru_openai_agents.replay import ToolPolicyMissError, prepare_replay
 
-
-def _replay(history: HistoryConfig) -> ReplayResponse:
-    now = datetime.now(UTC)
-    return ReplayResponse(
-        id=uuid.uuid4(),
-        job_id=uuid.uuid4(),
-        experiment_run_id=None,
-        baseline_session_id=uuid.uuid4(),
-        result_session_id=None,
-        override=None,
-        tool_policy=ToolPolicy(
-            default=PassthroughConfig(), tools={"escalate": history}
-        ),
-        evaluators=[],
-        evaluate_baselines=False,
-        baseline_evaluation_mode=BaselineEvaluationMode.NONE,
-        status=ReplayStatus.PENDING,
-        error=None,
-        created=now,
-        updated=now,
-    )
+from .._helpers import make_replay_response
 
 
 def _tool() -> FunctionTool:
@@ -102,12 +76,14 @@ async def test_openai_agents_ignore_args_lookup_and_echoes_ignored_args() -> Non
         agent,
         "help",
         RunConfig(),
-        _replay(
-            HistoryConfig(
-                scope=HistoryScope.BASELINE,
-                on_miss=ToolPolicyOnMiss.FAIL,
-                ignore_args=["reason"],
-            )
+        make_replay_response(
+            tools={
+                "escalate": HistoryConfig(
+                    scope=HistoryScope.BASELINE,
+                    on_miss=ToolPolicyOnMiss.FAIL,
+                    ignore_args=["reason"],
+                )
+            }
         ),
         client=client,
     )
@@ -141,8 +117,12 @@ async def test_openai_agents_history_fail_miss_redacts_arguments() -> None:
         agent,
         "help",
         RunConfig(),
-        _replay(
-            HistoryConfig(scope=HistoryScope.BASELINE, on_miss=ToolPolicyOnMiss.FAIL)
+        make_replay_response(
+            tools={
+                "escalate": HistoryConfig(
+                    scope=HistoryScope.BASELINE, on_miss=ToolPolicyOnMiss.FAIL
+                )
+            }
         ),
         client=client,
     )

@@ -697,11 +697,8 @@ def build_v2_session(
                 parsed_error,
             )
 
-    traj_started, traj_ended = validate_time_interval(
-        trajectory.get("start_time"), trajectory.get("end_time"), "trajectory"
-    )
-    started_at = harbor_started if harbor_started is not None else traj_started
-    ended_at = harbor_ended if harbor_ended is not None else traj_ended
+    started_at = harbor_started if harbor_started is not None else root.started_at
+    ended_at = harbor_ended if harbor_ended is not None else root.ended_at
     if started_at is not None and ended_at is not None and ended_at < started_at:
         raise ValueError("session ended_at precedes started_at")
 

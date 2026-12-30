@@ -188,83 +188,6 @@ def test_known_label_must_match_at_an_exact_boundary(
         validate_editorial_plan(copy, selection, [candidate])
 
 
-def test_comparative_substrings_in_plain_prose_are_allowed(
-    profiling_result: ProfilingResult,
-) -> None:
-    candidate = profiling_result.candidates[0]
-    selection = AnalystPlan(
-        selected_candidate_ids=[candidate.id],
-        recommended_candidate_id=candidate.id,
-        rationale="Useful.",
-    )
-    copy = _editor([candidate.id]).model_copy(
-        update={
-            "insights": [
-                EditorialCardCopy(
-                    id=candidate.id,
-                    eyebrow="Tool behavior",
-                    description=(
-                        "Breakfast requests and bestseller paths are worth inspecting."
-                    ),
-                )
-            ]
-        }
-    )
-    assert validate_editorial_plan(copy, selection, [candidate]) == copy
-
-
-def test_extended_comparative_substrings_in_plain_prose_are_allowed(
-    profiling_result: ProfilingResult,
-) -> None:
-    candidate = profiling_result.candidates[0]
-    selection = AnalystPlan(
-        selected_candidate_ids=[candidate.id],
-        recommended_candidate_id=candidate.id,
-        rationale="Useful.",
-    )
-    copy = _editor([candidate.id]).model_copy(
-        update={
-            "insights": [
-                EditorialCardCopy(
-                    id=candidate.id,
-                    eyebrow="Tool behavior",
-                    description=("Enlargers and smallholders are worth investigating."),
-                )
-            ]
-        }
-    )
-    assert validate_editorial_plan(copy, selection, [candidate]) == copy
-
-
-def test_causal_substrings_in_plain_prose_are_allowed(
-    profiling_result: ProfilingResult,
-) -> None:
-    candidate = profiling_result.candidates[0]
-    selection = AnalystPlan(
-        selected_candidate_ids=[candidate.id],
-        recommended_candidate_id=candidate.id,
-        rationale="Useful.",
-    )
-    copy = _editor([candidate.id]).model_copy(
-        update={
-            "insights": [
-                EditorialCardCopy(
-                    id=candidate.id,
-                    eyebrow="Tool behavior",
-                    description=(
-                        "Causality, resultant metrics, leadership, driveways, "
-                        "undriven paths, "
-                        "producers, creatures, triggerfish, accountants, "
-                        "accountability, giveaways, and upbringings are worth "
-                        "inspecting."
-                    ),
-                )
-            ]
-        }
-    )
-    assert validate_editorial_plan(copy, selection, [candidate]) == copy
-
-
 def test_editor_rejects_non_utf8_card_copy(
     profiling_result: ProfilingResult,
 ) -> None:
@@ -307,32 +230,6 @@ def test_editor_allows_valid_unicode_copy(
                     description="Modèle à inspecter.",
                 )
             ],
-        }
-    )
-    assert validate_editorial_plan(copy, selection, [candidate]) == copy
-
-
-def test_quantity_substrings_in_plain_prose_are_allowed(
-    profiling_result: ProfilingResult,
-) -> None:
-    candidate = profiling_result.candidates[0]
-    selection = AnalystPlan(
-        selected_candidate_ids=[candidate.id],
-        recommended_candidate_id=candidate.id,
-        rationale="Useful.",
-    )
-    copy = _editor([candidate.id]).model_copy(
-        update={
-            "insights": [
-                EditorialCardCopy(
-                    id=candidate.id,
-                    eyebrow="Tool behavior",
-                    description=(
-                        "Couplets, multiplexers, quartermasters, fractionalizers, "
-                        "and proportionalists are worth investigating."
-                    ),
-                )
-            ]
         }
     )
     assert validate_editorial_plan(copy, selection, [candidate]) == copy
@@ -593,9 +490,44 @@ def test_completed_sessions_do_not_authorize_business_success_claims(
 @pytest.mark.parametrize(
     "description",
     [
-        "Work on this pattern next.",
-        "Coworkers and workflows are worth investigating.",
-        "Inspect the resolver configuration and fixture setup.",
+        pytest.param("Work on this pattern next.", id="work-verb"),
+        pytest.param(
+            "Coworkers and workflows are worth investigating.",
+            id="work-substrings",
+        ),
+        pytest.param(
+            "Inspect the resolver configuration and fixture setup.",
+            id="non-outcome-work",
+        ),
+        pytest.param(
+            "Breakfast requests and bestseller paths are worth inspecting.",
+            id="comparative-substrings",
+        ),
+        pytest.param(
+            "Enlargers and smallholders are worth investigating.",
+            id="extended-comparative-substrings",
+        ),
+        pytest.param(
+            "Causality, resultant metrics, leadership, driveways, "
+            "undriven paths, "
+            "producers, creatures, triggerfish, accountants, "
+            "accountability, giveaways, and upbringings are worth "
+            "inspecting.",
+            id="causal-substrings",
+        ),
+        pytest.param(
+            "Couplets, multiplexers, quartermasters, fractionalizers, "
+            "and proportionalists are worth investigating.",
+            id="quantity-substrings",
+        ),
+        pytest.param(
+            "Bypass routes, passengers, and passageways are worth investigating.",
+            id="pass-substrings",
+        ),
+        pytest.param(
+            "This pattern is not yet understood.",
+            id="not-without-outcome-negation",
+        ),
     ],
 )
 def test_non_outcome_work_language_is_allowed(
@@ -615,32 +547,6 @@ def test_non_outcome_work_language_is_allowed(
                     id=candidate.id,
                     eyebrow="Tool behavior",
                     description=description,
-                )
-            ]
-        }
-    )
-    assert validate_editorial_plan(copy, selection, [candidate]) == copy
-
-
-def test_pass_substrings_in_plain_prose_are_allowed(
-    profiling_result: ProfilingResult,
-) -> None:
-    candidate = profiling_result.candidates[0]
-    selection = AnalystPlan(
-        selected_candidate_ids=[candidate.id],
-        recommended_candidate_id=candidate.id,
-        rationale="Useful.",
-    )
-    copy = _editor([candidate.id]).model_copy(
-        update={
-            "insights": [
-                EditorialCardCopy(
-                    id=candidate.id,
-                    eyebrow="Tool behavior",
-                    description=(
-                        "Bypass routes, passengers, and passageways are worth "
-                        "investigating."
-                    ),
                 )
             ]
         }
@@ -690,29 +596,6 @@ def test_session_outcomes_rejects_negated_observed_status(
     )
     with pytest.raises(ValueError, match="negated outcome"):
         validate_editorial_plan(copy, selection, [candidate])
-
-
-def test_editor_allows_not_without_an_outcome_negation(
-    profiling_result: ProfilingResult,
-) -> None:
-    candidate = profiling_result.candidates[0]
-    selection = AnalystPlan(
-        selected_candidate_ids=[candidate.id],
-        recommended_candidate_id=candidate.id,
-        rationale="Useful.",
-    )
-    copy = _editor([candidate.id]).model_copy(
-        update={
-            "insights": [
-                EditorialCardCopy(
-                    id=candidate.id,
-                    eyebrow="Tool behavior",
-                    description="This pattern is not yet understood.",
-                )
-            ]
-        }
-    )
-    assert validate_editorial_plan(copy, selection, [candidate]) == copy
 
 
 def test_editor_allows_negation_in_a_separate_clause_from_an_outcome(
@@ -1112,11 +995,6 @@ async def test_one_total_deadline_stops_before_editor(
     )
     assert result.mode == GenerationMode.DETERMINISTIC_FALLBACK
     assert generator.calls == ["analyst"]
-
-
-@pytest.fixture
-def candidate_finding(profiling_result: ProfilingResult) -> CandidateFinding:
-    return profiling_result.candidates[0]
 
 
 def _single_selection(candidate: CandidateFinding) -> AnalystPlan:

@@ -23,8 +23,6 @@ from uuid import UUID
 from kitaru.api_models.v1.base import JsonValue
 from kitaru.api_models.v1.insight import (
     AlignedStep,
-    CategoricalArtifact,
-    CategoryValue,
     EvidenceArtifact,
     EvidenceRow,
     InsightAction,
@@ -45,7 +43,11 @@ from kitaru.api_models.v1.insight import (
     Tone,
 )
 from kitaru.api_models.v1.session import SessionStatus
-from kitaru_post_import_insights.findings import calculate_percent, pluralize
+from kitaru_post_import_insights.findings import (
+    build_categorical,
+    calculate_percent,
+    pluralize,
+)
 from kitaru_post_import_insights.models import MAX_INVESTIGATION_PROMPT_LENGTH
 
 SESSION_FINDINGS_METADATA_KEY = "kitaru.session-findings/v1"
@@ -53,7 +55,6 @@ MAX_FAILING_EVIDENCE_ROWS = 20
 MAX_COUNTEREXAMPLE_ROWS = 2
 MAX_PROMPT_SESSION_IDS = 50
 MAX_RATE_LEAD_FINDINGS = 2
-MAX_CATEGORY_BARS = 8
 MAX_COMPARISON_STEPS = 15
 MAX_STEP_STRIP_STEPS = 30
 
@@ -324,17 +325,6 @@ def _build_session_comparison(
             )
             right_steps.append(AlignedStep(label=None, status="missing"))
             i += 1
-        else:
-            p_node = passing.tool_nodes[j]
-            left_steps.append(AlignedStep(label=None, status="missing"))
-            right_steps.append(
-                AlignedStep(
-                    label=p_node.tool_name[:80],
-                    node_id=p_node.node_id,
-                    status="highlight_good",
-                )
-            )
-            j += 1
 
     return SessionComparisonArtifact(
         title="Failing session vs passing counterexample",
@@ -394,7 +384,7 @@ def _build_tool_breakdown(
     records: Sequence[SessionRecord],
     *,
     tone: Tone,
-) -> CategoricalArtifact | None:
+) -> InsightArtifact | None:
     """Build a ranked bar breakdown of tools seen across affected sessions."""
     tool_sessions: Counter[str] = Counter()
     for idx in finding.sessions:
@@ -404,25 +394,11 @@ def _build_tool_breakdown(
     if len(tool_sessions) < 2:
         return None
     ranked = sorted(tool_sessions.items(), key=lambda item: (-item[1], item[0]))
-    if len(ranked) > MAX_CATEGORY_BARS:
-        head = ranked[: MAX_CATEGORY_BARS - 1]
-        other_total = sum(count for _, count in ranked[MAX_CATEGORY_BARS - 1 :])
-        head.append(("Other", other_total))
-        ranked = head
-    return CategoricalArtifact(
-        title="Tools in affected sessions",
-        presentation="ranked_bars",
+    return build_categorical(
+        [(label[:120], count) for label, count in ranked],
         unit="sessions",
-        values=[
-            CategoryValue(
-                label=label[:120],
-                value=count,
-                tone=tone if idx == 0 else "neutral",
-                focus=idx == 0,
-            )
-            for idx, (label, count) in enumerate(ranked)
-        ],
-    )
+        highlight_top_tone=tone,
+    ).model_copy(update={"title": "Tools in affected sessions"})
 
 
 def _select_lead_artifact(

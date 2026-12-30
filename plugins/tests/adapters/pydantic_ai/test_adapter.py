@@ -17,12 +17,10 @@ import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from importlib.metadata import version
-from types import SimpleNamespace
-from typing import Any, ClassVar, cast
+from typing import Any, cast
 
 import pytest
 from pydantic_ai import Agent
@@ -46,9 +44,6 @@ from pydantic_ai.models.test import TestModel
 
 import kitaru_pydantic_ai.capability as capability_module
 from kitaru.api_models.v1.replay import (
-    BaselineEvaluationMode,
-    ReplayResponse,
-    ReplayStatus,
     ToolLookupMatch,
     ToolLookupResponse,
 )
@@ -61,12 +56,10 @@ from kitaru.api_models.v1.replay_config import (
     StaticCase,
     StaticConfig,
     StaticMatchMode,
-    ToolPolicy,
     ToolPolicyOnMiss,
 )
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
-from kitaru.api_models.v1.task import AgentTaskDetails
 from kitaru.cache_keys import compute_tool_cache_key
 from kitaru.json_pointer import resolve_json_pointer
 from kitaru_pydantic_ai import (
@@ -76,178 +69,42 @@ from kitaru_pydantic_ai import (
     ToolPolicyMissError,
 )
 
-
-class _FakeSessions:
-    def __init__(self, client: "_FakeClient") -> None:
-        self._client = client
-        self.created: list[Any] = []
-        self.updated: list[tuple[uuid.UUID, Any]] = []
-        self.node_batches: list[tuple[uuid.UUID, Any]] = []
-
-    async def create(self, request: Any) -> Any:
-        self.created.append(request)
-        self._client.events.append("session:create")
-        return SimpleNamespace(id=self._client.session_id)
-
-    async def update(self, session_id: uuid.UUID, request: Any) -> Any:
-        if self._client.update_error is not None:
-            raise self._client.update_error
-        self.updated.append((session_id, request))
-        self._client.events.append("session:update")
-        return None
-
-    async def ingest_nodes(self, session_id: uuid.UUID, request: Any) -> list[Any]:
-        if self._client.ingest_error is not None and (
-            self._client.ingest_error_after is None
-            or len(self.node_batches) >= self._client.ingest_error_after
-        ):
-            raise self._client.ingest_error
-        self.node_batches.append((session_id, request))
-        self._client.events.append("nodes:upsert")
-        return []
-
-
-class _FakeTasks:
-    def __init__(self, client: "_FakeClient") -> None:
-        self._client = client
-
-    async def get_spec(self, task_id: uuid.UUID) -> Any:
-        assert task_id == self._client.task_id
-        return SimpleNamespace(details=AgentTaskDetails(inputs=self._client.inputs))
-
-
-class _FakeReplays:
-    def __init__(self, client: "_FakeClient") -> None:
-        self._client = client
-        self.lookups: list[tuple[uuid.UUID, Any]] = []
-
-    async def get(self, replay_id: uuid.UUID) -> ReplayResponse:
-        assert self._client.replay is not None
-        assert replay_id == self._client.replay.id
-        return self._client.replay
-
-    async def tool_lookup(self, replay_id: uuid.UUID, request: Any) -> Any:
-        self.lookups.append((replay_id, request))
-        if self._client.lookup_responses:
-            return self._client.lookup_responses.pop(0)
-        return self._client.lookup_response
-
-
-class _FakeClient:
-    instances: ClassVar[list["_FakeClient"]] = []
-    next_fixture: ClassVar["_ReplayFixture | None"] = None
-    next_lookup_response: ClassVar[ToolLookupResponse] = ToolLookupResponse(match=None)
-    next_lookup_responses: ClassVar[list[ToolLookupResponse] | None] = None
-    next_ingest_error: ClassVar[BaseException | None] = None
-    next_ingest_error_after: ClassVar[int | None] = None
-    next_update_error: ClassVar[BaseException | None] = None
-
-    def __init__(self, **kwargs: Any) -> None:
-        self.kwargs = kwargs
-        self.session_id = uuid.uuid4()
-        fixture = type(self).next_fixture
-        self.task_id = fixture.task_id if fixture else None
-        self.replay = fixture.replay if fixture else None
-        self.inputs = fixture.inputs if fixture else None
-        self.lookup_response = type(self).next_lookup_response
-        self.lookup_responses = list(type(self).next_lookup_responses or [])
-        self.ingest_error = type(self).next_ingest_error
-        self.ingest_error_after = type(self).next_ingest_error_after
-        self.update_error = type(self).next_update_error
-        self.events: list[str] = []
-        self.sessions = _FakeSessions(self)
-        self.tasks = _FakeTasks(self)
-        self.replays = _FakeReplays(self)
-        self.closed = False
-        type(self).instances.append(self)
-
-    async def close(self) -> None:
-        self.closed = True
-        self.events.append("client:close")
+from ._helpers import FakeClient as _FakeClient
+from ._helpers import FakeReplays as _FakeReplays
+from ._helpers import install_fake_client
+from ._helpers import (
+    nodes as _nodes,
+)
+from ._helpers import (
+    replay_spec as _replay_spec,
+)
+from ._helpers import (
+    set_replay as _set_replay,
+)
 
 
 @pytest.fixture(autouse=True)
 def _fake_client(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in (
-        "KITARU_API_KEY",
-        "KITARU_API_TOKEN",
-        "KITARU_API_URL",
-        "KITARU_TASK_ID",
-        "KITARU_TASK_INPUTS",
-        "KITARU_SESSION_NAME",
-        "KITARU_REPLAY_ID",
-    ):
-        monkeypatch.delenv(name, raising=False)
-    _FakeClient.instances.clear()
-    _FakeClient.next_fixture = None
-    _FakeClient.next_lookup_response = ToolLookupResponse(match=None)
-    _FakeClient.next_lookup_responses = None
-    _FakeClient.next_ingest_error = None
-    _FakeClient.next_ingest_error_after = None
-    _FakeClient.next_update_error = None
-    monkeypatch.setattr(capability_module, "KitaruAPIClient", _FakeClient)
-
-
-@dataclass
-class _ReplayFixture:
-    """Canonical task and replay state used by adapter tests."""
-
-    task_id: uuid.UUID
-    replay: ReplayResponse
-    inputs: Any
-
-
-def _replay_spec(
-    policy: Any,
-    *,
-    inputs: Any = "replayed prompt",
-    override: ReplayOverride | None = None,
-    tools: dict[str, Any] | None = None,
-) -> _ReplayFixture:
-    now = capability_module.datetime.now(capability_module.UTC)
-    return _ReplayFixture(
-        task_id=uuid.uuid4(),
-        inputs=inputs,
-        replay=ReplayResponse(
-            id=uuid.uuid4(),
-            job_id=uuid.uuid4(),
-            experiment_run_id=None,
-            baseline_session_id=uuid.uuid4(),
-            result_session_id=None,
-            override=override,
-            tool_policy=ToolPolicy(default=policy, tools=tools or {}),
-            evaluators=[],
-            evaluate_baselines=False,
-            baseline_evaluation_mode=BaselineEvaluationMode.NONE,
-            status=ReplayStatus.PENDING,
-            error=None,
-            created=now,
-            updated=now,
-        ),
-    )
-
-
-def _set_replay(monkeypatch: pytest.MonkeyPatch, spec: _ReplayFixture) -> None:
-    _FakeClient.next_fixture = spec
-    monkeypatch.setenv("KITARU_TASK_ID", str(spec.task_id))
-    monkeypatch.setenv("KITARU_TASK_INPUTS", json.dumps(spec.inputs))
-    monkeypatch.setenv("KITARU_REPLAY_ID", str(spec.replay.id))
-
-
-def _nodes(client: _FakeClient) -> list[Any]:
-    return [node for _, batch in client.sessions.node_batches for node in batch.nodes]
+    install_fake_client(monkeypatch)
 
 
 def _tool_agent(
-    real_calls: list[dict[str, Any]], returned_results: list[Any]
+    real_calls: list[dict[str, Any]],
+    returned_results: list[Any],
+    call_count: int = 1,
 ) -> Agent[None, str]:
     def model(messages: list[ModelMessage], _: AgentInfo) -> ModelResponse:
-        for message in reversed(messages):
-            if isinstance(message, ModelRequest):
-                for part in message.parts:
-                    if isinstance(part, ToolReturnPart):
-                        returned_results.append(part.content)
-                        return ModelResponse(parts=[TextPart("finished")])
+        returns = [
+            part
+            for message in messages
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+        ]
+        del returned_results[:]
+        returned_results.extend(part.content for part in returns)
+        if len(returns) >= call_count:
+            return ModelResponse(parts=[TextPart("finished")])
         return ModelResponse(
             parts=[ToolCallPart("lookup", {"city": "Paris", "units": "metric"})]
         )
@@ -1260,36 +1117,6 @@ async def test_tool_policies(
         assert lookup.cache_key == compute_tool_cache_key("lookup", arguments)
 
 
-def _repeating_tool_agent(
-    real_calls: list[dict[str, Any]], returned_results: list[Any], call_count: int
-) -> Agent[None, str]:
-    def model(messages: list[ModelMessage], _: AgentInfo) -> ModelResponse:
-        returns = [
-            part
-            for message in messages
-            if isinstance(message, ModelRequest)
-            for part in message.parts
-            if isinstance(part, ToolReturnPart)
-        ]
-        del returned_results[:]
-        returned_results.extend(part.content for part in returns)
-        if len(returns) >= call_count:
-            return ModelResponse(parts=[TextPart("finished")])
-        return ModelResponse(
-            parts=[ToolCallPart("lookup", {"city": "Paris", "units": "metric"})]
-        )
-
-    agent = Agent(FunctionModel(model, model_name="tools"))
-
-    @agent.tool_plain
-    def lookup(city: str, units: str) -> dict[str, Any]:
-        arguments = {"city": city, "units": units}
-        real_calls.append(arguments)
-        return {"source": "real", **arguments}
-
-    return agent
-
-
 async def test_history_policy_consumes_baseline_occurrences_in_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1313,7 +1140,7 @@ async def test_history_policy_consumes_baseline_occurrences_in_order(
         for ticket in ["a", "b", "c"]
     ]
     agent = KitaruAgent(
-        _repeating_tool_agent(real_calls, returned_results, 3),
+        _tool_agent(real_calls, returned_results, 3),
         agent_id=uuid.uuid4(),
     )
 
@@ -1425,7 +1252,7 @@ async def test_history_policy_miss_does_not_advance_occurrence(
         ),
     ]
     agent = KitaruAgent(
-        _repeating_tool_agent(real_calls, returned_results, 2),
+        _tool_agent(real_calls, returned_results, 2),
         agent_id=uuid.uuid4(),
     )
 

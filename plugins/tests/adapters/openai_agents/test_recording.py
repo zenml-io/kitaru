@@ -748,53 +748,23 @@ def test_records_user_fields_named_like_capture_metadata() -> None:
     assert attributes == {}
 
 
-def test_lone_surrogate_tool_argument_is_recorded_as_capture_loss() -> None:
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        pytest.param(r'{"value":"\ud800"}', id="lone-surrogate"),
+        pytest.param('{"value":1e400}', id="overflowed-float"),
+        pytest.param("[" * 5000 + "0" + "]" * 5000, id="deeply-nested"),
+    ],
+)
+def test_unserializable_tool_argument_is_recorded_as_capture_loss(
+    arguments: str,
+) -> None:
     agent = Agent(name="source")
     inputs, attributes = recording_module._capture_tool_input(
         ToolCallItem(
             agent=agent,
             raw_item=ResponseFunctionToolCall(
-                arguments=r'{"value":"\ud800"}',
-                call_id="call-1",
-                name="lookup",
-                type="function_call",
-                id="item-1",
-                status="completed",
-            ),
-        )
-    )
-
-    assert inputs is None
-    assert attributes == {"kitaru.tool_arguments": "capture_loss"}
-
-
-def test_overflowed_tool_argument_is_recorded_as_capture_loss() -> None:
-    agent = Agent(name="source")
-    inputs, attributes = recording_module._capture_tool_input(
-        ToolCallItem(
-            agent=agent,
-            raw_item=ResponseFunctionToolCall(
-                arguments='{"value":1e400}',
-                call_id="call-1",
-                name="lookup",
-                type="function_call",
-                id="item-1",
-                status="completed",
-            ),
-        )
-    )
-
-    assert inputs is None
-    assert attributes == {"kitaru.tool_arguments": "capture_loss"}
-
-
-def test_deeply_nested_tool_argument_is_recorded_as_capture_loss() -> None:
-    agent = Agent(name="source")
-    inputs, attributes = recording_module._capture_tool_input(
-        ToolCallItem(
-            agent=agent,
-            raw_item=ResponseFunctionToolCall(
-                arguments="[" * 5000 + "0" + "]" * 5000,
+                arguments=arguments,
                 call_id="call-1",
                 name="lookup",
                 type="function_call",

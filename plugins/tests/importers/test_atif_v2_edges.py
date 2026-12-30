@@ -26,40 +26,18 @@ from kitaru.api_models.v1.session_node import NodeType
 from kitaru.task.importer import ImportedSession, flatten_nodes
 from kitaru_atif_importer import parse
 
-
-def _ndjson(records: list[dict[str, Any]], *, sep: str = "\n") -> bytes:
-    return (sep.join(json.dumps(r, ensure_ascii=False) for r in records) + sep).encode(
-        "utf-8"
-    )
-
-
-def _meta(**extra: Any) -> dict[str, Any]:
-    return {
-        "type": "meta",
-        "meta": {
-            "schema_version": "ATIF-v2.0",
-            "document_type": "trajectories",
-            **extra,
-        },
-    }
-
-
-def _traj(tid: str, **fields: Any) -> dict[str, Any]:
-    return {
-        "type": "trajectory",
-        "trajectory_id": tid,
-        "trajectory": {"agent": {"name": "agent"}, **fields},
-    }
-
-
-def _step(
-    tid: str, step_id: int, source: str = "agent", **fields: Any
-) -> dict[str, Any]:
-    return {
-        "type": "step",
-        "trajectory_id": tid,
-        "step": {"step_id": step_id, "source": source, **fields},
-    }
+from ._helpers import (
+    atif_meta as _meta,
+)
+from ._helpers import (
+    atif_ndjson as _ndjson,
+)
+from ._helpers import (
+    atif_step as _step,
+)
+from ._helpers import (
+    atif_traj as _traj,
+)
 
 
 def test_ndjson_preserves_unicode_line_separators_crlf_and_bom() -> None:

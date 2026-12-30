@@ -252,9 +252,7 @@ def _normalize(
         nodes.append(
             ImportedNode(
                 external_id=span.spanId,
-                parent_external_id=(
-                    span.parentSpanId if span.parentSpanId in by_id else None
-                ),
+                parent_external_id=span.parentSpanId,
                 trace_id=span.traceId,
                 node_type=node_type,
                 name=span.name,

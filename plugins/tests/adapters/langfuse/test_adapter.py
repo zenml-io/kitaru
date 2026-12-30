@@ -13,8 +13,6 @@
 #  permissions and limitations under the License.
 """Focused contract tests for the Langfuse adapter plugin."""
 
-import uuid
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,15 +21,15 @@ from langfuse.api import NotFoundError
 import kitaru_langfuse_importer.api as api_module
 from kitaru import importer_adapter
 from kitaru.api_models.v1.session import (
-    SessionCreateRequest,
     SessionOrigin,
     SessionStatus,
 )
-from kitaru.api_models.v1.session_node import NodeType, SessionIngestRequest
+from kitaru.api_models.v1.session_node import NodeType
 from kitaru.task.importer import ImportedSession
 from kitaru_langfuse_importer.adapter import LangfuseAdapter
 from kitaru_langfuse_importer.importer import parse
 
+from .._helpers import FakeImporterClient as _FakeClient
 from .fixtures import (
     FakeLangfuseClient,
     build_complete_trace,
@@ -40,36 +38,6 @@ from .fixtures import (
     build_observations_page,
     build_trace,
 )
-
-
-class _FakeSessionsResource:
-    """Session API fake recording create and ingest calls."""
-
-    def __init__(self) -> None:
-        self.session_id = uuid.uuid4()
-        self.created: list[SessionCreateRequest] = []
-        self.ingested: list[SessionIngestRequest] = []
-
-    async def create(self, request: SessionCreateRequest) -> Any:
-        self.created.append(request)
-        return SimpleNamespace(id=self.session_id)
-
-    async def ingest(self, request: SessionIngestRequest) -> Any:
-        self.ingested.append(request)
-        return SimpleNamespace(id=self.session_id)
-
-
-class _FakeClient:
-    """API client fake carrying the fake sessions resource."""
-
-    def __init__(self) -> None:
-        self.sessions = _FakeSessionsResource()
-
-    async def __aenter__(self) -> "_FakeClient":
-        return self
-
-    async def __aexit__(self, *exc_info: object) -> None:
-        return None
 
 
 def _adapter(

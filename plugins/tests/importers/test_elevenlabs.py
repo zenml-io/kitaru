@@ -774,6 +774,21 @@ async def test_api_retries_rate_limit_without_exposing_provider_body(
     assert record["conversation_id"] == "conv_test"
     assert attempts == 2
 
+    exhausted_attempts = 0
+
+    def always_rate_limit(request: httpx.Request) -> httpx.Response:
+        nonlocal exhausted_attempts
+        exhausted_attempts += 1
+        return httpx.Response(
+            429, headers={"retry-after": "0"}, text="private diagnostic"
+        )
+
+    _mock_api(monkeypatch, always_rate_limit)
+    with pytest.raises(ValueError, match="rate limit") as error:
+        await _fetch({"trace_ids": ["conv_test"]})
+    assert "private diagnostic" not in str(error.value)
+    assert exhausted_attempts > 1
+
 
 async def test_api_rejects_a_different_returned_conversation_id(
     monkeypatch: pytest.MonkeyPatch,

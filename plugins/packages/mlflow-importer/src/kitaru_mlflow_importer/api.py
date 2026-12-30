@@ -57,17 +57,6 @@ class MlflowImportQuery(ImportQuery):
     )
 
 
-def _require_tracking_uri() -> None:
-    """Require the tracking server connection in the environment.
-
-    MLflow reads ``MLFLOW_TRACKING_URI`` and ``MLFLOW_TRACKING_TOKEN`` or
-    ``MLFLOW_TRACKING_USERNAME`` and ``MLFLOW_TRACKING_PASSWORD`` from the
-    environment itself. Without a tracking URI it would silently search a
-    local ``mlruns`` directory instead.
-    """
-    get_required_env("MLFLOW_TRACKING_URI")
-
-
 def _get_experiment_ids(query: MlflowImportQuery) -> list[str]:
     """Return the experiments a time-window query searches.
 
@@ -236,7 +225,9 @@ async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
         several requested traces. Nothing when there is nothing to fetch.
     """
     parsed = MlflowImportQuery.model_validate(query)
-    _require_tracking_uri()
+    # MLflow reads MLFLOW_TRACKING_URI and auth env vars itself; without a
+    # tracking URI it would silently search a local mlruns directory instead.
+    get_required_env("MLFLOW_TRACKING_URI")
 
     if parsed.trace_ids is not None:
         chunks = [

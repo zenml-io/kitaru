@@ -79,7 +79,6 @@ def _fold_axis(counts: Counter[str]) -> tuple[list[str], dict[str, str]]:
         return ordered, {label: label for label in ordered}
     kept = ordered[: MAX_MATRIX_AXIS - 1]
     if "Other" in kept:
-        kept = [label for label in kept if label != "Other"]
         kept = ordered[:MAX_MATRIX_AXIS]
     axis = [*kept, "Other"] if "Other" not in kept else kept
     kept_set = set(kept)

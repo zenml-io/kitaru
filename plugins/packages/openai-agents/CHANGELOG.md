@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remove an unused local initialization and share replay tool argument parsing and miss handling across static and history policies.
+
 ## 0.6.0 - 2026-12-10
 
 - Support `ignore_args` on `baseline`-scoped `history` tool policies so replay matches recorded calls without the listed top-level arguments, and include a redacted argument preview in failing `history` miss messages.

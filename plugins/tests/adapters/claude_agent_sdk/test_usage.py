@@ -13,14 +13,10 @@
 #  limitations under the License.
 """Token usage recording tests for the Claude Agent SDK adapter."""
 
-import uuid
-from typing import cast
-
 import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
 
 from kitaru.api_models.v1.session import TokenUsage
-from kitaru.client import KitaruAPIClient
 from kitaru_claude_agent_sdk.recording import (
     ROOT_EXTERNAL_ID,
     InvocationRecorder,
@@ -28,18 +24,7 @@ from kitaru_claude_agent_sdk.recording import (
 )
 
 from .conftest import FakeClient, nodes
-
-
-async def _recorder(client: FakeClient) -> InvocationRecorder:
-    return await InvocationRecorder.start(
-        client=cast(KitaruAPIClient, client),
-        inputs="hello",
-        agent_id=uuid.uuid4(),
-        agent_version_id=None,
-        session_name=None,
-        replay=False,
-        safe_options={"model": "claude-test", "permission_mode": "default"},
-    )
+from .conftest import start_recorder as _recorder
 
 
 async def _record_turn(recorder: InvocationRecorder, usage: dict[str, int]) -> None:

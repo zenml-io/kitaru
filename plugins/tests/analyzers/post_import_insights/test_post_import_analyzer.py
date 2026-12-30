@@ -382,11 +382,9 @@ async def test_analyzer_fetches_full_sessions_using_task_credentials(
     assert len(requests) == (3 if last_status == 200 else 2)
 
 
-async def test_openai_analyzer_uses_the_selected_model(
-    client: StubClient,
+def _stub_openai_generation(
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Forward the selected model and provider-neutral generator to the pipeline."""
+) -> tuple[object, dict[str, Any]]:
     sentinel_generator = object()
     captured: dict[str, Any] = {}
 
@@ -403,6 +401,15 @@ async def test_openai_analyzer_uses_the_selected_model(
     monkeypatch.setattr(
         analyzer_module, "generate_insights_from_profile", fake_generate_insights
     )
+    return sentinel_generator, captured
+
+
+async def test_openai_analyzer_uses_the_selected_model(
+    client: StubClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Forward the selected model and provider-neutral generator to the pipeline."""
+    sentinel_generator, captured = _stub_openai_generation(monkeypatch)
 
     result = await analyze_openai_post_import_sessions(
         client.add([_view(1)]), model="gpt-test"
@@ -544,22 +551,7 @@ async def test_openai_analyzer_uses_default_model_when_task_omits_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Pass the default model through the analyzer task contract."""
-    sentinel_generator = object()
-    captured: dict[str, Any] = {}
-
-    monkeypatch.setattr(
-        "kitaru_post_import_insights.openai_generator.OpenAIInsightGenerator",
-        lambda: sentinel_generator,
-    )
-
-    async def fake_generate_insights(profiling, **kwargs):
-        captured["profiling"] = profiling
-        captured.update(kwargs)
-        return SimpleNamespace(insights=[], mode=GenerationMode.MODEL_BACKED)
-
-    monkeypatch.setattr(
-        analyzer_module, "generate_insights_from_profile", fake_generate_insights
-    )
+    sentinel_generator, captured = _stub_openai_generation(monkeypatch)
 
     result = await task_analyzer.call_analyzer(
         "openai-post-import-insights",
@@ -634,7 +626,6 @@ async def test_analyzer_scans_all_ids_regardless_of_order(
 
 
 async def test_empty_ids_return_without_client_or_model_initialization(
-    client: StubClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def unexpected_model() -> None:
@@ -845,7 +836,6 @@ async def test_analyzer_omits_the_import_for_mixed_sources(
 
 
 async def test_task_runner_loads_analyzer_and_writes_cards(
-    client: StubClient,
     consumed: list[uuid.UUID],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

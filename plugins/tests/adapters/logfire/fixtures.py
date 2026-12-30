@@ -220,6 +220,22 @@ class _FakeAsyncClient:
     async def __aexit__(self, *exc_info: object) -> None:
         return None
 
+    async def _run_tracked(
+        self, build_response: Callable[[], _FakeResponse]
+    ) -> _FakeResponse:
+        self._fake.in_flight += 1
+        self._fake.peak_in_flight = max(self._fake.peak_in_flight, self._fake.in_flight)
+        try:
+            if self._fake.fetch_delays:
+                await asyncio.sleep(self._fake.fetch_delays.pop(0))
+            if self._fake.raise_once is not None:
+                error = self._fake.raise_once
+                self._fake.raise_once = None
+                return _FakeResponse(error=error)
+            return build_response()
+        finally:
+            self._fake.in_flight -= 1
+
     async def post(
         self, url: str, *, headers: dict[str, str], json: dict[str, Any]
     ) -> _FakeResponse:
@@ -231,39 +247,21 @@ class _FakeAsyncClient:
         fetch_match = _FETCH_SQL_PATTERN.fullmatch(json["sql"])
         if fetch_match is not None:
             trace_id = fetch_match["trace_id"]
-            self._fake.in_flight += 1
-            self._fake.peak_in_flight = max(
-                self._fake.peak_in_flight, self._fake.in_flight
-            )
-            try:
-                if self._fake.fetch_delays:
-                    await asyncio.sleep(self._fake.fetch_delays.pop(0))
-                if self._fake.raise_once is not None:
-                    error = self._fake.raise_once
-                    self._fake.raise_once = None
-                    return _FakeResponse(error=error)
+
+            def build_fetch() -> _FakeResponse:
                 self._fake.requested.append(trace_id)
                 self._fake.fetch_min_timestamps.append(json["min_timestamp"])
                 self._fake.events.append("fetch")
                 assert self._fake.fetch_builders, "unexpected records fetch"
                 return _FakeResponse(ndjson(self._fake.fetch_builders.pop(0)(trace_id)))
-            finally:
-                self._fake.in_flight -= 1
+
+            return await self._run_tracked(build_fetch)
 
         batch_match = _BATCH_SQL_PATTERN.fullmatch(json["sql"])
         if batch_match is not None:
             trace_ids = re.findall(r"'([0-9a-f]{32})'", batch_match["ids"])
-            self._fake.in_flight += 1
-            self._fake.peak_in_flight = max(
-                self._fake.peak_in_flight, self._fake.in_flight
-            )
-            try:
-                if self._fake.fetch_delays:
-                    await asyncio.sleep(self._fake.fetch_delays.pop(0))
-                if self._fake.raise_once is not None:
-                    error = self._fake.raise_once
-                    self._fake.raise_once = None
-                    return _FakeResponse(error=error)
+
+            def build_batch() -> _FakeResponse:
                 self._fake.requested.extend(trace_ids)
                 self._fake.requested_batches.append(trace_ids)
                 self._fake.batch_min_timestamps.append(json["min_timestamp"])
@@ -272,8 +270,8 @@ class _FakeAsyncClient:
                 return _FakeResponse(
                     ndjson(self._fake.batch_builders.pop(0)(trace_ids))
                 )
-            finally:
-                self._fake.in_flight -= 1
+
+            return await self._run_tracked(build_batch)
 
         list_match = _LIST_SQL_PATTERN.fullmatch(json["sql"])
         assert list_match is not None, f"unexpected query: {json['sql']}"

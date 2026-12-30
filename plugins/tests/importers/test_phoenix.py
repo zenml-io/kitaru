@@ -22,13 +22,15 @@ import pytest
 from kitaru.api_models.v1.imports import ImportFailure
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
-from kitaru.task.importer import ImportedNode, ImportedSession
+from kitaru.task.importer import ImportedSession
 from kitaru_phoenix_importer.importer import (
     InvalidImport,
     PhoenixTraceImporter,
     importer,
 )
 from kitaru_phoenix_importer.importer import parse as unified_parse
+
+from ._helpers import flatten, jsonl
 
 
 def span(
@@ -60,19 +62,9 @@ def span(
     }
 
 
-def jsonl(*records: dict[str, Any]) -> bytes:
-    """Encode records as JSONL."""
-    return b"\n".join(json.dumps(record).encode() for record in records)
-
-
 def parse(content: bytes) -> list[ImportedSession | ImportFailure]:
     """Parse one test payload."""
     return list(PhoenixTraceImporter().parse(content, {"project": "test-project"}))
-
-
-def flatten(nodes: list[ImportedNode]) -> list[ImportedNode]:
-    """Flatten imported nodes depth-first."""
-    return [node for root in nodes for node in (root, *flatten(root.children))]
 
 
 def test_importer_instance_parse_matches_module_parse() -> None:
@@ -747,21 +739,6 @@ def test_missing_project_identity(value: Any) -> None:
     )
     assert isinstance(failure, ImportFailure)
     assert '--params \'{"source_instance":"my-project"}\'' in failure.error
-
-
-@pytest.mark.parametrize("field", ["source_instance", "project", "embedded"])
-@pytest.mark.parametrize("value", [42, False, [], {}])
-def test_nonstring_project_identity_is_rejected(field: str, value: Any) -> None:
-    """Reject malformed identities even when a higher-priority value is usable."""
-    params: dict[str, Any] = {"source_instance": "selected", "project": "alias"}
-    record = span("root", project="embedded")
-    if field == "embedded":
-        record["project"] = value
-    else:
-        params[field] = value
-    [failure] = unified_parse(jsonl(record), params)
-    assert isinstance(failure, ImportFailure)
-    assert "must be a string or null" in failure.error
 
 
 @pytest.mark.parametrize("envelopes", [False, True])

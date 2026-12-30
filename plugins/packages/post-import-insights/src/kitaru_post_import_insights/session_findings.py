@@ -26,27 +26,28 @@ import json
 import random
 from collections.abc import Sequence
 from contextlib import aclosing
-from typing import Any, Protocol, runtime_checkable
+from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, Field
 
 from kitaru.api_models.v1.insight import InsightInput
-from kitaru.api_models.v1.session import SessionOrigin, SessionStatus
+from kitaru.api_models.v1.session import SessionStatus
 from kitaru.api_models.v1.session_node import (
     NodeStatus,
     NodeType,
     SessionWithNodesResponse,
 )
 from kitaru.client import KitaruAPIClient
-from kitaru.client.exceptions import KitaruClientError
 from kitaru.json_pointer import resolve_json_pointer
 from kitaru.task.importer import stream_bounded
 from kitaru_post_import_insights.analyzer import (
     DEFAULT_OPENAI_MODEL,
     SESSION_PREFETCH_WINDOW,
+    get_server_url,
+    get_session_provider,
+    lookup_agent_name,
 )
-from kitaru_post_import_insights.models import MAX_NAME_LENGTH, MAX_SERVER_URL_LENGTH
 from kitaru_post_import_insights.openai_generator import (
     OpenAIInsightGenerationError,
     get_openai_credential,
@@ -136,16 +137,6 @@ MERGE_INSTRUCTIONS = (
     "what passing sessions do differently), and 1 to 3 short `suggested_questions` "
     "an engineer could ask next."
 )
-
-
-@runtime_checkable
-class _HasAgentsClient(Protocol):
-    agents: Any
-
-
-@runtime_checkable
-class _HasBaseUrl(Protocol):
-    base_url: str
 
 
 class _Check(BaseModel):
@@ -638,44 +629,6 @@ def _get_start(session: SessionWithNodesResponse) -> float:
     return started.timestamp() if started else float("-inf")
 
 
-def _get_provider(provider: str | None) -> str | None:
-    """Retain one provider label only when it is valid UTF-8 within length bounds."""
-    if provider is None or not provider or len(provider) > MAX_NAME_LENGTH:
-        return None
-    try:
-        provider.encode("utf-8")
-    except UnicodeEncodeError:
-        return None
-    return provider
-
-
-def _get_session_provider(session: SessionWithNodesResponse) -> str | None:
-    """Return a clean source label for one session."""
-    if session.session.origin is SessionOrigin.RECORDED:
-        return "recorded"
-    return _get_provider(session.session.imported_from)
-
-
-def _get_server_url(client: Any) -> str | None:
-    """Return the client's base URL when available and within length bounds."""
-    if not isinstance(client, _HasBaseUrl) or not isinstance(client.base_url, str):
-        return None
-    url = client.base_url.rstrip("/")
-    return url if 0 < len(url) <= MAX_SERVER_URL_LENGTH else None
-
-
-async def _lookup_agent_name(client: Any, agent_id: UUID) -> str | None:
-    """Fetch the agent display name when the client supports agent lookups."""
-    if not isinstance(client, _HasAgentsClient):
-        return None
-    try:
-        agent = await client.agents.get(agent_id)
-    except KitaruClientError:
-        return None
-    name = agent.name
-    return name if isinstance(name, str) and 0 < len(name) <= MAX_NAME_LENGTH else None
-
-
 async def analyze_session_findings(
     session_ids: list[UUID],
     *,
@@ -739,10 +692,10 @@ async def analyze_session_findings(
             )
         ) as stream,
     ):
-        server_url = _get_server_url(kitaru)
+        server_url = get_server_url(kitaru)
         async for session in stream:
             system_prompt = system_prompt or _find_system_prompt(session)
-            session_provider = _get_session_provider(session)
+            session_provider = get_session_provider(session, prefer_recorded=True)
             if agent_id is None:
                 agent_id = session.session.agent_id
                 shared_import_id = session.session.import_id
@@ -755,7 +708,7 @@ async def analyze_session_findings(
             collected.append((_get_start(session), _extract_session_record(session)))
             del session
         if agent_id is not None and resolved_agent_name is None:
-            resolved_agent_name = await _lookup_agent_name(kitaru, agent_id)
+            resolved_agent_name = await lookup_agent_name(kitaru, agent_id)
 
     collected.sort(key=lambda item: (item[0], str(item[1].session_id)))
     records = [record for _, record in collected]

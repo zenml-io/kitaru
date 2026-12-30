@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Simplify internal text-selector lookup and remove unreachable node-tree guards without changing import behavior.
+
 ## 0.6.1 - 2026-12-15
 
 - Require `langsmith>=0.16.12,<1` for the `api` and `adapter` extras so installations replace vulnerable `orjson` with `meteorjson`.

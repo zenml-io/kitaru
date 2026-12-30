@@ -15,18 +15,13 @@
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator
-from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, SdkMcpTool
+from claude_agent_sdk import SdkMcpTool
 
-import kitaru_claude_agent_sdk.runner as runner_module
 from kitaru.api_models.v1.replay import (
-    BaselineEvaluationMode,
     ReplayResponse,
-    ReplayStatus,
     ToolLookupMatch,
     ToolLookupResponse,
 )
@@ -34,82 +29,34 @@ from kitaru.api_models.v1.replay_config import (
     HistoryConfig,
     HistoryScope,
     StaticConfig,
-    ToolPolicy,
     ToolPolicyOnMiss,
 )
 from kitaru.api_models.v1.session_node import NodeStatus
 from kitaru.cache_keys import compute_tool_cache_key
 from kitaru_claude_agent_sdk import (
-    KitaruClaudeRunner,
     ToolPolicyError,
     ToolPolicyMissError,
     replayable_sdk_mcp_server,
 )
 from kitaru_claude_agent_sdk.codec import encode_tool_result
 
-from .conftest import FakeClient
-
-
-def _terminal() -> ResultMessage:
-    return ResultMessage(
-        subtype="success",
-        duration_ms=1,
-        duration_api_ms=1,
-        is_error=False,
-        num_turns=1,
-        session_id="session-1",
-        total_cost_usd=0,
-        usage={},
-        result="done",
-        uuid="result-1",
-    )
+from .._helpers import make_replay_response
+from .conftest import FakeClient, bind_replay_tools
 
 
 def _replay(config: HistoryConfig) -> ReplayResponse:
-    now = datetime.now(UTC)
-    return ReplayResponse(
-        id=uuid.uuid4(),
-        job_id=uuid.uuid4(),
-        experiment_run_id=None,
-        baseline_session_id=uuid.uuid4(),
-        result_session_id=None,
-        override=None,
-        tool_policy=ToolPolicy(
-            default=StaticConfig(cases=[], on_miss=ToolPolicyOnMiss.FAIL),
-            tools={"mcp__support__escalate": config},
-        ),
-        evaluators=[],
-        evaluate_baselines=False,
-        baseline_evaluation_mode=BaselineEvaluationMode.NONE,
-        status=ReplayStatus.PENDING,
-        error=None,
-        created=now,
-        updated=now,
+    return make_replay_response(
+        default=StaticConfig(cases=[], on_miss=ToolPolicyOnMiss.FAIL),
+        tools={"mcp__support__escalate": config},
     )
 
 
-async def _bind_wrapped_tool(
+async def _bind_escalate_tool(
     monkeypatch: pytest.MonkeyPatch, client: FakeClient, replay: ReplayResponse
 ) -> SdkMcpTool[Any]:
     async def original(_: dict[str, Any]) -> dict[str, Any]:
         raise AssertionError("live handler must not run")
 
-    client.replay = replay
-    monkeypatch.setattr(
-        runner_module.recording_module, "KitaruAPIClient", lambda: client
-    )
-    monkeypatch.setenv("KITARU_REPLAY_ID", str(replay.id))
-    wrapped: list[SdkMcpTool[Any]] = []
-
-    def factory(**kwargs: Any) -> dict[str, Any]:
-        wrapped.extend(kwargs["tools"])
-        return {"type": "sdk", "name": kwargs["name"], "instance": object()}
-
-    async def query(**_: Any) -> AsyncIterator[ResultMessage]:
-        yield _terminal()
-
-    monkeypatch.setattr(runner_module, "create_sdk_mcp_server", factory)
-    monkeypatch.setattr(runner_module, "sdk_query", query)
     server = replayable_sdk_mcp_server(
         name="support",
         tools=[
@@ -121,12 +68,8 @@ async def _bind_wrapped_tool(
             )
         ],
     )
-    await anext(
-        KitaruClaudeRunner(agent_id=uuid.uuid4()).query(
-            prompt="hello",
-            options=ClaudeAgentOptions(tools=[]),
-            replayable_servers=[server],
-        )
+    wrapped, _, _ = await bind_replay_tools(
+        monkeypatch, replay=replay, servers=[server], client=client
     )
     return wrapped[0]
 
@@ -154,7 +97,7 @@ async def test_claude_ignore_args_lookup_and_echoes_ignored_args(
             )
         )
     ]
-    tool = await _bind_wrapped_tool(monkeypatch, client, replay)
+    tool = await _bind_escalate_tool(monkeypatch, client, replay)
 
     result = await tool.handler({"queue": "billing", "reason": "reworded"})
 
@@ -175,7 +118,7 @@ async def test_claude_history_fail_miss_redacts_arguments(
     )
     client = FakeClient()
     client.tool_lookup_responses = [ToolLookupResponse(match=None)]
-    tool = await _bind_wrapped_tool(monkeypatch, client, replay)
+    tool = await _bind_escalate_tool(monkeypatch, client, replay)
 
     with pytest.raises(ToolPolicyMissError) as exc_info:
         await tool.handler({"queue": "billing", "api_key": "dummy-claude-token"})
@@ -216,8 +159,8 @@ async def test_claude_concurrent_ignored_args_collision_names_ignored_fields(
         )
 
     client = FakeClient()
-    client.replays.tool_lookup = slow_lookup  # type: ignore[method-assign]
-    tool = await _bind_wrapped_tool(monkeypatch, client, replay)
+    client.replays.tool_lookup = slow_lookup
+    tool = await _bind_escalate_tool(monkeypatch, client, replay)
 
     first = asyncio.ensure_future(
         tool.handler({"queue": "billing", "reason": "first reason"})

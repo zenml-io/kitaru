@@ -228,13 +228,10 @@ def _validate_media_source(value: Any, label: str) -> None:
         validate_number(source["duration_sec"], f"{label}.duration_sec")
 
 
-def _validate_content_parts(
-    value: Any, label: str, *, allow_action: bool
-) -> list[dict[str, Any]]:
+def _validate_content_parts(value: Any, label: str, *, allow_action: bool) -> None:
     if value is None:
-        return []
+        return
     allowed_types = _CONTENT_TYPES if allow_action else _OUTPUT_CONTENT_TYPES
-    parts: list[dict[str, Any]] = []
     for raw_part in get_list(value, label):
         part = get_object(raw_part, f"{label} part")
         kind = part.get("type")
@@ -278,8 +275,6 @@ def _validate_content_parts(
                 raise ValueError(f"{label} action part requires action_id payload")
             get_string(part["action_id"], f"{label}.action_id")
         validate_extensions(part.get("extensions"), f"{label}.extensions")
-        parts.append(part)
-    return parts
 
 
 def _validate_approval(value: Any, label: str) -> None:

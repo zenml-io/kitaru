@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remove dead setup exception branches and deduplicate passthrough policy handling and tool hook closures in the runner.
+
 ## 0.3.0 - 2026-12-10
 
 - Support `ignore_args` on `baseline`-scoped `history` tool policies so replay matches recorded calls without the listed top-level arguments, and include a redacted argument preview in failing `history` miss messages.

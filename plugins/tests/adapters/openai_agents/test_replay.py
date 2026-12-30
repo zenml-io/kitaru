@@ -17,7 +17,6 @@ import asyncio
 import json
 import uuid
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
@@ -37,9 +36,6 @@ from agents.run_config import CallModelData, ModelInputData
 from openai.types.responses import ResponseFunctionToolCall
 
 from kitaru.api_models.v1.replay import (
-    BaselineEvaluationMode,
-    ReplayResponse,
-    ReplayStatus,
     ToolLookupMatch,
     ToolLookupResponse,
 )
@@ -52,7 +48,6 @@ from kitaru.api_models.v1.replay_config import (
     StaticCase,
     StaticConfig,
     StaticMatchMode,
-    ToolPolicy,
     ToolPolicyOnMiss,
 )
 from kitaru.api_models.v1.session_node import NodeStatus
@@ -65,33 +60,7 @@ from kitaru_openai_agents.replay import (
     prepare_replay,
 )
 
-
-def _replay(
-    *,
-    override: ReplayOverride | None = None,
-    default: Any | None = None,
-    tools: dict[str, Any] | None = None,
-) -> ReplayResponse:
-    now = datetime.now(UTC)
-    return ReplayResponse(
-        id=uuid.uuid4(),
-        job_id=uuid.uuid4(),
-        experiment_run_id=None,
-        baseline_session_id=uuid.uuid4(),
-        result_session_id=None,
-        override=override,
-        tool_policy=ToolPolicy(
-            default=default or PassthroughConfig(),
-            tools=tools or {},
-        ),
-        evaluators=[],
-        evaluate_baselines=False,
-        baseline_evaluation_mode=BaselineEvaluationMode.NONE,
-        status=ReplayStatus.PENDING,
-        error=None,
-        created=now,
-        updated=now,
-    )
+from .._helpers import make_replay_response as _replay
 
 
 def _function_tool(

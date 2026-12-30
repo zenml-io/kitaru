@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remove redundant parent span membership check during Mastra trace normalization without changing import behavior.
+
 ## 0.3.0 - 2026-11-25
 
 - Import Mastra's `inputDetails.cacheWrite` usage as `cache_write_input_tokens`.

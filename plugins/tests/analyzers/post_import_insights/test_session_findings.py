@@ -743,3 +743,17 @@ def test_step_strip_skipped_without_locator_and_cli_extra_in_handoff() -> None:
         assert not any(isinstance(a, StepStripArtifact) for a in item.artifacts)
         assert item.action is not None
         assert "uv tool install 'kitaru[cli]'" in item.action.prompt
+
+
+def test_get_session_provider_respects_recorded_precedence() -> None:
+    """Preserve recorded-first vs imported-first provider attribution."""
+    from kitaru_post_import_insights.analyzer import get_session_provider
+
+    recorded_with_importer = _session(1, "Ok.")
+    recorded_with_importer.session.origin = SessionOrigin.RECORDED
+    recorded_with_importer.session.imported_from = "langfuse"
+
+    assert get_session_provider(recorded_with_importer) == "langfuse"
+    assert (
+        get_session_provider(recorded_with_importer, prefer_recorded=True) == "recorded"
+    )
