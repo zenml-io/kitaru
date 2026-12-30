@@ -7,7 +7,7 @@ import { type LanguageModel, stepCountIs } from "ai";
 import { createDeterministicModel } from "./deterministic-model.js";
 import { supportTools } from "./tools.js";
 
-export const REQUESTED_MODEL_ID = "openai/gpt-5-nano";
+export const REQUESTED_MODEL_ID = "openai/gpt-6-luna";
 
 export const SUPPORT_INSTRUCTIONS = `
 You are a support-triage agent. For every case:
@@ -19,20 +19,20 @@ You are a support-triage agent. For every case:
 Never claim that an action was queued unless the tool returned queued=true.
 `.trim();
 
-// Published gpt-5-nano list prices in US dollars per million tokens. Kitaru
+// Published gpt-6-luna list prices in US dollars per million tokens. Kitaru
 // stores whatever cost the adapter sends and never prices a call itself, so a
 // session has no cost estimate without a calculator like this one. The sibling
 // mastra_support_triage example carries the same two prices and the same
 // estimateSupportCost helper; each example stays copy-pasteable on its own, so
 // update both whenever OpenAI reprices the model.
-const INPUT_USD_PER_MILLION = 0.05;
-const OUTPUT_USD_PER_MILLION = 0.4;
+const INPUT_USD_PER_MILLION = 0.1;
+const OUTPUT_USD_PER_MILLION = 0.5;
 
 function configuredModel(replay = false): LanguageModel {
   if (process.env.KITARU_VERCEL_AI_TEST_MODEL === "1") {
     return createDeterministicModel(replay);
   }
-  return openai("gpt-5-nano");
+  return openai("gpt-6-luna");
 }
 
 export function resolveModel(modelId: string): LanguageModel {

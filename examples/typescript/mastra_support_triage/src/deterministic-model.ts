@@ -27,7 +27,7 @@ function toolResult(
     request: { body: { fixtureStep: suffix } },
     response: {
       id: `fixture-response-${suffix}`,
-      modelId: "gpt-5-nano-fixture",
+      modelId: "gpt-6-luna-fixture",
       timestamp: new Date(0),
     },
     usage: { inputTokens: 20, outputTokens: 8, totalTokens: 28 },
@@ -53,7 +53,7 @@ function textResult(): ModelResult {
     request: { body: { fixtureStep: "decision" } },
     response: {
       id: "fixture-response-decision",
-      modelId: "gpt-5-nano-fixture",
+      modelId: "gpt-6-luna-fixture",
       timestamp: new Date(0),
     },
     usage: { inputTokens: 30, outputTokens: 20, totalTokens: 50 },
@@ -86,7 +86,7 @@ export function createDeterministicModel(replay = false): unknown {
   ];
   let index = 0;
   return new MastraLanguageModelV2Mock({
-    modelId: "gpt-5-nano-fixture",
+    modelId: "gpt-6-luna-fixture",
     provider: "openai-fixture",
     doGenerate: async (options: ModelCall) => {
       const serializedOptions = JSON.stringify(options);

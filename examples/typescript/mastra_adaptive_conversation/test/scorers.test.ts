@@ -103,7 +103,7 @@ describe("generated conversation scorers", () => {
     ]);
     expect(result.every((row) => Boolean(row.explanation))).toBe(true);
     expect(judge).toHaveBeenCalledWith(messages, {
-      model: "gpt-5-nano",
+      model: "gpt-6-luna",
       instructions: DEFAULT_JUDGE_INSTRUCTIONS,
     });
     expect(mapConversation(view()).input.messages).toEqual(messages);
@@ -148,11 +148,11 @@ describe("generated conversation scorers", () => {
     const judge = vi.fn(async () => ({ score: 1, reason: "Checked history" }));
     const evaluator = createConversationEvaluator(judge);
     await evaluator(view(), {
-      judge_model: "gpt-5-nano",
+      judge_model: "gpt-6-luna",
       judge_instructions: "Independent rubric",
     });
     expect(judge).toHaveBeenCalledWith(messages, {
-      model: "gpt-5-nano",
+      model: "gpt-6-luna",
       instructions: "Independent rubric",
     });
     const changed = view();
@@ -165,7 +165,7 @@ describe("generated conversation scorers", () => {
       judge: { configuration: "another-recorded-judge" },
     });
     await evaluator(changed, {
-      judge_model: "gpt-5-nano",
+      judge_model: "gpt-6-luna",
       judge_instructions: "Independent rubric",
     });
     expect(judge.mock.calls[1]).toEqual(judge.mock.calls[0]);
@@ -265,7 +265,8 @@ describe("generated conversation scorers", () => {
     vi.stubEnv("OPENAI_API_KEY", "test-key");
     const fetchMock = vi.fn(async (_url: string, options: RequestInit) => {
       const request = JSON.parse(String(options.body));
-      expect(request.model).toBe("gpt-5-nano");
+      expect(request.model).toBe("gpt-6-luna");
+      expect(request.reasoning).toEqual({ effort: "low" });
       expect(request.instructions).toBe("Independent rubric");
       expect(request.max_output_tokens).toBe(2000);
       expect(options.signal).toBeInstanceOf(AbortSignal);

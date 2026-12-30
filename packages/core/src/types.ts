@@ -2,9 +2,7 @@ import type { components } from "./generated/openapi.js";
 
 export type JsonPrimitive = null | boolean | number | string;
 export type JsonValue =
-  | JsonPrimitive
-  | JsonValue[]
-  | { [key: string]: JsonValue };
+  JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 
 export type ReplayOverride = components["schemas"]["ReplayOverride"];
 export type ToolPolicyConfig = components["schemas"]["ToolPolicy"];
@@ -38,8 +36,7 @@ export type ManualAnnotationCreateRequest =
 export type InvestigationAnswerCreateRequest =
   components["schemas"]["InvestigationAnswerCreateRequest"];
 export type AnnotationCreateRequest =
-  | ManualAnnotationCreateRequest
-  | InvestigationAnswerCreateRequest;
+  ManualAnnotationCreateRequest | InvestigationAnswerCreateRequest;
 export type AnnotationResponse = components["schemas"]["AnnotationResponse"];
 export type AnnotationUpdateRequest =
   components["schemas"]["AnnotationUpdateRequest"];

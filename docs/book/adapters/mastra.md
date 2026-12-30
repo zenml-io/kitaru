@@ -522,7 +522,7 @@ A separate structuring model can be supplied only to `generate()` in the per-run
 const result = await recordedAgent.generate(messages, {
   structuredOutput: {
     schema: supportDecisionSchema,
-    model: "openai/gpt-5-nano",
+    model: "openai/gpt-6-luna",
   },
 });
 ```

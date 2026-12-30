@@ -1,6 +1,6 @@
 # Mastra support triage
 
-This demo records and replays a real Mastra `Agent` using OpenAI `gpt-5-nano`. The agent investigates a delayed order and suspected duplicate charge with three local tools:
+This demo records and replays a real Mastra `Agent` using OpenAI `gpt-6-luna`. The agent investigates a delayed order and suspected duplicate charge with three local tools:
 
 - `lookupAccount` and `lookupOrder` read versioned fixtures.
 - `queueRefundReview` appends one line on every real call.
@@ -9,7 +9,7 @@ The TypeScript driver uses `@zenml-io/kitaru/node` to read the login selected by
 
 During replay, Kitaru returns the original `queueRefundReview` result from history, so the append-only outbox stays at one line. The replay also replaces the input, system instructions, and `maxOutputTokens`, then runs three Python evaluations against the result session.
 
-Every LLM node records `openai/gpt-5-nano` as the requested model and the model ID that the provider served. Kitaru does not price a call itself, so `agent.ts` supplies a `costCalculator` that converts recorded token usage into dollars.
+Every LLM node records `openai/gpt-6-luna` as the requested model and the model ID that the provider served. Kitaru does not price a call itself, so `agent.ts` supplies a `costCalculator` that converts recorded token usage into dollars.
 
 ## Run
 
