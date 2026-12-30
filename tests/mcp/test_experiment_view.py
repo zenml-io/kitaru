@@ -573,10 +573,10 @@ def test_the_view_page_is_self_contained() -> None:
     html = load_experiment_view_html()
 
     assert not re.search(r"\{\{[A-Z_]+\}\}", html)
-    # Beyond inline code the page names two origins: the lockup's link, which
-    # the host opens, and the font origin the resource declares in its CSP.
+    # Beyond inline code the page names one origin: the font origin the
+    # resource declares in its CSP. The lockup's link comes from the context.
     origins = {m.group(1) for m in re.finditer(r"(https?://[^/\"'\s)]+)", html)}
-    assert origins == {"https://cloud.zenml.io", "https://fonts.gstatic.com"}
+    assert origins == {"https://fonts.gstatic.com"}
     assert not re.search(r"<(script|link|img|iframe)[^>]+(src|href)=\"(?!data:)", html)
     assert "@import" not in html
     # CSS loads only the kit's fonts.

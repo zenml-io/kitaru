@@ -29,6 +29,7 @@ from kitaru.api_models.v1.filter import (
     FilterOp,
     OrFilter,
 )
+from kitaru.api_models.v1.info import ServerInfoResponse
 from kitaru.api_models.v1.investigation import (
     InvestigationResponse,
     InvestigationSessionQuestion,
@@ -202,13 +203,27 @@ class _Investigations:
 
 
 class _Info:
-    async def get(self) -> object:
-        raise APIError(503, "no info")
+    def __init__(self, info: ServerInfoResponse | None = None) -> None:
+        self._info = info or ServerInfoResponse(
+            version="0.29.0",
+            auth_scheme="control_plane",
+            control_plane_api_url="https://pro.internal.example/api",
+            dashboard_url="https://pro.internal.example/kitaru-workspaces/ws-1",
+        )
+
+    async def get(self) -> ServerInfoResponse:
+        return self._info
 
 
 class _Client:
+    base_url = "https://kitaru.internal.example"
+
     def __init__(
-        self, sessions: int = 2, annotations: list[AnnotationResponse] | None = None
+        self,
+        sessions: int = 2,
+        annotations: list[AnnotationResponse] | None = None,
+        *,
+        info: ServerInfoResponse | None = None,
     ) -> None:
         self.session_id, self.node_id, self.investigation_id = (
             uuid.uuid4(),
@@ -252,7 +267,7 @@ class _Client:
             self.links,
         )
         self.annotations = _Annotations(annotations or [])
-        self.info = _Info()
+        self.info = _Info(info)
 
     async def close(self) -> None:
         return None
@@ -337,7 +352,17 @@ async def test_the_viewer_page_reads_the_whole_session() -> None:
         == "observation"
     )
     assert [entry["position"] for entry in data["investigation"]["sessions"]] == [0, 1]
-    assert data["capabilities"] == {"mode": "standard", "can_write": True}
+    assert data["capabilities"] == {
+        "mode": "standard",
+        "can_write": True,
+    }
+    assert envelope["context"]["hosted"] is False
+    assert envelope["context"]["access_level"] == "write"
+    assert envelope["context"]["can_write"] is True
+    assert envelope["context"]["is_pro"] is True
+    assert envelope["context"]["server_version"] == "0.29.0"
+    assert envelope["context"]["brand_url"] == "https://pro.internal.example"
+    assert envelope["context"]["features"] is None
     # Viewers resolve `/reasoning/...` paths against the stitched reasoning.
     assert data["nodes"][0]["reasoning"] == "Check the strand."
 
@@ -361,11 +386,20 @@ async def test_read_only_mode_opens_the_viewer_without_write_access() -> None:
     client = _Client()
     server, context = _context(client, mode=CapabilityMode.READ_ONLY)
 
-    envelope = await _call(
-        server, context, "kitaru_session_view", {"session_id": str(client.session_id)}
+    result = await server.call_tool(
+        "kitaru_session_view",
+        {"request": {"session_id": str(client.session_id)}},
+        context=context,
     )
+    assert isinstance(result, CallToolResult)
+    envelope = cast(dict[str, Any], result.structured_content)
+    text = cast(TextContent, result.content[0]).text
 
     assert envelope["data"]["can_write"] is False
+    assert envelope["context"]["hosted"] is False
+    assert envelope["context"]["access_level"] == "read"
+    assert envelope["context"]["can_write"] is False
+    assert "--mode standard" in text
     assert "kitaru_viewer_write" not in [
         tool.name for tool in await server.list_tools()
     ]

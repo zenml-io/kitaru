@@ -86,6 +86,7 @@ def test_the_lockup_opens_zenml_cloud_through_the_host(page: dict[str, Any]) -> 
     assert [link.rstrip("/") for link in page["hosted"]["links"]] == [
         "https://cloud.zenml.io"
     ]
+    assert page["localBrand"] == {"href": None, "role": "img", "links": []}
 
 
 def test_a_local_server_gets_only_the_request(page: dict[str, Any]) -> None:

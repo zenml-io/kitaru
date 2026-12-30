@@ -19,6 +19,7 @@ from kitaru.api_models.v1.experiment_run import (
     ExperimentRunResponse,
 )
 from kitaru.api_models.v1.filter import FilterCondition
+from kitaru.api_models.v1.info import ServerInfoResponse
 from kitaru.api_models.v1.replay import ReplayResponse
 from kitaru.api_models.v1.session import SessionResponse, SessionStatus
 from kitaru.client.exceptions import APIError
@@ -339,10 +340,30 @@ class _Evaluations:
             yield evaluation
 
 
+class _Info:
+    def __init__(self, info: ServerInfoResponse | None = None) -> None:
+        self._info = info or ServerInfoResponse(
+            version="0.29.0",
+            auth_scheme="control_plane",
+            control_plane_api_url="https://pro.internal.example/api",
+            dashboard_url="https://pro.internal.example/kitaru-workspaces/ws-1",
+        )
+
+    async def get(self) -> ServerInfoResponse:
+        return self._info
+
+
 class World:
     """One experiment with two comparable runs, plus an experiment with none."""
 
-    def __init__(self, *, readable_versions: bool = True) -> None:
+    base_url = "https://kitaru.internal.example"
+
+    def __init__(
+        self,
+        *,
+        readable_versions: bool = True,
+        info: ServerInfoResponse | None = None,
+    ) -> None:
         self.experiment = _experiment("refund-policy-v3-model-swap", minute=1)
         self.empty = _experiment("escalation-routing", minute=2)
         self.other = _experiment("tone-rewrite", minute=0)
@@ -375,3 +396,4 @@ class World:
         self.agent_versions = self.cohort_versions = self.cohorts = versions
         self.sessions = _Sessions()
         self.evaluations = _Evaluations()
+        self.info = _Info(info)

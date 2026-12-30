@@ -227,12 +227,14 @@ class SessionViewResult(ToolResult):
     """Session view result."""
 
     data: SessionViewOpened | None = None
+    context: dict[str, JsonValue] | None = None
 
 
 class ViewerReadResult(ToolResult):
     """Viewer read result."""
 
     data: SessionViewData | ViewerSource | ViewerNodesPage | None = None
+    context: dict[str, JsonValue] | None = None
 
 
 class ViewerWriteResult(ToolResult):

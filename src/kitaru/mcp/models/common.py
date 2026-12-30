@@ -102,6 +102,7 @@ class ToolSuccessPayload(MCPModel):
     data: object
     warnings: list[str] = Field(default_factory=list)
     links: dict[str, str] = Field(default_factory=dict)
+    context: dict[str, JsonValue] | None = None
     text: str | None = Field(
         default=None,
         description="Plain-language summary sent as the text result instead of "

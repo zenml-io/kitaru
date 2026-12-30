@@ -21,6 +21,7 @@ from kitaru.api_models.v1.filter import (
 from kitaru.api_models.v1.session import SessionListParams, SessionResponse
 from kitaru.api_models.v1.session_node import SessionNodeListParams, SessionNodeResponse
 from kitaru.client.api_client import KitaruAPIClient
+from kitaru.mcp.context import build_context
 from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.models.common import ToolSuccessPayload
@@ -98,7 +99,11 @@ async def handle_failure_matrix(
         if compare is not None
         else None,
     )
-    return ToolSuccessPayload(data=data, text=describe_matrix(data, request.sources))
+    return ToolSuccessPayload(
+        data=data,
+        context=build_context(state),
+        text=describe_matrix(data, request.sources),
+    )
 
 
 async def handle_failure_cell(

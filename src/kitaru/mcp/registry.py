@@ -228,6 +228,7 @@ async def invoke_tool(
                 to_json_data(data.data),
                 warnings=data.warnings,
                 links=data.links,
+                context=data.context,
             )
             text = data.text
         else:

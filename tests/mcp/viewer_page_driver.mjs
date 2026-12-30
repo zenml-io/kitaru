@@ -7,14 +7,14 @@ import vm from "node:vm";
 
 const runtime = fs.readFileSync(process.argv[2], "utf8");
 
-function viewData(request) {
+function viewData(request, { canWrite = true } = {}) {
   if (!request.investigation_id) {
     return {
       session: { id: request.session_id },
       nodes: [],
       nodes_cursor: request.session_id === "first" ? "more" : null,
       annotations: [],
-      capabilities: { can_write: true },
+      capabilities: { can_write: canWrite },
     };
   }
   const position = request.position ?? 0;
@@ -23,7 +23,7 @@ function viewData(request) {
     nodes: [],
     nodes_cursor: null,
     annotations: [],
-    capabilities: { can_write: true },
+    capabilities: { can_write: canWrite },
     investigation: {
       id: request.investigation_id, name: "Review", position, status: "open",
       sessions: [{ position: 0, verdict: null }, { position: 1, verdict: null }],
@@ -35,7 +35,11 @@ function viewData(request) {
   };
 }
 
-async function openPage(inputs, opening = { session_id: "first" }) {
+async function openPage(
+  inputs,
+  opening = { session_id: "first" },
+  { canWrite = true, hosted = false, serverReadOnly = false } = {},
+) {
   const calls = [];
   const elements = [];
   const listeners = {};
@@ -54,7 +58,7 @@ async function openPage(inputs, opening = { session_id: "first" }) {
         calls.push({ operation: request.operation, session: request.session_id ?? null, host });
         const data = {
           viewer_source: { html: "<p>viewer</p>" },
-          view: viewData(request),
+          view: viewData(request, { canWrite }),
           nodes: { nodes: [], nodes_cursor: null },
           note: { id: `note-${calls.length}`, text: request.text },
           verdict: {
@@ -62,7 +66,18 @@ async function openPage(inputs, opening = { session_id: "first" }) {
             investigation_status: "in_progress",
           },
         }[request.operation];
-        result = { structuredContent: { ok: true, data } };
+        const ctx = request.operation === "view"
+          ? {
+            is_pro: hosted ? true : null,
+            hosted,
+            can_write: canWrite,
+            access_level: canWrite ? "write" : "read",
+            multi_workspace: hosted,
+            features: null,
+            ...(serverReadOnly ? { server_read_only: true } : {}),
+          }
+          : undefined;
+        result = { structuredContent: { ok: true, data, ...(ctx ? { context: ctx } : {}) } };
         if (request.operation === held) {
           held = null;
           release = () => receive({ id: message.id, result });
@@ -276,6 +291,19 @@ async function answerDraftAcrossInvestigations() {
   return { keptOnRerender, shownInSecond, keptOnReturn: answerBox("cause").value };
 }
 
+async function readOnlyCopy(hosted, { serverReadOnly = false } = {}) {
+  const { win, elements, panel } = await openPage(
+    { first: hosted ? { workspace: "research" } : {} },
+    { session_id: "first" },
+    { canWrite: false, hosted, serverReadOnly },
+  );
+  panel();
+  const banner = elements.findLast((e) => e.className === "kv-banner")?.textContent ?? null;
+  let error = null;
+  try { await win.kitaru.note({ text: "blocked" }); } catch (e) { error = e.message; }
+  return { banner, error };
+}
+
 console.log(JSON.stringify({
   hosted: await workspaces({ first: { workspace: "research" }, next: { workspace: "second" } }),
   local: await workspaces({ first: {}, next: {} }),
@@ -286,4 +314,7 @@ console.log(JSON.stringify({
   noteButtonAcrossSessions: await noteButtonAcrossSessions(),
   verdictDuringRerender: await verdictDuringRerender(),
   answerDraftAcrossInvestigations: await answerDraftAcrossInvestigations(),
+  readOnlyLocal: await readOnlyCopy(false),
+  readOnlyHosted: await readOnlyCopy(true),
+  readOnlyHostedServer: await readOnlyCopy(true, { serverReadOnly: true }),
 }));
