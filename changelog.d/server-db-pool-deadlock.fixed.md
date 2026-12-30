@@ -1,0 +1,1 @@
+- Fixed database connection-pool self-deadlocks under concurrent session creation and failed device-auth writes by routing out-of-band counter and attempt transactions through a dedicated auxiliary engine pool (configurable via `KITARU_SERVER_DB_AUXILIARY_POOL_SIZE` and `KITARU_SERVER_DB_AUXILIARY_MAX_OVERFLOW`, defaulting to 2 base connections and 3 overflow connections).

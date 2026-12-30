@@ -110,6 +110,16 @@ async def test_put_and_get(store: BlobDataStore) -> None:
     assert await store.get("a" * 64) == b"content"
 
 
+async def test_exists(store: BlobDataStore) -> None:
+    """Report whether content is present for a hash before and after writes."""
+    sha = "a" * 64
+    assert await store.exists(sha) is False
+    await store.put(sha, b"content")
+    assert await store.exists(sha) is True
+    await store.delete(sha)
+    assert await store.exists(sha) is False
+
+
 async def test_put_is_idempotent(store: BlobDataStore) -> None:
     """Keep the first write on a repeat put of the same hash."""
     await store.put("a" * 64, b"first")

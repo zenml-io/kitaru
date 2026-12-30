@@ -143,21 +143,6 @@ class TaskTransitions:
             )
         return stored
 
-    async def start_job(self, job_id: uuid.UUID) -> None:
-        """Move a pending job to running, leaving an already started job alone.
-
-        Args:
-            job_id: Id of the job.
-
-        Raises:
-            JobNotFound: No job has this id.
-        """
-        job = await self._jobs.get(job_id, exclusive=True)
-        if job.status is not JobStatus.PENDING:
-            return
-        job.start(datetime.now(UTC))
-        await self._jobs.update(job)
-
     async def start_jobs(self, job_ids: Sequence[uuid.UUID]) -> None:
         """Move every pending job among the ids to running in one batch.
 

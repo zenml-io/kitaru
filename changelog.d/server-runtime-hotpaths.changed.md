@@ -1,4 +1,2 @@
-- Routed out-of-band session-number allocation and failed device-auth attempt writes through a dedicated auxiliary database engine pool to eliminate connection-pool self-deadlocks under concurrent writes.
-- Batched job startup and execution-spec resource prefetching in `TaskService.claim_tasks` so claiming a batch of tasks runs in O(1) SQL queries instead of O(N).
-- Replaced full-job task scans in `TaskTransitions.advance_job` with an indexed `EXISTS` check (`TaskRepository.has_non_terminal`) so intermediate task completions no longer hydrate every sibling task under the job row lock.
-- Deduplicated blob uploads before writing content, deduplicated blob ids, SHA-256 fetches, and deserialization in `PayloadStore.resolve`, and lowered `GZipMiddleware` compression level to 4.
+- Reduced database query overhead on server runtime hot paths: successful multi-task worker claims now load execution-spec inputs and start jobs in O(1) batched queries, and intermediate task completions check for remaining live tasks without loading every sibling task under the job lock.
+- Reduced blob and response overhead by skipping redundant content writes on duplicate uploads while repairing missing content, checking S3 existence before opening database transactions, deduplicating blob reads during payload resolution, and lowering HTTP gzip compression to level 4.

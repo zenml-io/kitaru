@@ -25,8 +25,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from conftest import pg_session_with_engine, postgres_available
 from kitaru.api_models.v1.job import JobKind, JobStatus
-from kitaru.api_models.v1.task import TaskStatus
-from kitaru.api_models.v1.worker import WorkerRuntime
+from kitaru.api_models.v1.session import SessionOrigin
+from kitaru.api_models.v1.task import TaskKind, TaskStatus
+from kitaru.api_models.v1.worker import WorkerClaim, WorkerRuntime, WorkerScope
 from kitaru.server.adapters.db.encryption import AesGcmCipher
 from kitaru.server.adapters.db.errors import is_lock_not_available
 from kitaru.server.adapters.db.repositories.account_repository import (
@@ -74,8 +75,16 @@ from kitaru.server.application.services.task_transitions import TaskTransitions
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import Agent
 from kitaru.server.domain.agent_version import AgentVersion, RunSpec
+from kitaru.server.domain.base import NotFoundError
 from kitaru.server.domain.job import Job
-from kitaru.server.domain.task import AgentTask, Task
+from kitaru.server.domain.plugin import (
+    IncompatiblePluginVersion,
+    PackagePluginSource,
+    Plugin,
+    PluginKind,
+)
+from kitaru.server.domain.session import Session
+from kitaru.server.domain.task import AgentTask, EvaluationTask, Task, TaskSpec
 from kitaru.server.domain.worker import Worker
 from kitaru_test_support import UNSCOPED_WORKER_SCOPE
 
@@ -318,7 +327,7 @@ async def test_job_cancel_survives_concurrent_task_claim(
                     id=job_id,
                     owner_id=owner.id,
                     kind=JobKind.REPLAY,
-                    status=JobStatus.PENDING,
+                    status=JobStatus.RUNNING,
                 )
             )
         await seed_session.commit()
@@ -421,6 +430,227 @@ async def test_job_cancel_survives_concurrent_task_claim(
             for job_id in (JOB_LOW_ID, JOB_HIGH_ID):
                 job = await jobs.get(job_id)
                 assert job.cancel_requested_at is not None
+
+
+async def test_concurrent_claims_on_running_jobs_with_spec_failures_do_not_deadlock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two workers hitting spec-build failures on already-running jobs never deadlock.
+
+    Regression test: ``start_pending`` only locks ``PENDING`` jobs. When two
+    workers claim tasks on already-``RUNNING`` jobs in opposite job-id orders
+    and fail or cancel them via ``apply_status``, locking all claimed jobs in
+    ascending id order via ``get_many_locked`` prevents opposite-order lock
+    acquisition inside ``advance_job``.
+    """
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+
+    task_w1_high_job = uuid.UUID("00000000-0000-0000-0000-000000000101")
+    task_w1_low_job = uuid.UUID("00000000-0000-0000-0000-000000000102")
+    task_w2_low_job = uuid.UUID("00000000-0000-0000-0000-000000000201")
+    task_w2_high_job = uuid.UUID("00000000-0000-0000-0000-000000000202")
+
+    async with pg_session_with_engine() as (seed_session, engine):
+        now = datetime.now(UTC)
+        owner = await SQLAccountRepository(seed_session).create(Account(name="owner"))
+        live_agent = await SQLAgentRepository(seed_session).create(
+            Agent(owner_id=owner.id, name="live-agent")
+        )
+        deleted_agent = await SQLAgentRepository(seed_session).create(
+            Agent(owner_id=owner.id, name="deleted-agent")
+        )
+        deleted_agent_version = await SQLAgentVersionRepository(seed_session).create(
+            AgentVersion(
+                owner_id=owner.id,
+                agent_id=deleted_agent.id,
+                run_spec=RunSpec(command="run.sh", timeout_seconds=60),
+            )
+        )
+        # Soft-delete the agent after creating its version so claim-time spec
+        # building cancels tasks pinned to this version.
+        await SQLAgentRepository(seed_session).mark_deleted(deleted_agent.id)
+
+        session_repo = SQLSessionRepository(seed_session, engine)
+        input_session = await session_repo.create(
+            Session(
+                owner_id=owner.id,
+                agent_id=live_agent.id,
+                number=1,
+                origin=SessionOrigin.RECORDED,
+            )
+        )
+        plugin_repo = SQLPluginRepository(seed_session)
+        incompat_plugin = await plugin_repo.create(
+            Plugin(
+                owner_id=owner.id,
+                kind=PluginKind.EVALUATOR,
+                name="incompat-eval",
+            )
+        )
+        incompat_version = await plugin_repo.create_version(
+            incompat_plugin.id,
+            PackagePluginSource(entrypoint="pkg:fn", requirement="pkg==1.0.0"),
+            display_version=None,
+        )
+
+        worker_repo = SQLWorkerRepository(seed_session)
+        agent_worker = await worker_repo.register(
+            Worker(
+                owner_id=owner.id,
+                name="agent-worker",
+                scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.AGENT)]),
+                runtime=WorkerRuntime(platform="bare"),
+                last_seen_at=now,
+            )
+        )
+        eval_worker = await worker_repo.register(
+            Worker(
+                owner_id=owner.id,
+                name="eval-worker",
+                scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.EVALUATOR)]),
+                runtime=WorkerRuntime(platform="bare"),
+                last_seen_at=now,
+            )
+        )
+
+        for job_id in (JOB_LOW_ID, JOB_HIGH_ID):
+            await SQLJobRepository(seed_session).create(
+                Job(
+                    id=job_id,
+                    owner_id=owner.id,
+                    kind=JobKind.REPLAY,
+                    status=JobStatus.RUNNING,
+                    started_at=now,
+                )
+            )
+
+        task_repo = SQLTaskRepository(seed_session)
+        # Agent worker claims JOB_HIGH_ID first, then JOB_LOW_ID.
+        await task_repo.create(
+            AgentTask(
+                id=task_w1_high_job,
+                job_id=JOB_HIGH_ID,
+                agent_version_id=deleted_agent_version.id,
+            )
+        )
+        await task_repo.create(
+            AgentTask(
+                id=task_w1_low_job,
+                job_id=JOB_LOW_ID,
+                agent_version_id=deleted_agent_version.id,
+            )
+        )
+        # Evaluator worker claims JOB_LOW_ID first, then JOB_HIGH_ID.
+        await task_repo.create(
+            EvaluationTask(
+                id=task_w2_low_job,
+                job_id=JOB_LOW_ID,
+                plugin_version_id=incompat_version.id,
+                input_session_id=input_session.id,
+            )
+        )
+        await task_repo.create(
+            EvaluationTask(
+                id=task_w2_high_job,
+                job_id=JOB_HIGH_ID,
+                plugin_version_id=incompat_version.id,
+                input_session_id=input_session.id,
+            )
+        )
+        await seed_session.commit()
+
+        from kitaru.server.application.services import task_spec as task_spec_module
+
+        def reject_incompat(plugin: object, plugin_version: object) -> None:
+            _ = plugin
+            if getattr(plugin_version, "id", None) == incompat_version.id:
+                raise IncompatiblePluginVersion(
+                    "incompat-eval", 1, "kitaru-test", "1.0.0", 2
+                )
+
+        monkeypatch.setattr(
+            task_spec_module, "check_plugin_version_runnable", reject_incompat
+        )
+
+        session_factory = async_sessionmaker(
+            bind=engine, class_=AsyncSession, expire_on_commit=False
+        )
+        both_claimed = asyncio.Event()
+        claimed_workers = 0
+        worker1_in_build_specs = asyncio.Event()
+        worker2_blocked = asyncio.Event()
+
+        real_claim_pending = SQLTaskRepository.claim_pending
+
+        async def synced_claim_pending(
+            self: SQLTaskRepository,
+            scope: WorkerScope,
+            worker_id: uuid.UUID,
+            limit: int,
+            now_arg: datetime,
+        ) -> list[Task]:
+            nonlocal claimed_workers
+            tasks = await real_claim_pending(self, scope, worker_id, limit, now_arg)
+            claimed_workers += 1
+            if claimed_workers == 2:
+                both_claimed.set()
+            await asyncio.wait_for(both_claimed.wait(), timeout=20)
+            if worker_id == eval_worker.id:
+                await asyncio.wait_for(worker1_in_build_specs.wait(), timeout=20)
+            return tasks
+
+        monkeypatch.setattr(SQLTaskRepository, "claim_pending", synced_claim_pending)
+
+        real_build_specs = TaskSpecBuilder.build_specs
+
+        async def paused_build_specs(
+            self: TaskSpecBuilder, tasks: Sequence[Task]
+        ) -> dict[uuid.UUID, TaskSpec | NotFoundError | IncompatiblePluginVersion]:
+            if any(task.id == task_w1_high_job for task in tasks):
+                worker1_in_build_specs.set()
+                await asyncio.wait_for(worker2_blocked.wait(), timeout=20)
+            return await real_build_specs(self, tasks)
+
+        monkeypatch.setattr(TaskSpecBuilder, "build_specs", paused_build_specs)
+
+        async def claim_as(worker_id: uuid.UUID) -> str:
+            async with session_factory() as session:
+                service = _build_task_service(session, engine, EventDispatcher())
+                actor = WorkerAuthContext(
+                    account=owner, principal=WorkerPrincipal(worker_id=worker_id)
+                )
+                try:
+                    claimed = await service.claim_tasks(10, actor=actor)
+                    await session.commit()
+                    return f"ok:{len(claimed)}"
+                except Exception as exc:
+                    await session.rollback()
+                    return type(exc).__name__
+
+        worker1 = asyncio.create_task(claim_as(agent_worker.id))
+        worker2 = asyncio.create_task(claim_as(eval_worker.id))
+        monitor = asyncio.create_task(
+            _wait_for_lock_wait(session_factory, worker2_blocked)
+        )
+
+        results = await asyncio.wait_for(
+            asyncio.gather(worker1, worker2, monitor), timeout=30
+        )
+        assert results[:2] == ["ok:0", "ok:0"]
+
+        async with session_factory() as verify_session:
+            tasks = SQLTaskRepository(verify_session)
+            assert (await tasks.get(task_w1_high_job)).status is TaskStatus.CANCELED
+            assert (await tasks.get(task_w1_low_job)).status is TaskStatus.CANCELED
+            failed_low = await tasks.get(task_w2_low_job)
+            failed_high = await tasks.get(task_w2_high_job)
+            assert failed_low.status is TaskStatus.FAILED
+            assert failed_high.status is TaskStatus.FAILED
+            assert failed_low.error is not None and "incompat-eval" in failed_low.error
+            jobs = SQLJobRepository(verify_session)
+            for job_id in (JOB_LOW_ID, JOB_HIGH_ID):
+                assert (await jobs.get(job_id)).status is JobStatus.FAILED
 
 
 async def test_cancel_propagation_skips_a_job_another_sweep_holds() -> None:

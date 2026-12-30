@@ -22,6 +22,17 @@ from kitaru.server.domain.blob import BlobStorageBackend
 class BlobDataStore(Protocol):
     """Blob content storage operations."""
 
+    async def exists(self, sha256: str) -> bool:
+        """Report whether content is stored under its hash.
+
+        Args:
+            sha256: Content hash.
+
+        Returns:
+            Whether content exists for the hash.
+        """
+        ...
+
     async def put(self, sha256: str, data: bytes) -> None:
         """Store content under its hash, idempotent on a repeat hash.
 

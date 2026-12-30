@@ -152,6 +152,52 @@ async def test_auxiliary_engine_uses_a_distinct_small_pool_and_disposes_on_clean
         await database.cleanup()
 
 
+async def test_auxiliary_pool_size_and_overflow_are_configurable() -> None:
+    """Custom auxiliary pool settings configure the auxiliary engine pool."""
+    from sqlalchemy.pool import QueuePool
+
+    database = DatabaseService(
+        local_settings(DB_AUXILIARY_POOL_SIZE=1, DB_AUXILIARY_MAX_OVERFLOW=0)
+    )
+    try:
+        pool = database.auxiliary_engine.pool
+        assert isinstance(pool, QueuePool)
+        assert pool.size() == 1
+        assert pool._max_overflow == 0
+    finally:
+        await database.cleanup()
+
+
+async def test_cleanup_disposes_remaining_engines_when_primary_dispose_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Dispose auxiliary and read engines even when primary engine dispose raises."""
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
+    database = DatabaseService(local_settings(DB_READ_HOST="replica-host"))
+    disposed_engines: list[AsyncEngine] = []
+    original_dispose = AsyncEngine.dispose
+
+    async def failing_primary_dispose(self: AsyncEngine, close: bool = True) -> None:
+        disposed_engines.append(self)
+        if self is database.engine:
+            raise RuntimeError("primary dispose failed")
+        await original_dispose(self, close=close)
+
+    try:
+        monkeypatch.setattr(AsyncEngine, "dispose", failing_primary_dispose)
+        with pytest.raises(RuntimeError, match="primary dispose failed"):
+            await database.cleanup()
+        assert disposed_engines == [
+            database.engine,
+            database.auxiliary_engine,
+            database.read_engine,
+        ]
+    finally:
+        monkeypatch.undo()
+        await database.cleanup()
+
+
 def test_app_configures_gzip_middleware_at_compresslevel_4() -> None:
     """Register GZipMiddleware at level 4 to avoid level-9 CPU overhead."""
     from fastapi.middleware.gzip import GZipMiddleware

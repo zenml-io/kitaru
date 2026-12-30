@@ -303,6 +303,10 @@ server:
     # SQLAlchemy connection pool settings.
     poolSize: 5
     maxOverflow: 10
+    # Dedicated auxiliary pool for short-lived out-of-band transactions
+    # (session-number allocation and failed device-auth attempt recording).
+    auxiliaryPoolSize: 2
+    auxiliaryMaxOverflow: 3
     # Maximum number of seconds to wait for a connection before timing out.
     poolTimeoutSeconds: 30
 

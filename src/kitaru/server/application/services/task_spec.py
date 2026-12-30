@@ -185,6 +185,11 @@ class TaskSpecBuilder:
     async def _prefetch_spec_resources(self, tasks: Sequence[Task]) -> _SpecResources:
         """Bulk-load every record needed to assemble specs for a batch of tasks.
 
+        Plugin existence and version compatibility are checked before fetching
+        connections, secrets, or blobs for plugin-backed tasks so an
+        incompatible or missing plugin never triggers decryption of its
+        connection secret.
+
         Args:
             tasks: Tasks whose referenced records should be loaded.
 
@@ -195,8 +200,6 @@ class TaskSpecBuilder:
         agent_job_ids: set[uuid.UUID] = set()
         import_ids: set[uuid.UUID] = set()
         plugin_version_ids: set[uuid.UUID] = set()
-        connection_ids: set[uuid.UUID] = set()
-        eval_input_session_ids: set[uuid.UUID] = set()
 
         for task in tasks:
             if isinstance(task, AgentTask):
@@ -204,15 +207,10 @@ class TaskSpecBuilder:
                 agent_job_ids.add(task.job_id)
             elif isinstance(task, EvaluationTask):
                 plugin_version_ids.add(task.plugin_version_id)
-                eval_input_session_ids.add(task.input_session_id)
-                if task.connection_id is not None:
-                    connection_ids.add(task.connection_id)
             elif isinstance(task, ImportTask):
                 import_ids.add(task.import_id)
             elif isinstance(task, AnalysisTask):
                 plugin_version_ids.add(task.plugin_version_id)
-                if task.connection_id is not None:
-                    connection_ids.add(task.connection_id)
 
         agent_versions = (
             await self._agent_versions.get_many_runnable(sorted(agent_version_ids))
@@ -225,6 +223,67 @@ class TaskSpecBuilder:
             if agent_job_ids
             else {}
         )
+
+        for import_ in imports.values():
+            if import_.importer_version_id is not None:
+                plugin_version_ids.add(import_.importer_version_id)
+
+        plugin_versions = (
+            await self._plugins.get_many_versions_by_ids(sorted(plugin_version_ids))
+            if plugin_version_ids
+            else {}
+        )
+        plugin_ids = {version.plugin_id for version in plugin_versions.values()}
+        plugins = await self._plugins.get_many(sorted(plugin_ids)) if plugin_ids else {}
+
+        runnable_plugin_version_ids: set[uuid.UUID] = set()
+        for plugin_version_id, plugin_version in plugin_versions.items():
+            plugin = plugins.get(plugin_version.plugin_id)
+            if plugin is None:
+                continue
+            try:
+                check_plugin_version_runnable(plugin, plugin_version)
+            except IncompatiblePluginVersion:
+                continue
+            runnable_plugin_version_ids.add(plugin_version_id)
+
+        connection_ids: set[uuid.UUID] = set()
+        eval_input_session_ids: set[uuid.UUID] = set()
+        blob_ids: set[uuid.UUID] = set()
+        for plugin_version_id in runnable_plugin_version_ids:
+            source = plugin_versions[plugin_version_id].source
+            if isinstance(source, ScriptPluginSource):
+                blob_ids.add(source.blob_id)
+
+        for task in tasks:
+            if isinstance(task, EvaluationTask):
+                if task.plugin_version_id not in runnable_plugin_version_ids:
+                    continue
+                eval_input_session_ids.add(task.input_session_id)
+                if task.connection_id is not None:
+                    connection_ids.add(task.connection_id)
+            elif isinstance(task, ImportTask):
+                import_ = imports.get(task.import_id)
+                if (
+                    import_ is None
+                    or import_.importer_version_id not in runnable_plugin_version_ids
+                ):
+                    continue
+                if import_.connection_id is not None:
+                    connection_ids.add(import_.connection_id)
+                if import_.payload_blob_id is not None:
+                    blob_ids.add(import_.payload_blob_id)
+            elif isinstance(task, AnalysisTask):
+                if task.plugin_version_id not in runnable_plugin_version_ids:
+                    continue
+                if task.connection_id is not None:
+                    connection_ids.add(task.connection_id)
+
+        connections = (
+            await self._connections.get_many(sorted(connection_ids))
+            if connection_ids
+            else {}
+        )
         replays_by_result_session_id = (
             await self._replays.get_many_by_result_session_ids(
                 sorted(eval_input_session_ids)
@@ -232,28 +291,10 @@ class TaskSpecBuilder:
             if eval_input_session_ids
             else {}
         )
-
-        for import_ in imports.values():
-            if import_.importer_version_id is not None:
-                plugin_version_ids.add(import_.importer_version_id)
-            if import_.connection_id is not None:
-                connection_ids.add(import_.connection_id)
-
         baseline_session_ids = {
             replay.baseline_session_id
             for replay in replays_by_result_session_id.values()
         }
-
-        plugin_versions = (
-            await self._plugins.get_many_versions_by_ids(sorted(plugin_version_ids))
-            if plugin_version_ids
-            else {}
-        )
-        connections = (
-            await self._connections.get_many(sorted(connection_ids))
-            if connection_ids
-            else {}
-        )
         baseline_sessions = (
             await self._sessions.get_many(
                 sorted(baseline_session_ids), include_payloads=False
@@ -262,7 +303,6 @@ class TaskSpecBuilder:
             else {}
         )
 
-        plugin_ids = {version.plugin_id for version in plugin_versions.values()}
         secret_ids: set[uuid.UUID] = {
             secret_id
             for agent_version in agent_versions.values()
@@ -271,18 +311,6 @@ class TaskSpecBuilder:
         }
         secret_ids.update(connection.secret_id for connection in connections.values())
 
-        blob_ids: set[uuid.UUID] = {
-            version.source.blob_id
-            for version in plugin_versions.values()
-            if isinstance(version.source, ScriptPluginSource)
-        }
-        blob_ids.update(
-            import_.payload_blob_id
-            for import_ in imports.values()
-            if import_.payload_blob_id is not None
-        )
-
-        plugins = await self._plugins.get_many(sorted(plugin_ids)) if plugin_ids else {}
         secrets = await self._secrets.get_many(sorted(secret_ids)) if secret_ids else {}
         blobs = await self._blobs.get_many(sorted(blob_ids)) if blob_ids else {}
 
@@ -572,6 +600,9 @@ class TaskSpecBuilder:
         secret_env = {
             key: value.get_secret_value() for key, value in secret.values.items()
         }
+        # Remove the schema keys the connection leaves out from the worker's
+        # environment, so a credential the worker holds never runs with a
+        # connection's values, such as a base URL pointing somewhere else.
         unset_env = sorted(
             plugin.get_connection_keys() - connection.env.keys() - secret_env.keys()
         )

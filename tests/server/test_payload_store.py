@@ -18,7 +18,7 @@ from collections.abc import Sequence
 
 import pytest
 
-from kitaru.server.domain.blob import Blob
+from kitaru.server.domain.blob import Blob, BlobNotFound
 from kitaru.server.domain.payload import Payload
 from kitaru.server.domain.session import Session
 from kitaru_test_support import build_payload_store
@@ -199,3 +199,21 @@ async def test_resolve_isolates_mutable_json_values() -> None:
 
     first.value["nested"].append("mutated")
     assert second.value == {"nested": ["a" * 30]}
+
+
+async def test_resolve_missing_blob_raises_without_mutating_siblings() -> None:
+    """Missing blob ids raise BlobNotFound before any payload is mutated."""
+    fakes = build_payload_store(threshold_bytes=10)
+    offloaded = Payload.from_json({"a": "z" * 30})
+    await fakes.store.offload([offloaded], OWNER_ID)
+    assert offloaded.blob_id is not None
+
+    present = Payload.from_ref(offloaded.blob_id)
+    missing_id = uuid.uuid4()
+    missing = Payload.from_ref(missing_id)
+
+    with pytest.raises(BlobNotFound, match=str(missing_id)):
+        await fakes.store.resolve([present, missing])
+
+    assert present.resolved is False
+    assert missing.resolved is False

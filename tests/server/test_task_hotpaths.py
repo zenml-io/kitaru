@@ -14,6 +14,7 @@
 """Unit regression tests for task claim batching and job advancement hot paths."""
 
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from functools import partial
 
@@ -22,15 +23,18 @@ from pydantic import SecretStr
 
 from kitaru.api_models.v1.job import JobStatus
 from kitaru.api_models.v1.task import TaskOnFailure, TaskStatus
+from kitaru.server.adapters.db.encryption import DecryptionError
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.domain.account import Account
-from kitaru.server.domain.agent_version import RunSpec
+from kitaru.server.domain.agent import AgentNotFound
+from kitaru.server.domain.agent_version import AgentVersionNotFound, RunSpec
 from kitaru.server.domain.plugin import (
     IncompatiblePluginVersion,
     PackagePluginSource,
     PluginKind,
     ScriptPluginSource,
 )
+from kitaru.server.domain.secret import Secret, SecretNotFound
 from kitaru.server.domain.task import Task
 from kitaru_test_support import (
     FakeReplayRepository,
@@ -344,3 +348,189 @@ async def test_build_specs_matches_build_spec_across_all_task_kinds_and_errors(
     assert failed_incompat.status is TaskStatus.FAILED
     assert failed_incompat.error is not None
     assert "eval-bad" in failed_incompat.error
+
+
+async def test_build_specs_checks_plugin_compatibility_before_decrypting_secrets(
+    services: JobAndTaskServices,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An incompatible plugin with an unreadable secret fails only its own task."""
+    agent = await create_agent(services.agents, ACTOR.account.id)
+    session = await create_session(services.sessions, ACTOR.account.id, agent.id)
+    code_blob = await create_blob(services.blobs, ACTOR.account.id, content=b"code")
+
+    good_secret = await create_secret(
+        services.secrets,
+        ACTOR.account.id,
+        name="good-secret",
+        internal=True,
+        values={"API_KEY": SecretStr("good-key")},
+    )
+    unreadable_secret = await create_secret(
+        services.secrets,
+        ACTOR.account.id,
+        name="unreadable-secret",
+        internal=True,
+        values={"API_KEY": SecretStr("corrupted")},
+    )
+    good_conn = await create_connection(
+        services.connections,
+        ACTOR.account.id,
+        good_secret.id,
+        name="good-conn",
+        env={"BASE_URL": "https://good.test"},
+    )
+    bad_conn = await create_connection(
+        services.connections,
+        ACTOR.account.id,
+        unreadable_secret.id,
+        name="bad-conn",
+        env={"BASE_URL": "https://bad.test"},
+    )
+
+    good_plugin = await create_plugin(
+        services.plugins, ACTOR.account.id, PluginKind.EVALUATOR, name="eval-good"
+    )
+    good_version = await services.plugins.create_version(
+        good_plugin.id,
+        ScriptPluginSource(blob_id=code_blob.id, entrypoint="score"),
+        display_version=None,
+    )
+    bad_plugin = await create_plugin(
+        services.plugins, ACTOR.account.id, PluginKind.EVALUATOR, name="eval-incompat"
+    )
+    bad_version = await services.plugins.create_version(
+        bad_plugin.id,
+        PackagePluginSource(entrypoint="pkg:fn", requirement="pkg==1.0.0"),
+        display_version=None,
+    )
+
+    bad_job = await create_job(services.jobs, ACTOR.account.id)
+    good_job = await create_job(services.jobs, ACTOR.account.id)
+    bad_task = await create_evaluation_task(
+        services.tasks,
+        bad_job.id,
+        plugin_version_id=bad_version.id,
+        input_session_id=session.id,
+        connection_id=bad_conn.id,
+    )
+    good_task = await create_evaluation_task(
+        services.tasks,
+        good_job.id,
+        plugin_version_id=good_version.id,
+        input_session_id=session.id,
+        connection_id=good_conn.id,
+    )
+
+    from kitaru.server.application.services import task_spec as task_spec_module
+
+    def reject_bad(plugin: object, plugin_version: object) -> None:
+        _ = plugin
+        if getattr(plugin_version, "id", None) == bad_version.id:
+            raise IncompatiblePluginVersion("eval-incompat", 1, "kitaru-test", "1.0", 2)
+
+    monkeypatch.setattr(task_spec_module, "check_plugin_version_runnable", reject_bad)
+
+    original_get_many = services.secrets.get_many
+    requested_secret_ids: list[list[uuid.UUID]] = []
+
+    async def failing_get_many(
+        secret_ids: Sequence[uuid.UUID],
+    ) -> dict[uuid.UUID, Secret]:
+        requested_secret_ids.append(list(secret_ids))
+        if unreadable_secret.id in secret_ids:
+            raise DecryptionError("wrong encryption key")
+        return await original_get_many(secret_ids)
+
+    monkeypatch.setattr(services.secrets, "get_many", failing_get_many)
+
+    worker = await create_worker(services.workers, ACTOR.account.id)
+    claimed = await services.task_service.claim_tasks(
+        10, actor=build_worker_actor(ACTOR.account, worker.id)
+    )
+
+    assert [item.task.id for item in claimed] == [good_task.id]
+    assert claimed[0].spec.secret_env == {"API_KEY": "good-key"}
+    assert requested_secret_ids == [[good_secret.id]]
+    failed = await services.tasks.get(bad_task.id)
+    assert failed.status is TaskStatus.FAILED
+    assert failed.error is not None and "eval-incompat" in failed.error
+    assert (await services.jobs.get(bad_job.id)).status is JobStatus.FAILED
+
+
+async def test_build_specs_parity_for_deleted_agent_and_missing_secret(
+    services: JobAndTaskServices,
+) -> None:
+    """Deleted agents and missing secrets cancel only their tasks in a mixed batch."""
+    live_agent = await create_agent(services.agents, ACTOR.account.id, name="live")
+    deleted_agent = await create_agent(
+        services.agents, ACTOR.account.id, name="deleted"
+    )
+    good_secret = await create_secret(
+        services.secrets,
+        ACTOR.account.id,
+        name="present-secret",
+        values={"TOKEN": SecretStr("ok")},
+    )
+    live_version = await create_agent_version(
+        services.agent_versions,
+        live_agent.id,
+        ACTOR.account.id,
+        run_spec=RunSpec(command="run.sh", secret_ids=[good_secret.id]),
+    )
+    deleted_agent_version = await create_agent_version(
+        services.agent_versions,
+        deleted_agent.id,
+        ACTOR.account.id,
+        run_spec=RunSpec(command="run.sh"),
+    )
+    missing_secret_id = uuid.uuid4()
+    missing_secret_version = await create_agent_version(
+        services.agent_versions,
+        live_agent.id,
+        ACTOR.account.id,
+        run_spec=RunSpec(command="run.sh", secret_ids=[missing_secret_id]),
+    )
+    await services.agents.mark_deleted(deleted_agent.id)
+
+    deleted_job = await create_job(services.jobs, ACTOR.account.id)
+    missing_secret_job = await create_job(services.jobs, ACTOR.account.id)
+    live_job = await create_job(services.jobs, ACTOR.account.id)
+
+    deleted_task = await create_agent_task(
+        services.tasks, deleted_job.id, agent_version_id=deleted_agent_version.id
+    )
+    missing_secret_task = await create_agent_task(
+        services.tasks,
+        missing_secret_job.id,
+        agent_version_id=missing_secret_version.id,
+    )
+    live_task = await create_agent_task(
+        services.tasks, live_job.id, agent_version_id=live_version.id
+    )
+
+    with pytest.raises(AgentNotFound):
+        await services.task_service._spec_builder.build_spec(deleted_task)
+    with pytest.raises(SecretNotFound):
+        await services.task_service._spec_builder.build_spec(missing_secret_task)
+
+    outcomes = await services.task_service._spec_builder.build_specs(
+        [deleted_task, missing_secret_task, live_task]
+    )
+    assert isinstance(outcomes[deleted_task.id], AgentVersionNotFound)
+    assert isinstance(outcomes[missing_secret_task.id], SecretNotFound)
+    assert outcomes[
+        live_task.id
+    ] == await services.task_service._spec_builder.build_spec(live_task)
+
+    worker = await create_worker(services.workers, ACTOR.account.id)
+    claimed = await services.task_service.claim_tasks(
+        10, actor=build_worker_actor(ACTOR.account, worker.id)
+    )
+    assert [item.task.id for item in claimed] == [live_task.id]
+    assert (await services.tasks.get(deleted_task.id)).status is TaskStatus.CANCELED
+    assert (await services.jobs.get(deleted_job.id)).status is JobStatus.CANCELED
+    assert (
+        await services.tasks.get(missing_secret_task.id)
+    ).status is TaskStatus.CANCELED
+    assert (await services.jobs.get(missing_secret_job.id)).status is JobStatus.CANCELED

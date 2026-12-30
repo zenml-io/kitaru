@@ -51,6 +51,12 @@ db_pool_size: {{ .Kitaru.database.poolSize | quote }}
 {{- if .Kitaru.database.maxOverflow }}
 db_max_overflow: {{ .Kitaru.database.maxOverflow | quote }}
 {{- end }}
+{{- if not (kindIs "invalid" .Kitaru.database.auxiliaryPoolSize) }}
+db_auxiliary_pool_size: {{ .Kitaru.database.auxiliaryPoolSize | quote }}
+{{- end }}
+{{- if not (kindIs "invalid" .Kitaru.database.auxiliaryMaxOverflow) }}
+db_auxiliary_max_overflow: {{ .Kitaru.database.auxiliaryMaxOverflow | quote }}
+{{- end }}
 {{- if .Kitaru.database.poolTimeoutSeconds }}
 db_pool_timeout_seconds: {{ .Kitaru.database.poolTimeoutSeconds | quote }}
 {{- end }}

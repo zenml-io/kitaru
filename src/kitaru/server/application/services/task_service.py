@@ -238,9 +238,10 @@ class TaskService:
         if not claimed:
             return []
         job_ids = sorted({task.job_id for task in claimed})
-        owners = await self._jobs.get_many(job_ids)
-        # Start the jobs in ascending id order so this transaction locks job
-        # rows in the order the cancellation path locks them in.
+        # Lock every claimed job in ascending id order before starting pending
+        # jobs or failing/canceling tasks on already-running jobs, matching the
+        # cancellation path's lock order.
+        owners = await self._jobs.get_many_locked(job_ids)
         await self._transitions.start_jobs(job_ids)
         spec_outcomes = await self._spec_builder.build_specs(claimed)
         results: list[ClaimedTask] = []

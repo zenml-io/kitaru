@@ -42,12 +42,6 @@ _DRIVER = "postgresql+asyncpg"
 # Query parameters that configure SSL directly on a database URL.
 _SSL_QUERY_KEYS = {"ssl", "sslmode", "sslcert", "sslkey", "sslrootcert"}
 
-# Small dedicated pool for short-lived out-of-band transactions (session number
-# allocation, device auth attempt recording) so a request never checks out two
-# connections from the primary pool at the same time.
-_AUXILIARY_POOL_SIZE = 2
-_AUXILIARY_MAX_OVERFLOW = 3
-
 
 class DatabaseService:
     """Manage the Kitaru database engine and schema lifecycle."""
@@ -73,10 +67,20 @@ class DatabaseService:
 
     async def cleanup(self) -> None:
         """Release database engine resources."""
-        await self.engine.dispose()
-        await self.auxiliary_engine.dispose()
+        engines = [self.engine, self.auxiliary_engine]
         if self.read_engine is not self.engine:
-            await self.read_engine.dispose()
+            engines.append(self.read_engine)
+        first_error: BaseException | None = None
+        for engine in engines:
+            try:
+                await engine.dispose()
+            except BaseException as exc:
+                if first_error is None:
+                    first_error = exc
+                else:
+                    logger.exception("Failed to dispose database engine.")
+        if first_error is not None:
+            raise first_error
 
     def _build_session_factory(
         self, engine: AsyncEngine
@@ -241,8 +245,8 @@ class DatabaseService:
         return cls._create_engine_for_uri(
             cls.generate_database_uri(settings),
             settings,
-            pool_size=_AUXILIARY_POOL_SIZE,
-            max_overflow=_AUXILIARY_MAX_OVERFLOW,
+            pool_size=settings.DB_AUXILIARY_POOL_SIZE,
+            max_overflow=settings.DB_AUXILIARY_MAX_OVERFLOW,
         )
 
     @classmethod

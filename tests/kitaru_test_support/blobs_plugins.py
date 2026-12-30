@@ -177,6 +177,17 @@ class FakeBlobDataStore:
         """Initialize the data store."""
         self._content: dict[str, bytes] = {}
 
+    async def exists(self, sha256: str) -> bool:
+        """Report whether content is stored under its hash.
+
+        Args:
+            sha256: Content hash.
+
+        Returns:
+            Whether content exists for the hash.
+        """
+        return sha256 in self._content
+
     async def put(self, sha256: str, data: bytes) -> None:
         """Store content under its hash, idempotent on a repeat hash.
 
