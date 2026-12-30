@@ -240,8 +240,12 @@ class CredentialStore:
             logger.warning("Ignoring malformed credentials file %s.", self._path)
             self._credentials = {}
             return
+        if not isinstance(payload, dict):
+            logger.warning("Ignoring malformed credentials file %s.", self._path)
+            self._credentials = {}
+            return
         credentials: dict[str, ServerCredentials] = {}
-        for key, entry in (payload or {}).items():
+        for key, entry in payload.items():
             try:
                 credentials[key] = ServerCredentials.model_validate(entry)
             except ValidationError:

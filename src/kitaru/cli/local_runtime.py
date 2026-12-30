@@ -977,23 +977,24 @@ def _read_state(path: Path) -> LocalRuntimeState | None:
 def _operation_lock(paths: LocalRuntimePaths) -> Generator[None]:
     paths.directory.mkdir(parents=True, exist_ok=True, mode=DIRECTORY_MODE)
     os.chmod(paths.directory, DIRECTORY_MODE)
-    descriptor: int | None = None
-    for attempt in range(2):
-        try:
-            descriptor = os.open(
-                paths.lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE
-            )
-            break
-        except FileExistsError as error:
-            if attempt == 0 and _remove_stale_lock(paths.lock):
-                continue
-            raise CLIError(
-                "conflict", "Another local Kitaru operation is already running."
-            ) from error
-    assert descriptor is not None
+    tmp = paths.directory / f".{paths.lock.name}.{os.getpid()}.{secrets.token_hex(8)}"
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
             file.write(str(os.getpid()))
+        for attempt in range(2):
+            try:
+                os.link(tmp, paths.lock)
+                break
+            except FileExistsError as error:
+                if attempt == 0 and _remove_stale_lock(paths.lock):
+                    continue
+                raise CLIError(
+                    "conflict", "Another local Kitaru operation is already running."
+                ) from error
+    finally:
+        tmp.unlink(missing_ok=True)
+    try:
         yield
     finally:
         paths.lock.unlink(missing_ok=True)
@@ -1001,14 +1002,13 @@ def _operation_lock(paths: LocalRuntimePaths) -> Generator[None]:
 
 def _remove_stale_lock(path: Path) -> bool:
     try:
-        process_id = int(path.read_text(encoding="utf-8"))
-        if process_id <= 0:
+        if (pid := int(path.read_text(encoding="utf-8"))) <= 0:
             raise ValueError
     except (OSError, ValueError):
         path.unlink(missing_ok=True)
         return True
     try:
-        os.kill(process_id, 0)
+        os.kill(pid, 0)
     except ProcessLookupError:
         path.unlink(missing_ok=True)
         return True

@@ -142,49 +142,48 @@ class RenewingTokenAuth(TokenAuth):
             The request with a bearer token attached, and once more after a
             renewal following an HTTP 401 response.
         """
-        generation = self._generation
-        token = await self._get_token()
+        token, generation = await self._get_token()
         if token is not None:
             request.headers["Authorization"] = f"Bearer {token}"
         response = yield request
         if response.status_code != httpx.codes.UNAUTHORIZED:
             return
-        token = await self._renew(generation)
+        token, _ = await self._renew(generation)
         if token is None:
             return
         request.headers["Authorization"] = f"Bearer {token}"
         yield request
 
-    async def _get_token(self) -> str | None:
-        """Return a usable bearer token, fetching one when nothing is cached.
+    async def _get_token(self) -> tuple[str | None, int]:
+        """Return a usable bearer token and its generation, fetching if uncached.
 
         Returns:
-            Bearer token, or None when the source cannot produce one.
+            Tuple of bearer token (or None) and the generation it belongs to.
         """
         token = self._source.get_cached_token()
         if token is not None:
-            return token
+            return token, self._generation
         return await self._renew(self._generation)
 
-    async def _renew(self, generation: int) -> str | None:
+    async def _renew(self, generation: int) -> tuple[str | None, int]:
         """Renew the token unless another caller already did.
 
         Args:
             generation: Generation the caller's rejected token came from.
 
         Returns:
-            Bearer token, or None when the source cannot produce one.
+            Tuple of bearer token (or None) and the current generation.
         """
         async with self._lock:
             if generation != self._generation:
                 token = self._source.get_cached_token()
                 if token is not None:
-                    return token
+                    return token, self._generation
             token = await self._source.fetch_token()
             if token is None:
-                return None
+                return None, self._generation
             self._generation += 1
-            return token
+            return token, self._generation
 
     async def close(self) -> None:
         """Close the token source."""

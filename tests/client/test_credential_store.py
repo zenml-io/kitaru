@@ -244,3 +244,13 @@ def test_get_config_directory_falls_back_to_home(
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     assert get_config_directory() == tmp_path / ".config" / "kitaru"
+
+
+@pytest.mark.parametrize("raw", ["[1]", "123", '"text"', "true"])
+def test_non_object_json_credentials_file_is_ignored(tmp_path: Path, raw: str) -> None:
+    """Ignore valid JSON files whose top-level value is not an object."""
+    path = tmp_path / "credentials.json"
+    path.write_text(raw, encoding="utf-8")
+
+    store = CredentialStore(path=path)
+    assert store.get(SERVER_URL) is None

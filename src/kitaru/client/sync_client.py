@@ -53,10 +53,11 @@ class KitaruSyncClient:
         Args:
             api_client: API client used to send requests.
         """
+        self._client = KitaruClient(api_client=api_client)
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
         self._thread.start()
-        self._client = KitaruClient(api_client=api_client)
+        self._closed = False
 
     @property
     def api(self) -> KitaruAPIClient:
@@ -99,10 +100,15 @@ class KitaruSyncClient:
 
     def close(self) -> None:
         """Close the underlying client and stop the event loop thread."""
-        self._run(self._client.close())
-        self._loop.call_soon_threadsafe(self._loop.stop)
-        self._thread.join()
-        self._loop.close()
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._run(self._client.close())
+        finally:
+            self._loop.call_soon_threadsafe(self._loop.stop)
+            self._thread.join()
+            self._loop.close()
 
     def __enter__(self) -> "KitaruSyncClient":
         """Enter the context manager.

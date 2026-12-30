@@ -628,3 +628,18 @@ def test_agent_delete_preserves_receipt_when_retention_queries_fail(
     )
     assert f"kitaru cohort list --filter '{expected_filter}'" in payload["next_actions"]
     assert client.deleted_agents == [agent.id]
+
+
+def test_load_agent_version_spec_reports_run_spec_command_path(
+    tmp_path: Path,
+) -> None:
+    """Report run_spec.command (not version.run_spec.command) for version specs."""
+    from kitaru.cli.agents import load_agent_version_spec
+    from kitaru.cli.output import CLIError
+
+    spec_path = tmp_path / "version.json"
+    spec_path.write_text(json.dumps({"run_spec": {"command": "   "}}), encoding="utf-8")
+    with pytest.raises(CLIError) as exc_info:
+        load_agent_version_spec(spec_path)
+    assert "nonblank run_spec.command." in str(exc_info.value)
+    assert "version.run_spec.command" not in str(exc_info.value)

@@ -139,3 +139,43 @@ async def test_server_api_key_is_sent_as_a_static_bearer_token() -> None:
         assert isinstance(client._auth, StaticTokenAuth)
     finally:
         await client.close()
+
+
+async def test_renewing_token_auth_renews_on_401_after_cold_fetch() -> None:
+    """Capture generation after _get_token so a cold-fetched token renews on 401."""
+    import httpx
+
+    class _ColdSource:
+        def __init__(self) -> None:
+            self.cached: str | None = None
+            self.fetches = 0
+
+        def get_cached_token(self) -> str | None:
+            return self.cached
+
+        async def fetch_token(self) -> str | None:
+            self.fetches += 1
+            self.cached = f"tok-{self.fetches}"
+            return self.cached
+
+        async def close(self) -> None:
+            return None
+
+    seen_auth: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_auth.append(request.headers.get("Authorization"))
+        if request.headers.get("Authorization") == "Bearer tok-1":
+            return httpx.Response(401)
+        return httpx.Response(200, json={"ok": True})
+
+    source = _ColdSource()
+    auth = RenewingTokenAuth(source)
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), auth=auth, base_url="http://test"
+    ) as client:
+        response = await client.get("/ping")
+
+    assert response.status_code == 200
+    assert source.fetches == 2
+    assert seen_auth == ["Bearer tok-1", "Bearer tok-2"]

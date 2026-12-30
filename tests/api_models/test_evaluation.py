@@ -173,3 +173,37 @@ def test_score_bounds_reject_non_finite(field: str) -> None:
     """Reject a non-finite value on any of the three score bound fields."""
     with pytest.raises(ValidationError):
         EvaluationResult(name="accuracy", score=0.5, **{field: float("inf")})
+
+
+def test_value_keyword_does_not_coerce_non_string_into_score() -> None:
+    """Keep positional value shorthand distinct from the keyword value field."""
+    with pytest.raises(ValidationError):
+        EvaluationResult(name="a", value=0.9)
+    with pytest.raises(ValidationError):
+        EvaluationResult.model_validate({"name": "a", "value": 0.9}, strict=True)
+    with pytest.raises(ValidationError):
+        EvaluationResult.model_validate(
+            {"name": "a", "score": 0.9, "value": 123}, strict=True
+        )
+    categorical = EvaluationResult(0.9, name="a", value="high")
+    assert categorical.score == 0.9
+    assert categorical.value == "high"
+    assert categorical.data_type is EvaluationDataType.CATEGORICAL
+
+
+def test_check_finite_handles_deep_nesting_without_recursion_error() -> None:
+    """Validate 2,000-deep nested containers iteratively without RecursionError."""
+    from kitaru.api_models.v1.base import _check_finite
+
+    deep: dict[str, object] = {}
+    cursor = deep
+    for _ in range(2_000):
+        nxt: dict[str, object] = {}
+        cursor["k"] = nxt
+        cursor = nxt
+    cursor["ok"] = 1.5
+    assert _check_finite(deep) is deep
+
+    cursor["bad"] = float("nan")
+    with pytest.raises(ValueError, match="finite"):
+        _check_finite(deep)

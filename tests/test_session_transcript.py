@@ -216,3 +216,31 @@ def test_transcript_redacts_credential_keys_before_flattening_payloads() -> None
     transcript = build_transcript(_session(tool))
 
     assert transcript.steps[0].input == '{"order_id":"48213","api_key":"***"}'
+
+
+def test_skipped_span_does_not_hide_system_prompt_change_on_next_shown_node() -> None:
+    """Hidden completed spans must not consume a system prompt transition."""
+    span_a = _node(
+        NodeType.SPAN,
+        "step_a",
+        inputs={"system": "Prompt A"},
+        system_prompt_selector="/system",
+    )
+    llm_a = _model_call("a")
+    llm_a.inputs["system"] = "Prompt A"
+    span_b = _node(
+        NodeType.SPAN,
+        "step_b",
+        inputs={"system": "Prompt B"},
+        system_prompt_selector="/system",
+    )
+    llm_b = _model_call("b")
+    llm_b.inputs["system"] = "Prompt B"
+
+    transcript = build_transcript(_session(span_a, llm_a, span_b, llm_b))
+    assert [step.index for step in transcript.steps] == [1, 3]
+    assert transcript.steps[0].system_prompt is None
+    assert transcript.steps[1].system_prompt == "Prompt B"
+
+    single = build_transcript(_session(span_a, llm_a, span_b, llm_b), node_index=3)
+    assert single.steps[0].system_prompt == "Prompt B"
