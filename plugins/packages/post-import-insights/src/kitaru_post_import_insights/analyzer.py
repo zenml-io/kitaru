@@ -46,12 +46,18 @@ DEFAULT_OPENAI_REASONING_EFFORT = "low"
 SESSION_PREFETCH_WINDOW = 4
 
 
-def get_session_provider(item: SessionWithNodesResponse) -> str | None:
+def get_session_provider(
+    item: SessionWithNodesResponse,
+    *,
+    prefer_recorded: bool = False,
+) -> str | None:
     """Return a clean provider label for one session, or 'recorded' for live runs."""
+    origin = item.session.origin.value
+    if prefer_recorded and origin == "recorded":
+        return origin
     imported = _get_provider(item.session.imported_from)
     if imported is not None:
         return imported
-    origin = item.session.origin.value
     return origin if origin == "recorded" else None
 
 

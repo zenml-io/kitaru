@@ -695,7 +695,7 @@ async def analyze_session_findings(
         server_url = get_server_url(kitaru)
         async for session in stream:
             system_prompt = system_prompt or _find_system_prompt(session)
-            session_provider = get_session_provider(session)
+            session_provider = get_session_provider(session, prefer_recorded=True)
             if agent_id is None:
                 agent_id = session.session.agent_id
                 shared_import_id = session.session.import_id
