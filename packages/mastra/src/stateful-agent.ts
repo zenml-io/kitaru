@@ -891,7 +891,9 @@ export function createMemoryReplayAgent(
         mapString: (value) => sanitizer.replace(value),
         readInlineFile,
         isSecretKey,
-        isCapturedFile: baselineFiles ? isKnownFile : undefined,
+        isCapturedFile: baselineFiles
+          ? (reference) => baselineFiles?.hasFile(reference) ?? false
+          : undefined,
         ...getBufferingTapeOptions(() => omEngine, selector),
       },
     );

@@ -1,1 +1,1 @@
-- Fixed TypeScript SDK validation, malformed 2xx JSON error handling, Mastra working-memory scope and stream tripwire/OM file capture, and Vercel AI `generateText` approval-flow recording.
+- Fixed TypeScript SDK validation, malformed 2xx JSON error handling, Mastra stream tripwire state reporting, and Vercel AI `generateText` approval-flow recording.
