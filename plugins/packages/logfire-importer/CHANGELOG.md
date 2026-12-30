@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Capture `LogfireAdapter` `min_timestamp` before opening the root span and clean up `_started_at` entries when waiting fails or times out.
+- Quote SQL string literals safely across Logfire Query API calls and paginate `_list_root_rows()` with an explicit `limit`.
+- Report unique record-based `ImportFailure.line` numbers for trace-grouping and session-level failures.
+
 ## 0.5.1 - 2026-11-30
 
 - Support Logfire 6.

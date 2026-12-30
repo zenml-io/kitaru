@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Reject unhashable `index` and `parent_index` values as isolated per-line `ImportFailure` entries instead of raising an unhandled `TypeError`.
+
 ## 0.2.0 - 2026-09-21
 
 - Convert the legacy flat indexed JSONL representation to external node IDs and parent external IDs before import. Require Kitaru 0.27.0 or later for the new node contract.

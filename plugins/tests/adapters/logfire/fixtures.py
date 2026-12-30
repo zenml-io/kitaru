@@ -49,9 +49,14 @@ _BATCH_SQL_PATTERN = re.compile(
 _LIST_SQL_PATTERN = re.compile(
     r"SELECT DISTINCT trace_id, start_timestamp, attributes FROM records "
     r"WHERE parent_span_id IS NULL "
-    r"AND start_timestamp >= '(?P<since>[^']+)' "
+    r"AND (?:"
+    r"start_timestamp >= '(?P<since>[^']+)'"
+    r"|\(start_timestamp > '(?P<after_ts>[^']+)' "
+    r"OR \(start_timestamp = '(?P<eq_ts>[^']+)' "
+    r"AND trace_id > '(?P<after_id>[^']+)'\)\)"
+    r") "
     r"AND start_timestamp <= '(?P<until>[^']+)' "
-    r"ORDER BY start_timestamp"
+    r"ORDER BY start_timestamp, trace_id"
 )
 
 
@@ -279,6 +284,8 @@ class _FakeAsyncClient:
         assert list_match is not None, f"unexpected query: {json['sql']}"
         self._fake.list_min_timestamps.append(json["min_timestamp"])
         self._fake.list_max_timestamps.append(json["max_timestamp"])
+        self._fake.list_limits.append(json.get("limit"))
+        self._fake.list_sqls.append(json["sql"])
         self._fake.events.append("list")
         assert self._fake.list_builders, "unexpected trace listing"
         return _FakeResponse(ndjson(self._fake.list_builders.pop(0)()))
@@ -299,6 +306,8 @@ class FakeLogfire:
         self.batch_min_timestamps: list[str] = []
         self.list_min_timestamps: list[str] = []
         self.list_max_timestamps: list[str] = []
+        self.list_limits: list[int | None] = []
+        self.list_sqls: list[str] = []
         self.events: list[str] = []
         self.trace_ids: list[int] = []
         self.fetch_delays: list[float] = []

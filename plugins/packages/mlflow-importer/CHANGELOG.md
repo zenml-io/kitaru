@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Avoid duplicate and out-of-order `reasoning_selectors` when `reasoning` or `reasoning_content` holds typed reasoning blocks.
+- Treat whitespace-only span IDs as absent and reject bare `0x` span IDs instead of decoding them to empty strings.
+
 ## 0.2.0 - 2026-11-25
 
 - Import MLflow's `cache_creation_input_tokens` token usage as `cache_write_input_tokens`.

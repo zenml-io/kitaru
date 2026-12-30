@@ -51,6 +51,10 @@ def _resolve_indexed_nodes(nodes: Any) -> list[dict[str, Any]]:
     external_ids: dict[Any, Any] = {}
     for node in nodes:
         index = node["index"]
+        try:
+            hash(index)
+        except TypeError as exc:
+            raise ValueError("node index must be a scalar value") from exc
         if index in external_ids:
             raise ValueError(f"node index {index} repeats within the session")
         external_id = node.get("external_id")
@@ -58,8 +62,13 @@ def _resolve_indexed_nodes(nodes: Any) -> list[dict[str, Any]]:
     resolved = []
     for node in nodes:
         parent_index = node.get("parent_index")
-        if parent_index is not None and parent_index not in external_ids:
-            raise ValueError(f"parent_index {parent_index} names no node")
+        if parent_index is not None:
+            try:
+                hash(parent_index)
+            except TypeError as exc:
+                raise ValueError("parent_index must be a scalar value") from exc
+            if parent_index not in external_ids:
+                raise ValueError(f"parent_index {parent_index} names no node")
         fields = {
             key: value
             for key, value in node.items()

@@ -207,11 +207,14 @@ async def wait_for_runs(
     # polls.
     previous_count: int | None = None
     while True:
-        runs = await _query_trace_runs(
-            client,
-            trace_id,
-            project_id=resolved_project_id,
-            min_start_time=effective_min_start,
+        runs = await retry_rate_limited(
+            lambda: _query_trace_runs(
+                client,
+                trace_id,
+                project_id=resolved_project_id,
+                min_start_time=effective_min_start,
+            ),
+            _get_retry_after,
         )
         if len(runs) == previous_count and _trace_has_ended(runs, trace_id):
             return runs
@@ -546,6 +549,8 @@ async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
             stream_bounded(trace_awaitables, parsed.concurrency)
         ) as traces:
             async for trace_id, runs in traces:
+                if not runs:
+                    continue
                 root = next((run for run in runs if str(run.id) == trace_id), None)
                 key = (
                     get_default_join_value(_serialize_run(root))

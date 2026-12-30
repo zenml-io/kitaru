@@ -23,7 +23,7 @@ import json
 import re
 from collections import defaultdict
 from collections.abc import AsyncIterator, Iterator
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -219,19 +219,18 @@ def _normalize_id(value: Any) -> str | None:
     MLflow serializes span ids as base64 bytes, as bare hex in 3.5.0, and as
     0x-prefixed hex in the 2.x schema.
     """
-    if value in (None, ""):
+    if value is None or (isinstance(value, str) and not value.strip()):
         return None
     if not isinstance(value, str):
         raise InvalidImport("Span id must be a string")
     text = value.strip()
-    if text.lower().startswith("0x"):
-        text = text[2:]
+    text = text[2:] if text.lower().startswith("0x") else text
     if re.fullmatch(r"[0-9a-fA-F]{16}|[0-9a-fA-F]{32}", text):
         return text.lower()
-    try:
-        return base64.b64decode(text, validate=True).hex()
-    except (binascii.Error, ValueError) as exc:
-        raise InvalidImport(f"Span id '{value}' is not hex or base64") from exc
+    with suppress(binascii.Error, ValueError):
+        if decoded := base64.b64decode(text, validate=True).hex():
+            return decoded
+    raise InvalidImport(f"Span id '{value}' is not hex or base64")
 
 
 def _path_parts(path: str) -> list[str]:
@@ -709,15 +708,15 @@ def _reasoning_selectors(value: Any) -> list[str]:
                     found.append(match.selector)
                     break
             return
-        for key in ("reasoning", "reasoning_content"):
-            if key in item and (
-                match := _content_match(
-                    item[key], _child_selector(selector, key), depth + 1
-                )
+        for key, child in item.items():
+            sub, before = _child_selector(selector, key), len(found)
+            _collect(child, sub, depth + 1)
+            if (
+                key in {"reasoning", "reasoning_content"}
+                and len(found) == before
+                and (match := _content_match(child, sub, depth + 1))
             ):
                 found.append(match.selector)
-        for key, child in item.items():
-            _collect(child, _child_selector(selector, key), depth + 1)
 
     _collect(value)
     return found

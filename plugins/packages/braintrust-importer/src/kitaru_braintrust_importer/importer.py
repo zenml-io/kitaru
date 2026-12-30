@@ -1097,7 +1097,6 @@ class BraintrustProjectLogImporter:
                 if row.get("project_id") not in (None, "")
             }
         )
-        root = _root_record(records, turns[-1].trace_id) if turns else {}
         metadata = {
             "braintrust.project_ids": project_ids,
             "braintrust.session_id": source_id,
@@ -1124,8 +1123,8 @@ class BraintrustProjectLogImporter:
         return ImportedSession(
             external_id=f"{source_instance}:{source_id}",
             name=str(
-                _dict(root.get("span_attributes")).get("name")
-                or root.get("name")
+                _dict(latest_root.get("span_attributes")).get("name")
+                or latest_root.get("name")
                 or source_id
             ),
             status=session_status,
