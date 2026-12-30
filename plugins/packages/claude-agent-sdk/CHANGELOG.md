@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Preserve earlier unfinished-node batch persistence errors when root-span persistence also fails during `InvocationRecorder.finalize()`.
+- Guard `_pop_tool_policy_event()` against stealing queued replay metadata for nodes that already carry a `replay` attribute.
+
 ## 0.3.0 - 2026-12-10
 
 - Support `ignore_args` on `baseline`-scoped `history` tool policies so replay matches recorded calls without the listed top-level arguments, and include a redacted argument preview in failing `history` miss messages.

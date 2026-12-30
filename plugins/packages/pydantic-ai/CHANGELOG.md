@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Finalize the session as failed and close `KitaruAPIClient` in `wrap_run()` when `agent.iter()` exits early or is cancelled before `after_run()` or `on_run_error()` runs.
+
 ## 0.6.0 - 2026-12-10
 
 - Support `ignore_args` on `baseline`-scoped `history` tool policies so replay matches recorded calls without the listed top-level arguments, and include a redacted argument preview in failing `history` miss messages.

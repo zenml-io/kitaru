@@ -216,7 +216,9 @@ class ComponentTimeShare:
         """Return the time-share candidate when one component dominates."""
         if self._timed_sessions < MIN_TIMED_SESSIONS or not self._covered:
             return []
-        ranked = self._covered.top(CHARTED_COMPONENTS)
+        has_tail = len(self._covered) > CHARTED_COMPONENTS
+        shown_components = CHARTED_COMPONENTS - 1 if has_tail else CHARTED_COMPONENTS
+        ranked = self._covered.top(shown_components)
         leader, leader_time = ranked[0]
         if leader_time * 100 < MIN_LEADING_SHARE_PERCENT * self._total_duration:
             return []
@@ -246,9 +248,9 @@ class ComponentTimeShare:
             "twice; different components can overlap each other, and time outside "
             "any tool or model node is not attributed."
         )
-        if len(self._covered) > CHARTED_COMPONENTS:
+        if has_tail:
             caveat += (
-                f" The chart shows the {CHARTED_COMPONENTS} components with the most "
+                f" The chart shows the {shown_components} components with the most "
                 "recorded time and combines the rest."
             )
         if self._untimed_nodes:
