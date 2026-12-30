@@ -22,8 +22,14 @@ from kitaru.api_models.v1.replay import (
     ReplayResponse,
     ReplayStatus,
 )
+from kitaru.api_models.v1.session import (
+    SessionDetailResponse,
+    SessionOrigin,
+    SessionStatus,
+)
 from kitaru.cli import app as app_module
 from kitaru.cli import replays
+from kitaru.cli import sessions as cli_sessions
 from kitaru.cli.output import CLIError
 from kitaru.client.exceptions import APIError
 
@@ -68,10 +74,12 @@ class StubReplayClient:
         self.create_error: APIError | None = None
         self.list_calls: list[ReplayListParams] = []
         self.get_calls: list[uuid.UUID] = []
+        self.result_session: SessionDetailResponse | None = None
         self.tasks = EmptyTaskDiagnostics()
         self.agents = self._Agents(self)
         self.evaluators = self._Evaluators(self)
         self.replays = self._Replays(self)
+        self.sessions = self._Sessions(self)
 
     class _Agents:
         def __init__(self, owner: "StubReplayClient") -> None:
@@ -124,6 +132,15 @@ class StubReplayClient:
         async def get(self, replay_id: uuid.UUID) -> ReplayResponse:
             self.owner.get_calls.append(replay_id)
             return self.owner.replay
+
+    class _Sessions:
+        def __init__(self, owner: "StubReplayClient") -> None:
+            self.owner = owner
+
+        async def get(self, session_id: uuid.UUID) -> SessionDetailResponse:
+            assert self.owner.result_session is not None
+            assert session_id == self.owner.result_session.id
+            return self.owner.result_session
 
 
 async def test_create_forwards_all_supported_fields_and_next_actions() -> None:
@@ -295,6 +312,51 @@ async def test_get_completed_replay_links_to_result_session() -> None:
 
     assert result.item["status"] == "completed"
     assert result.item["result_session_id"] == str(result_session_id)
+
+
+@pytest.mark.parametrize(
+    ("state", "reason"),
+    [
+        ("diverged", "mastra_om_call_order"),
+        ("failed", "replay_failed"),
+    ],
+)
+async def test_get_replay_result_session_exposes_failure_reason(
+    state: str, reason: str
+) -> None:
+    """A failed replay retains its result session id and durable failure reason."""
+    client = StubReplayClient()
+    now = datetime.now(UTC)
+    result_session_id = uuid.uuid4()
+    client.replay.status = ReplayStatus.FAILED
+    client.replay.result_session_id = result_session_id
+    client.result_session = SessionDetailResponse(
+        id=result_session_id,
+        owner_id=uuid.uuid4(),
+        agent_id=client.agent.id,
+        number=2,
+        origin=SessionOrigin.REPLAY,
+        status=SessionStatus.FAILED,
+        inputs={},
+        outputs={},
+        metadata={"mastra_replay_state": state, "mastra_replay_reason": reason},
+        llm_call_count=0,
+        tool_call_count=0,
+        created=now,
+        updated=now,
+    )
+
+    replay = await replays.get_replay(client, client.replay_id)
+    session = await cli_sessions.get_session(
+        client, uuid.UUID(replay.item["result_session_id"])
+    )
+
+    assert replay.item["status"] == "failed"
+    assert replay.item["result_session_id"] == str(result_session_id)
+    assert session.item["metadata"] == {
+        "mastra_replay_state": state,
+        "mastra_replay_reason": reason,
+    }
 
 
 @pytest.mark.parametrize(

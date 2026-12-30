@@ -762,6 +762,19 @@ async def test_list_stale_ids(setup: Setup) -> None:
     )
 
 
+async def test_query_stale_before_excludes_terminal_tasks(setup: Setup) -> None:
+    """Exclude completed tasks from stale_before queries even with old heartbeats."""
+    old = datetime.now(UTC) - timedelta(hours=2)
+    task = await setup.tasks.create(_agent_task(setup))
+    task.claim(setup.worker_id, old)
+    task.start(old)
+    task.complete(None, old)
+    await setup.tasks.update(task)
+
+    items, _ = await setup.tasks.query(TaskFilter(stale_before=datetime.now(UTC)))
+    assert items == []
+
+
 async def test_lock_by_jobs(setup: Setup) -> None:
     """Lock the job's non-terminal task rows without altering them."""
     task = await setup.tasks.create(_agent_task(setup))

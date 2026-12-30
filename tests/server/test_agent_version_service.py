@@ -369,6 +369,26 @@ async def test_update_version_capabilities_null_clears_to_empty(
     assert updated.capabilities == AgentCapabilities()
 
 
+async def test_update_version_replaces_capabilities(
+    service: AgentVersionService, agent_id: uuid.UUID
+) -> None:
+    """Replace capabilities with a non-empty value through update_version."""
+    created = await service.create_version(
+        agent_id=agent_id,
+        display_version=None,
+        description=None,
+        run_spec=None,
+        capabilities=None,
+        actor=ACTOR,
+    )
+    updated = await service.update_version(
+        created.id,
+        AgentVersionUpdate(capabilities=AgentCapabilities(tools=["search"])),
+        actor=ACTOR,
+    )
+    assert updated.capabilities == AgentCapabilities(tools=["search"])
+
+
 async def test_update_version_not_found(service: AgentVersionService) -> None:
     """Raise for an unknown agent version id."""
     with pytest.raises(AgentVersionNotFound):

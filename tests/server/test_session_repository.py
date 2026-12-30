@@ -802,6 +802,31 @@ async def test_delete_in_use_by_cohort_version(cohort_setup: CohortSetup) -> Non
         await sessions.delete(member.id)
 
 
+async def test_delete_allowed_after_cohort_deleted(cohort_setup: CohortSetup) -> None:
+    """Deleting a cohort cascades version membership so its sessions can be deleted."""
+    sessions, cohorts, cohort_versions, owner_id, agent_id = cohort_setup
+    member = await sessions.create(
+        Session(
+            owner_id=owner_id,
+            agent_id=agent_id,
+            number=1,
+            origin=SessionOrigin.RECORDED,
+        )
+    )
+    cohort = await cohorts.create(
+        Cohort(owner_id=owner_id, name="cohort", agent_id=agent_id)
+    )
+    await cohort_versions.create(
+        CohortVersion(owner_id=owner_id, cohort_id=cohort.id, session_count=1),
+        [member.id],
+    )
+
+    await cohorts.delete(cohort.id)
+    await sessions.delete(member.id)
+    with pytest.raises(SessionNotFound):
+        await sessions.get(member.id, include_payloads=False)
+
+
 async def test_delete_restricted_by_investigation_membership(
     investigation_setup: InvestigationSetup,
 ) -> None:
