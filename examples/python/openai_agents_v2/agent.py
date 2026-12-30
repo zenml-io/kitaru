@@ -61,7 +61,7 @@ def main() -> None:
             "Use lookup_order when the user asks about an order. "
             "Answer in one concise sentence."
         ),
-        model="gpt-5-nano",
+        model="gpt-6-luna",
         tools=[lookup_order],
     )
     runner = KitaruRunner(

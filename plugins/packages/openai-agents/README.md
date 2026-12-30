@@ -20,7 +20,7 @@ from kitaru_openai_agents import KitaruRunner
 agent = Agent(
     name="assistant",
     instructions="Answer in one concise sentence.",
-    model="gpt-5-nano",
+    model="gpt-6-luna",
 )
 runner = KitaruRunner(
     agent_id=uuid.UUID("018f0000-0000-7000-8000-000000000100"),

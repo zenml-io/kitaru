@@ -166,8 +166,10 @@ def test_the_replay_detail_shows_the_replay_as_just_read(
     assert shown["mark"] == ["running", "evaluating"]
     # Replays made together share the start of their ids, so the end is shown.
     assert "bbbbcccc" in shown["listed"] and "019b2c3d" not in shown["listed"]
-    # A baseline score still waiting for its result has not moved.
+    # A baseline score still waiting for its result has not moved in the table row,
+    # while the drawer header reflects the freshly fetched replay evaluations.
     assert shown["moves"] == 0
+    assert shown["drawerMoves"] == ["1 improved", "1 changed"]
     # The title ends with the id's tail, as the table does; the full id is its title.
     assert "Replay bbbbcccc" in shown["drawer"]
     assert shown["drawerTitle"] == "019b2c3d-1111-7222-8333-aaaabbbbcccc"
@@ -216,42 +218,41 @@ def test_a_text_only_result_is_read_again_in_the_same_workspace(
     assert shown["rendered"] is True
 
 
-def test_the_preview_renders_without_a_host(page: dict[str, Any]) -> None:
-    shown = page["demo"]
+def test_deferred_replays_hydrate_through_the_data_tool(page: dict[str, Any]) -> None:
+    shown = page["deferredHydration"]
 
-    assert shown["posted"] == []
-    assert shown["shown"] == [
-        "refund-policy-v3-model-swap",
-        "Run #14",
-        "Run #12",
-        "+11.8%",
-        "\u22125.1%",
-        "83.3%",
-        "88.9%",
-        "66.7% passed",
-        "100% passed",
-        "20 shared",
-        "resolution_tone",
-        "changed",
+    assert shown["during"]["hasSummary"] is True
+    assert "Loading replays…" in shown["during"]["replaysPlaceholder"]
+    assert shown["during"]["calls"] == [
+        {
+            "name": "kitaru_experiment_data",
+            "arguments": {
+                "workspace": "ops",
+                "request": {
+                    "operation": "run_detail",
+                    "experiment_run_id": "run-14",
+                },
+            },
+        }
     ]
-    assert shown["themeToggle"] is True
-    assert shown["drawer"] is True
+    assert shown["after"]["replayRows"] == 2
 
 
-def test_the_preview_stays_off_for_framed_or_non_exact_demo_queries(
+def test_empty_shared_comparison_opens_on_all_replays(page: dict[str, Any]) -> None:
+    shown = page["emptySharedFallsBackToAll"]
+
+    assert shown["initialReading"] == "all"
+    assert "50 most recent replays" in shown["sharedNote"]
+    assert shown["sharedVerdictTitle"] == "not compared"
+
+
+def test_run_cards_show_timestamps_and_read_time_for_active_runs(
     page: dict[str, Any],
 ) -> None:
-    for key in ("noDemo", "prefixDemo", "framedDemo"):
-        assert page[key]["shown"] == []
-        assert "ui/initialize" in page[key]["posted"]
+    shown = page["runCardTimestamps"]
 
-
-def test_the_preview_needs_the_exact_demo_address(page: dict[str, Any]) -> None:
-    shown = page["noDemo"]
-
-    assert shown["posted"][0] == "ui/initialize"
-    assert shown["shown"] == []
-    assert shown["themeToggle"] is False
+    assert shown["completedLabels"] == ["Agent", "Cohort", "Started", "Ended"]
+    assert shown["runningLabels"] == ["Agent", "Cohort", "Started", "Read"]
 
 
 def test_a_new_workspace_drops_what_the_old_one_read(page: dict[str, Any]) -> None:

@@ -52,6 +52,7 @@ from kitaru.mcp.models.viewer import (
 )
 from kitaru.mcp.settings import CapabilityMode
 from kitaru.mcp.tools.paging import read_up_to
+from kitaru.mcp.tools.params import build_eq_filter
 from kitaru.mcp.viewers import ensure_viewer_exists, read_viewer_source
 
 FIRST_NODE_PAGE = 100
@@ -412,10 +413,6 @@ async def _list_investigation_sessions(
     ]
 
 
-def _eq(field: str, value: object) -> FilterCondition:
-    return FilterCondition(field=field, op=FilterOp.EQ, value=str(value))
-
-
 async def _read_annotations(
     state: MCPServerState,
     session_id: uuid.UUID,
@@ -426,14 +423,14 @@ async def _read_annotations(
     manual = FilterCondition(field="investigation_session_id", op=FilterOp.IS_NULL)
     scope = (
         OrFilter.model_validate(
-            {"or": [manual, _eq("investigation_session_id", link.id)]}
+            {"or": [manual, build_eq_filter("investigation_session_id", link.id)]}
         )
         if link is not None
         else manual
     )
     params = AnnotationListParams(
         filter=AndFilter.model_validate(
-            {"and": [_eq("session_id", session_id), scope]}
+            {"and": [build_eq_filter("session_id", session_id), scope]}
         ),
         size=ANNOTATION_PAGE,
         sort="created:desc",

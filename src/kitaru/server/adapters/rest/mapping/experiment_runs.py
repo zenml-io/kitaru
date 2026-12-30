@@ -22,6 +22,7 @@ from kitaru.api_models.v1.experiment_run import (
     ExperimentRunListParams,
     ExperimentRunProgress,
     ExperimentRunResponse,
+    PairedEvaluationStats,
     ReplayEvaluationValues,
 )
 from kitaru.api_models.v1.replay import BaselineEvaluationMode
@@ -103,6 +104,10 @@ def evaluation_aggregate_to_response(
         data_type=aggregate.data_type,
         baseline=_map_evaluation_stats(aggregate.baseline),
         result=_map_evaluation_stats(aggregate.result),
+        paired=PairedEvaluationStats(
+            baseline=_map_evaluation_stats(aggregate.paired.baseline),
+            result=_map_evaluation_stats(aggregate.paired.result),
+        ),
         replays=[
             ReplayEvaluationValues(
                 replay_id=pair.replay_id,

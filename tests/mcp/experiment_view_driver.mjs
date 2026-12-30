@@ -146,7 +146,7 @@ async function openPage({ search = "", toolName = "kitaru_experiment_view", host
   const selected = (menu) => $(menu).querySelector('[aria-selected="true"]')?.dataset.value ?? null;
   const replayRow = (id) => $("content").querySelector(`[data-section="replays"] .mcp-table-row[data-key="${id}"]`);
   const button = (label) => app.querySelectorAll("button").find((b) => b.textContent === label);
-  await settle(() => search.includes("demo=1") || sent.some((m) => m.method === "ui/notifications/initialized"));
+  await settle(() => sent.some((m) => m.method === "ui/notifications/initialized"));
   const idle = () => settle(() => false);
   const contexts = () => sent.filter((m) => m.method === "ui/update-model-context").map((m) => m.params.content[0].text);
   return { sent, document, page, $, app, text, calls, open, deliver, pick, choose, options, selected, replayRow, button, settle, idle, contexts, receive, release };
@@ -245,9 +245,10 @@ async function replayFinishedSince() {
   await page.idle();
   const drawer = row.querySelector(".ev-replay__head").textContent;
   const drawerTitle = row.querySelector('.ev-replay__head [data-role="title"]').getAttribute("title");
+  const drawerMoves = row.querySelectorAll(".ev-detail-head .ev-moves__item").map((n) => n.getAttribute("title"));
   page.button("Discuss replay in chat").click();
   return {
-    listed, mark: [mark.getAttribute("data-status"), mark.getAttribute("aria-label")], moves, drawer, drawerTitle,
+    listed, mark: [mark.getAttribute("data-status"), mark.getAttribute("aria-label")], moves, drawer, drawerTitle, drawerMoves,
     message: page.sent.find((m) => m.method === "ui/message").params.content[0].text,
   };
 }
@@ -437,24 +438,75 @@ async function textOnly() {
   return { calls: page.calls(), rendered: page.text().includes("Run #14") };
 }
 
-// The standalone preview answers from the page itself and never posts.
-async function demo(search, { standalone = true } = {}) {
-  const page = await openPage({ search, standalone });
-  await page.settle(() => page.text().includes("refund-policy-v3-model-swap"));
-  const text = page.text();
-  const chevron = page.$("content").querySelector('[data-section="replays"] .mcp-table-row .mcp-table-row__chevron');
-  let drawer = false;
-  if (chevron) {
-    chevron.click();
-    await page.settle(() => page.text().includes("Discuss replay in chat"));
-    drawer = page.text().includes("Discuss replay in chat");
-  }
-  return {
-    posted: page.sent.map((m) => m.method),
-    shown: ["refund-policy-v3-model-swap", "Run #14", "Run #12", "+11.8%", "−5.1%", "83.3%", "88.9%", "66.7% passed", "100% passed", "20 shared", "resolution_tone", "changed"].filter((part) => text.includes(part)),
-    themeToggle: !page.$("theme").hidden,
-    drawer,
+// Initial view result omits per-replay arrays; the page renders aggregates immediately
+// and loads the full per-replay rows via kitaru_experiment_data.
+async function deferredHydration() {
+  const page = await openPage({ host: { workspace: "ops" }, hold: ["run_detail"] });
+  const slim = viewData(14);
+  slim.replays_deferred = true;
+  slim.run.replays = [];
+  for (const row of slim.run.evaluations) row.replays = [];
+  page.receive({ method: "ui/notifications/tool-input", params: { arguments: { workspace: "ops", request: { experiment_id: "refund-policy" } } } });
+  page.deliver(slim);
+  await page.idle();
+  const during = {
+    hasSummary: page.text().includes("policy_accuracy") && page.text().includes("0.900"),
+    replaysPlaceholder: page.$("content").querySelector('[data-section="replays"]').textContent,
+    calls: page.calls(),
   };
+  page.release();
+  await page.idle();
+  const after = {
+    replayRows: page.$("content").querySelectorAll('[data-section="replays"] .mcp-table-row').length,
+  };
+  return { during, after };
+}
+
+// Two long runs share recordings outside their newest-50 window: shared rows have no
+// figures and verdict `not_compared`, so the view opens on All.
+async function emptySharedFallsBackToAll() {
+  const page = await openPage();
+  await page.open();
+  const data = viewData(14, 12);
+  data.comparison.overlap = { shared: 150, only_candidate: 50, only_baseline: 50, partial: false };
+  data.comparison.shared_partial = true;
+  data.comparison.shared = [{
+    key: "policy_accuracy|float|ev-1", name: "policy_accuracy", data_type: "float", evaluator_name: "policy_judge",
+    delta: { verdict: "not_compared" },
+  }];
+  data.comparison.all = [{
+    key: "policy_accuracy|float|ev-1", name: "policy_accuracy", data_type: "float", evaluator_name: "policy_judge",
+    baseline: { scored: 200, mean: 0.7 }, candidate: { scored: 200, mean: 0.9 }, delta: { verdict: "improved", delta: 0.2 },
+  }];
+  page.deliver(data);
+  await page.idle();
+  const section = page.$("content").querySelector('[data-section="comparison"]');
+  const initialReading = section.querySelector('.mcp-segmented__item[aria-checked="true"]').dataset.reading;
+  section.querySelector('[data-reading="shared"]').click();
+  await page.idle();
+  const sharedNote = section.querySelector(".ev-section-note").textContent;
+  const sharedVerdictTitle = section.querySelector(".mcp-delta").getAttribute("title");
+  return { initialReading, sharedNote, sharedVerdictTitle };
+}
+
+// Run cards show started/ended timestamps and, while active, when the numbers were read.
+async function runCardTimestamps() {
+  const page = await openPage();
+  await page.open();
+  const completed = viewData(14);
+  completed.run.run.started_at = "2026-12-14T09:12:00Z";
+  completed.run.run.ended_at = "2026-12-14T09:31:40Z";
+  page.deliver(completed);
+  await page.idle();
+  const completedLabels = page.$("cards").querySelectorAll(".mcp-fact-row__label").map((n) => n.textContent);
+  const running = viewData(13);
+  running.run.run.status = "running";
+  running.run.run.started_at = "2026-12-14T10:00:00Z";
+  delete running.run.run.ended_at;
+  page.deliver(running);
+  await page.idle();
+  const runningLabels = page.$("cards").querySelectorAll(".mcp-fact-row__label").map((n) => n.textContent);
+  return { completedLabels, runningLabels };
 }
 
 console.log(JSON.stringify({
@@ -477,8 +529,7 @@ console.log(JSON.stringify({
   labelTies: await labelTies(),
   hostEdges: await hostEdges(),
   metrics: await compareMetrics(),
-  demo: await demo("?demo=1"),
-  noDemo: await demo("?demonstration=0"),
-  prefixDemo: await demo("?notdemo=1"),
-  framedDemo: await demo("?demo=1", { standalone: false }),
+  deferredHydration: await deferredHydration(),
+  emptySharedFallsBackToAll: await emptySharedFallsBackToAll(),
+  runCardTimestamps: await runCardTimestamps(),
 }));

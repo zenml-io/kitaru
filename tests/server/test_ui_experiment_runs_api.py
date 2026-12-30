@@ -145,6 +145,30 @@ async def test_aggregates_float_evaluations(
                 "max_score": None,
                 "target_score": None,
             },
+            "paired": {
+                "baseline": {
+                    "count": 1,
+                    "mean": 0.1,
+                    "min": 0.1,
+                    "max": 0.1,
+                    "pass_rate": None,
+                    "value_counts": None,
+                    "min_score": None,
+                    "max_score": None,
+                    "target_score": None,
+                },
+                "result": {
+                    "count": 1,
+                    "mean": 0.5,
+                    "min": 0.5,
+                    "max": 0.5,
+                    "pass_rate": None,
+                    "value_counts": None,
+                    "min_score": None,
+                    "max_score": None,
+                    "target_score": None,
+                },
+            },
             "replays": [
                 {
                     "replay_id": str(first_replay_id),
