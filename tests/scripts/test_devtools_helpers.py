@@ -1,6 +1,5 @@
 """Regression tests for devtools and example verification helpers."""
 
-import asyncio
 import importlib.util
 import sys
 from pathlib import Path
@@ -47,7 +46,7 @@ def test_dbstats_is_noise_filters_pg_stat_select_queries() -> None:
     assert not dbstats._is_noise("SELECT id, status FROM sessions WHERE id = $1")
 
 
-def test_adaptive_check_scorers_checks_dist_before_reading_wrapper(
+async def test_adaptive_check_scorers_checks_dist_before_reading_wrapper(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fail with a clear build message instead of FileNotFoundError when unbuilt."""
@@ -61,4 +60,4 @@ def test_adaptive_check_scorers_checks_dist_before_reading_wrapper(
     monkeypatch.setattr(check_scorers, "EXAMPLE_DIR", tmp_path)
 
     with pytest.raises(RuntimeError, match="Build the adaptive conversation example"):
-        asyncio.run(check_scorers.main())
+        await check_scorers.main()
