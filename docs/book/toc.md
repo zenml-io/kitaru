@@ -53,6 +53,7 @@
 - [Logfire](guides/import-logfire-traces.md)
 - [Arize Phoenix](guides/import-phoenix-traces.md)
 - [MLflow](guides/import-mlflow-traces.md)
+- [ATIF & Harbor](guides/import-atif-traces.md)
 - [Kitaru JSONL](guides/importing-sessions.md)
 - [No importer for your format](guides/custom-importer.md)
 - [Provider connections](guides/provider-connections.md)
