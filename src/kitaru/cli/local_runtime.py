@@ -35,6 +35,7 @@ import httpx
 from packaging.version import InvalidVersion
 from pydantic import BaseModel, ConfigDict, Field
 
+from kitaru.cli._runtime_lock import acquire_operation_lock
 from kitaru.cli.output import CLIError
 from kitaru.client.config import (
     DIRECTORY_MODE,
@@ -975,46 +976,8 @@ def _read_state(path: Path) -> LocalRuntimeState | None:
 
 @contextmanager
 def _operation_lock(paths: LocalRuntimePaths) -> Generator[None]:
-    paths.directory.mkdir(parents=True, exist_ok=True, mode=DIRECTORY_MODE)
-    os.chmod(paths.directory, DIRECTORY_MODE)
-    descriptor: int | None = None
-    for attempt in range(2):
-        try:
-            descriptor = os.open(
-                paths.lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE
-            )
-            break
-        except FileExistsError as error:
-            if attempt == 0 and _remove_stale_lock(paths.lock):
-                continue
-            raise CLIError(
-                "conflict", "Another local Kitaru operation is already running."
-            ) from error
-    assert descriptor is not None
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-            file.write(str(os.getpid()))
+    with acquire_operation_lock(paths.directory, paths.lock):
         yield
-    finally:
-        paths.lock.unlink(missing_ok=True)
-
-
-def _remove_stale_lock(path: Path) -> bool:
-    try:
-        process_id = int(path.read_text(encoding="utf-8"))
-        if process_id <= 0:
-            raise ValueError
-    except (OSError, ValueError):
-        path.unlink(missing_ok=True)
-        return True
-    try:
-        os.kill(process_id, 0)
-    except ProcessLookupError:
-        path.unlink(missing_ok=True)
-        return True
-    except PermissionError:
-        return False
-    return False
 
 
 def _raise_for_runtime(result: ProcessResult, message: str) -> None:

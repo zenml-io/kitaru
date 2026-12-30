@@ -126,7 +126,7 @@ def load_agent_register_spec(
 def load_agent_version_spec(path: Path) -> AgentVersionCreateRequest:
     """Load a strict agent version YAML or JSON document."""
     request = AgentVersionCreateRequest.model_validate(load_spec_document(path))
-    _validate_agent_version(request, command_path="version.run_spec.command")
+    _validate_agent_version(request, command_path="run_spec.command")
     return request
 
 

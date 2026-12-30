@@ -26,7 +26,7 @@ import pytest
 from hypothesis import HealthCheck, Phase, given, settings
 from hypothesis import strategies as st
 from hypothesis_jsonschema import from_schema
-from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
 from mcp_fakes import EchoClient, NullClient, build_server_context
 from pydantic import TypeAdapter, ValidationError
@@ -539,9 +539,6 @@ def _is_validation_rejection(exc: BaseException) -> bool:
 
 # Pin the known failures so a different exception, such as a crash, fails the run.
 _REJECTED_AT_VALIDATION = pytest.RaisesExc(Exception, check=_is_validation_rejection)
-_CRASHED_ON_RECURSION = pytest.RaisesExc(
-    UnexpectedToolError, check=lambda exc: isinstance(exc.__cause__, RecursionError)
-)
 
 
 @pytest.mark.xfail(strict=True, raises=_REJECTED_AT_VALIDATION, reason=_INTERNAL)
@@ -580,7 +577,6 @@ def test_invalid_request_response_is_enveloped() -> None:
     assert_envelope(call(server, context, "kitaru_activity_read", request))
 
 
-@pytest.mark.xfail(strict=True, raises=_CRASHED_ON_RECURSION, reason=_INTERNAL)
 def test_deep_free_form_value_is_enveloped() -> None:
     value: dict[str, Any] = {}
     cursor = value

@@ -25,7 +25,7 @@
   "plugins/tests/analyzers/post_import_insights/test_pipeline.py": 1299,
   "plugins/tests/analyzers/post_import_insights/test_profiling.py": 2305,
   "plugins/tests/importers/test_langfuse.py": 1473,
-  "src/kitaru/cli/local_runtime.py": 1057,
+  "src/kitaru/cli/local_runtime.py": 1020,
   "tests/cli/test_auth.py": 1189,
   "tests/cli/test_local_runtime.py": 1187,
   "tests/cli/test_sessions.py": 1914,

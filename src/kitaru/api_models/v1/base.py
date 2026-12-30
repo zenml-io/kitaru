@@ -52,14 +52,24 @@ def _check_finite(value: Any) -> Any:
     Returns:
         The value unchanged.
     """
-    if isinstance(value, float) and not math.isfinite(value):
-        raise ValueError("Value must be finite")
-    if isinstance(value, dict):
-        for item in value.values():
-            _check_finite(item)
-    elif isinstance(value, (list, tuple)):
-        for item in value:
-            _check_finite(item)
+    stack: list[Any] = [value]
+    seen_containers: set[int] = set()
+    while stack:
+        current = stack.pop()
+        if isinstance(current, float) and not math.isfinite(current):
+            raise ValueError("Value must be finite")
+        if isinstance(current, dict):
+            container_id = id(current)
+            if container_id in seen_containers:
+                continue
+            seen_containers.add(container_id)
+            stack.extend(current.values())
+        elif isinstance(current, (list, tuple)):
+            container_id = id(current)
+            if container_id in seen_containers:
+                continue
+            seen_containers.add(container_id)
+            stack.extend(current)
     return value
 
 

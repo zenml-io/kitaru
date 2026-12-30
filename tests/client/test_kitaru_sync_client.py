@@ -437,3 +437,31 @@ def test_sync_client_replay_and_run_experiment_resolve_version_references(
             baseline_evaluation_mode=BaselineEvaluationMode.IF_MISSING,
         ),
     )
+
+
+def test_sync_client_init_failure_does_not_leak_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Do not start the background thread if KitaruClient initialization raises."""
+    import threading
+
+    monkeypatch.delenv("KITARU_SERVER_URL", raising=False)
+    before = threading.active_count()
+    with pytest.raises(RuntimeError):
+        KitaruSyncClient()
+    assert threading.active_count() == before
+
+
+def test_sync_client_close_is_idempotent_and_cleans_up_on_error() -> None:
+    """Keep close() idempotent and still stop the thread if client.close() raises."""
+    from unittest.mock import MagicMock
+
+    fake_api = MagicMock(spec=KitaruAPIClient)
+    fake_api.close = AsyncMock(side_effect=RuntimeError("close boom"))
+    client = KitaruSyncClient(api_client=fake_api)
+
+    with pytest.raises(RuntimeError, match="close boom"):
+        client.close()
+    assert not client._thread.is_alive()
+    assert client._loop.is_closed()
+    client.close()

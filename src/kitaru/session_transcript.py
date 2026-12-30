@@ -302,10 +302,12 @@ def build_transcript(
     steps: list[TranscriptStep] = []
     current_prompt = first_prompt
     for index, node in enumerate(session.nodes):
+        if not _is_shown(node) and index != node_index:
+            continue
         changed_prompt = None
         if prompts[index] is not None and prompts[index] != current_prompt:
             changed_prompt = current_prompt = prompts[index]
-        if (whole and not _is_shown(node)) or (not whole and index != node_index):
+        if not whole and index != node_index:
             continue
         steps.append(
             _build_step(

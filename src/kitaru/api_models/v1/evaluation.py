@@ -86,7 +86,7 @@ class EvaluationResult(RequestModel):
     )
     target_score: FiniteFloat | None = Field(default=None, description="Score to beat.")
 
-    def __init__(self, value: float | bool | str | None = None, **data: Any) -> None:
+    def __init__(self, value: float | bool | str | None = None, /, **data: Any) -> None:
         """Route a single positional score or value by type.
 
         Args:
