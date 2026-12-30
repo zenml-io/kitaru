@@ -1,8 +1,6 @@
 export const DOCS_PREFIX = "/docs";
 export const ZENML_BASE_URL = "https://www.zenml.io";
 
-export const RETIRED_DOCS_REDIRECT_STATUS = 308;
-
 export const RETIRED_DOCS_REDIRECTS = [
   [`${DOCS_PREFIX}/concepts/memory`, `${DOCS_PREFIX}/concepts/checkpoints/`],
   [`${DOCS_PREFIX}/guides/memory`, `${DOCS_PREFIX}/guides/artifacts/`],
@@ -46,15 +44,6 @@ export const RETIRED_DOCS_REDIRECTS = [
     `${DOCS_PREFIX}/guides/langgraph-adapter.md`,
     `${DOCS_PREFIX}/adapters/langgraph.md`,
   ],
-];
-
-export const ROOT_DOCS_ASSET_PATHS = [
-  "/favicon.svg",
-  "/kitaru-logo.svg",
-  "/robots.txt",
-  "/sitemap.xml",
-  "/llms.txt",
-  "/llms-full.txt",
 ];
 
 export const LEGACY_MARKETING_REDIRECTS = [
