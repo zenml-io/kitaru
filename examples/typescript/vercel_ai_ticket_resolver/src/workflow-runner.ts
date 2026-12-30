@@ -1044,19 +1044,6 @@ export async function getEvaluatorVersionForAdoption(
   );
 }
 
-interface CohortVersionAdoptionClient {
-  cohortVersions: {
-    get(cohortVersionId: string): Promise<CohortVersionResponse>;
-  };
-}
-
-export async function getCohortVersionForAdoption(
-  client: CohortVersionAdoptionClient,
-  cohortVersionId: string,
-): Promise<CohortVersionResponse> {
-  return client.cohortVersions.get(cohortVersionId);
-}
-
 async function collectTasks(
   client: KitaruClient,
   manifest: WorkflowManifest,
@@ -1262,7 +1249,7 @@ async function ensureCohort(
   };
   return runJournaledMutation(
     {
-      adopt: (id) => getCohortVersionForAdoption(client, id),
+      adopt: (id) => client.cohortVersions.get(id),
       commit: (state, value) => {
         state.ids.cohort_versions[group] = value.id;
       },

@@ -40,11 +40,6 @@ _REPLY_INSTRUCTIONS = (
 INSTRUCTIONS = _TASK_INSTRUCTIONS + _BASELINE_POLICY + _REPLY_INSTRUCTIONS
 
 
-def get_instructions() -> str:
-    """Build the resolver instructions."""
-    return INSTRUCTIONS
-
-
 def get_ticket_input(value: Any) -> TicketInput:
     """Unwrap the latest imported turn into one ticket input."""
     if isinstance(value, dict) and isinstance(value.get("turns"), list):
@@ -73,7 +68,7 @@ def build_agent(
     agent = Agent[None, Resolution](
         model,
         output_type=Resolution,
-        instructions=get_instructions(),
+        instructions=INSTRUCTIONS,
         retries=2,
         model_settings={"openai_reasoning_summary": "auto"},
     )

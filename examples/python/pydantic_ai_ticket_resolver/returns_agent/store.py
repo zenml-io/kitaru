@@ -5,7 +5,6 @@ from decimal import Decimal
 from returns_agent.fixtures import ORDERS, POLICIES, SHIPMENTS
 from returns_agent.models import (
     ActionReceipt,
-    Order,
     OrderLookup,
     PolicyLookup,
     ResolutionAction,
@@ -165,8 +164,3 @@ class MockCommerceStore:
         """Append and return one mock side-effect receipt."""
         self.actions.append(receipt)
         return receipt
-
-
-def get_order(order_id: str) -> Order:
-    """Return one immutable fixture order for tests and labels."""
-    return ORDERS[order_id]

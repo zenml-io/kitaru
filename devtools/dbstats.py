@@ -34,9 +34,9 @@ _NOISE_PREFIXES = (
     "ROLLBACK",
     "CREATE EXTENSION",
     "ALTER SYSTEM",
-    "pg_stat",
     "EXPLAIN",
 )
+_PG_STAT_PATTERN = re.compile(r"\bpg_stat", re.IGNORECASE)
 
 
 def build_dsn(db_name: str) -> str:
@@ -55,7 +55,9 @@ def _collapse_query(query: str, max_len: int = 300) -> str:
 def _is_noise(query: str) -> bool:
     """Whether a query is utility noise or this tool's own stats query."""
     stripped = query.strip().upper()
-    return any(stripped.startswith(prefix.upper()) for prefix in _NOISE_PREFIXES)
+    return any(
+        stripped.startswith(prefix.upper()) for prefix in _NOISE_PREFIXES
+    ) or bool(_PG_STAT_PATTERN.search(query))
 
 
 def _hit_ratio(hit: int, read: int) -> float:

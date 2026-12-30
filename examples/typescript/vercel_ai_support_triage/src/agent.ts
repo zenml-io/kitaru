@@ -81,7 +81,7 @@ export function createSupportAgent(client?: AdapterClient) {
   );
 }
 
-function requiredEnvironment(name: string): string {
+export function requiredEnvironment(name: string): string {
   const value = process.env[name];
   if (!value) {
     throw new Error(`${name} is required`);

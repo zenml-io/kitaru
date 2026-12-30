@@ -130,40 +130,37 @@ def validate_canonical_version(value: str) -> str:
 
 def validate_version(value: str) -> str:
     """Validate and return a canonical PEP 440 public version."""
-    try:
-        version = Version(value)
-    except InvalidVersion as error:
-        raise ReleaseInventoryError(
-            f"version must be canonical PEP 440: {value}"
-        ) from error
-    if version.local is not None:
+    canonical = validate_canonical_version(value)
+    if Version(canonical).local is not None:
         raise ReleaseInventoryError(
             f"PyPI release versions must not contain a local segment: {value}"
-        )
-    canonical = str(version)
-    if canonical != value:
-        raise ReleaseInventoryError(
-            f"version must be canonical PEP 440: {value} normalizes to {canonical}"
         )
     return canonical
 
 
+def _parse_stable_core_version(value: str, error_message: str) -> Version:
+    """Parse and validate a canonical X.Y.Z stable core version."""
+    parsed = Version(validate_canonical_version(value))
+    if (
+        len(parsed.release) != 3
+        or parsed.epoch != 0
+        or parsed.is_prerelease
+        or parsed.is_devrelease
+        or parsed.post is not None
+        or parsed.local is not None
+    ):
+        raise ReleaseInventoryError(error_message)
+    return parsed
+
+
 def propose_core_version(latest_version: str, labels: Iterable[str]) -> str:
     """Propose the next stable core version from merged change labels."""
-    latest = Version(validate_canonical_version(latest_version))
+    latest = _parse_stable_core_version(
+        latest_version,
+        "latest stable core version must use X.Y.Z without pre, dev, post, "
+        f"epoch, or local segments: {latest_version}",
+    )
     label_set = set(labels)
-    if (
-        len(latest.release) != 3
-        or latest.epoch != 0
-        or latest.is_prerelease
-        or latest.is_devrelease
-        or latest.post is not None
-        or latest.local is not None
-    ):
-        raise ReleaseInventoryError(
-            "latest stable core version must use X.Y.Z without pre, dev, post, "
-            f"epoch, or local segments: {latest_version}"
-        )
 
     major, minor, patch = latest.release
     if BREAKING_CHANGE_LABEL in label_set:
@@ -177,18 +174,10 @@ def prepare_core_development_reset(
     release_version: str, repo_root: Path = REPO_ROOT
 ) -> str:
     """Prepare the deterministic post-release core development reset."""
-    version = Version(validate_canonical_version(release_version))
-    if (
-        len(version.release) != 3
-        or version.epoch != 0
-        or version.is_prerelease
-        or version.is_devrelease
-        or version.post is not None
-        or version.local is not None
-    ):
-        raise ReleaseInventoryError(
-            f"development reset requires a stable X.Y.Z core version: {release_version}"
-        )
+    _parse_stable_core_version(
+        release_version,
+        f"development reset requires a stable X.Y.Z core version: {release_version}",
+    )
 
     development_version = f"{release_version}+dev"
     paths = {
@@ -741,11 +730,6 @@ def format_units(units: tuple[ReleaseUnit, ...]) -> str:
     return "\n".join(lines)
 
 
-def format_inventory(inventory: ReleaseInventory) -> str:
-    """Render a concise deterministic inventory for human operators."""
-    return format_units(inventory.units)
-
-
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Validate and query Kitaru Python release units."
@@ -796,7 +780,7 @@ def main() -> int:
             output = (
                 inventory.to_json()
                 if args.format == "json"
-                else format_inventory(inventory)
+                else format_units(inventory.units)
             )
         elif args.command == "matrix":
             output = json.dumps(

@@ -15,7 +15,6 @@ import copy
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import uuid
@@ -25,18 +24,13 @@ from typing import Any
 import asyncpg
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
+from seed import await_job
 from stack import (
     DB_HOST,
     DB_PORT,
     DB_PWD,
     DB_USER,
-    bootstrap_api_key,
-    create_database,
-    drop_database,
-    ensure_postgres,
-    get_free_port,
-    start_server,
-    wait_for_health,
+    disposable_server_and_worker,
 )
 
 from kitaru.api_models.v1.agent import AgentCreateRequest
@@ -45,7 +39,7 @@ from kitaru.api_models.v1.evaluator import (
     EvaluatorCreateRequest,
     EvaluatorVersionCreateRequest,
 )
-from kitaru.api_models.v1.job import JobResponse, JobStatus
+from kitaru.api_models.v1.job import JobStatus
 from kitaru.api_models.v1.plugin import EvaluatorConfig, ScriptPluginSource
 from kitaru.api_models.v1.replay import ReplayCreateRequest
 from kitaru.api_models.v1.replay_config import (
@@ -59,11 +53,8 @@ from kitaru.api_models.v1.session import (
 )
 from kitaru.api_models.v1.session_node import SessionNodeListParams
 from kitaru.api_models.v1.session_run import SessionRunCreateRequest
-from kitaru.api_models.v1.task import TaskKind
-from kitaru.api_models.v1.worker import WorkerClaim, WorkerScope
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.exceptions import APIError
-from kitaru.worker import Worker, WorkerConfig
 
 ARTIFACT = Path(__file__).with_suffix(".mjs").resolve()
 OVERRIDE = {
@@ -74,20 +65,6 @@ POLICY = {
     "default": {"type": "history", "scope": "baseline", "on_miss": "fail"},
     "tools": {},
 }
-
-
-async def await_job(
-    client: KitaruAPIClient, job_id: uuid.UUID, label: str, timeout: float
-) -> JobResponse:
-    """Wait for one owned job to reach a terminal state."""
-    deadline = asyncio.get_running_loop().time() + timeout
-    while True:
-        job = await client.jobs.get(job_id)
-        if job.status in {JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELED}:
-            return job
-        if asyncio.get_running_loop().time() >= deadline:
-            raise TimeoutError(f"{label} did not complete within {timeout}s")
-        await asyncio.sleep(0.2)
 
 
 async def call_mcp(session: ClientSession, tool: str, request: dict[str, Any]) -> Any:
@@ -384,37 +361,13 @@ async def check(output: Path) -> None:
     (directory / "production.json").write_text(
         json.dumps({"preference": "historical-blue"})
     )
-    stop = asyncio.Event()
-    server = None
-    worker_task = None
-    await ensure_postgres()
-    await create_database(db_name)
-    try:
-        port = get_free_port()
-        url = f"http://127.0.0.1:{port}"
-        server = start_server(
-            db_name, port, directory / "server.log", auth_scheme="local"
-        )
-        await wait_for_health(url, server, directory / "server.log")
-        key = await bootstrap_api_key(url)
+    async with disposable_server_and_worker(
+        db_name=db_name,
+        directory=directory,
+        worker_name=f"memory-proof-{uuid.uuid4().hex[:8]}",
+        cleanup_message="Removed the owned server, worker, database and worker caches.",
+    ) as (url, key):
         assert key
-        os.environ["KITARU_API_URL"] = url
-        os.environ["KITARU_API_KEY"] = key
-        os.environ.pop("KITARU_API_TOKEN", None)
-        worker = Worker(
-            WorkerConfig(
-                name=f"memory-proof-{uuid.uuid4().hex[:8]}",
-                scope=WorkerScope(
-                    claims=[WorkerClaim(kind=kind) for kind in TaskKind],
-                ),
-                concurrency=1,
-                poll_interval=0.1,
-                heartbeat_interval=0.5,
-                blob_cache_root=directory / "worker-blobs",
-                payload_cache_root=directory / "worker-payloads",
-            )
-        )
-        worker_task = asyncio.create_task(worker.run(stop))
         async with KitaruAPIClient(base_url=url, api_key=key) as client:
             unrelated = await client.blobs.upload(
                 b"unrelated private content", media_type="text/plain"
@@ -668,29 +621,6 @@ async def check(output: Path) -> None:
             print(
                 f"PASS: authenticated memory replay proof saved to {output}", flush=True
             )
-    finally:
-        stop.set()
-        if worker_task is not None:
-            try:
-                await asyncio.wait_for(
-                    asyncio.gather(worker_task, return_exceptions=True), 15
-                )
-            except TimeoutError:
-                worker_task.cancel()
-                await asyncio.gather(worker_task, return_exceptions=True)
-        if server is not None:
-            server.terminate()
-            try:
-                server.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                server.kill()
-                server.wait(timeout=10)
-        await drop_database(db_name)
-        for name in ("worker-blobs", "worker-payloads"):
-            shutil.rmtree(directory / name, ignore_errors=True)
-        print(
-            "Removed the owned server, worker, database and worker caches.", flush=True
-        )
 
 
 if __name__ == "__main__":

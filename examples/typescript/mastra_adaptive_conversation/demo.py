@@ -6,6 +6,8 @@ import os
 import sys
 import tempfile
 import uuid
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from subprocess import TimeoutExpired
 
@@ -18,7 +20,11 @@ from kitaru.api_models.v1.evaluation import (
 from kitaru.api_models.v1.filter import FilterCondition, FilterOp
 from kitaru.api_models.v1.job import JobStatus
 from kitaru.api_models.v1.plugin import EvaluatorConfig
-from kitaru.api_models.v1.session import SessionListParams, SessionStatus
+from kitaru.api_models.v1.session import (
+    SessionDetailResponse,
+    SessionListParams,
+    SessionStatus,
+)
 from kitaru.api_models.v1.session_run import SessionRunCreateRequest
 from kitaru.api_models.v1.task import TaskKind
 from kitaru.api_models.v1.worker import WorkerClaim, WorkerScope
@@ -76,6 +82,77 @@ async def run_job(
             raise RuntimeError(f"Job {job.id} finished as {job.status}")
 
 
+def check_transcript(
+    session: SessionDetailResponse,
+    *,
+    system: str | None = None,
+    min_messages: int = 2,
+) -> int:
+    """Validate a completed dialogue transcript and return its target call count."""
+    assert session.status is SessionStatus.COMPLETED
+    output = session.outputs
+    assert isinstance(output, dict)
+    assert output["transcript_version"] == "1"
+    assert output["scenario_version"] == "parcel-fixture-v1"
+    assert output["tools"] == "disabled"
+    assert output["stop_reason"] in {"scenario_complete", "turn_limit"}
+    assert output["target"]["model"] == MODEL
+    if system is not None:
+        assert output["recording"] == "transcript-only"
+        assert output["target"]["system"] == system
+        assert output["simulator"] == {
+            "kind": "deterministic",
+            "version": "parcel-fixture-v1",
+        }
+    messages = output["messages"]
+    assert isinstance(messages, list) and min_messages <= len(messages) <= 6
+    assert messages[0] == {"role": "user", "content": PROMPT}
+    assert all(
+        isinstance(message, dict)
+        and message["role"] == ("user" if index % 2 == 0 else "assistant")
+        and isinstance(message["content"], str)
+        and message["content"].strip()
+        for index, message in enumerate(messages)
+    )
+    assert len(output["branches"]) == len(messages) // 2 - 1
+    return len(messages) // 2
+
+
+@asynccontextmanager
+async def temporary_server(
+    state_dir: Path,
+    *,
+    db_prefix: str = "kitaru_adaptive",
+    overrides: dict[str, str] | None = None,
+) -> AsyncGenerator[str, None]:
+    """Start and tear down an isolated Postgres database and local Kitaru server."""
+    # Import the repository's local stack helper only for the self-cleaning demo.
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from devtools import stack
+
+    database = f"{db_prefix}_{uuid.uuid4().hex}"
+    await stack.ensure_postgres()
+    await stack.create_database(database)
+    server = None
+    try:
+        port = stack.get_free_port()
+        log_path = state_dir / "server.log"
+        server = stack.start_server(database, port, log_path, overrides=overrides)
+        api_url = f"http://127.0.0.1:{port}"
+        await stack.wait_for_health(api_url, server, log_path)
+        yield api_url
+    finally:
+        if server is not None:
+            server.terminate()
+            try:
+                await asyncio.to_thread(server.wait, timeout=10)
+            except TimeoutExpired:
+                server.kill()
+                await asyncio.to_thread(server.wait)
+        await stack.drop_database(database)
+
+
 async def run_demo(api_url: str, api_key: str, state_dir: Path) -> list[str]:
     """Validate two fresh worker runs and persisted whole-transcript evaluation."""
     if not (EXAMPLE_DIR / "dist/main.js").is_file():
@@ -131,25 +208,10 @@ async def run_demo(api_url: str, api_key: str, state_dir: Path) -> list[str]:
                     f"Expected one conversation session, got {len(sessions.items)}"
                 )
             session = await client.sessions.get(sessions.items[0].id)
-            assert session.status is SessionStatus.COMPLETED
+            check_transcript(session)
             output = session.outputs
             assert isinstance(output, dict)
             messages = output["messages"]
-            assert isinstance(messages, list) and 2 <= len(messages) <= 6
-            assert messages[0] == {"role": "user", "content": PROMPT}
-            assert all(
-                isinstance(message, dict)
-                and message["role"] == ("user" if index % 2 == 0 else "assistant")
-                and isinstance(message["content"], str)
-                and message["content"].strip()
-                for index, message in enumerate(messages)
-            )
-            assert output["transcript_version"] == "1"
-            assert output["scenario_version"] == "parcel-fixture-v1"
-            assert output["stop_reason"] in {"scenario_complete", "turn_limit"}
-            assert output["tools"] == "disabled"
-            assert output["target"]["model"] == MODEL
-            assert len(output["branches"]) == len(messages) // 2 - 1
             assert session.id not in session_ids
             session_ids.append(session.id)
             print(
@@ -224,30 +286,8 @@ async def _main() -> None:
                 args.api_url, os.environ.get("KITARU_API_KEY", ""), state_dir
             )
             return
-        # Import the repository's local stack helper only for the self-cleaning demo.
-        sys.path.insert(0, str(REPO_ROOT))
-        from devtools import stack
-
-        database = f"kitaru_adaptive_{uuid.uuid4().hex}"
-        await stack.ensure_postgres()
-        await stack.create_database(database)
-        server = None
-        try:
-            port = stack.get_free_port()
-            log_path = state_dir / "server.log"
-            server = stack.start_server(database, port, log_path)
-            api_url = f"http://127.0.0.1:{port}"
-            await stack.wait_for_health(api_url, server, log_path)
+        async with temporary_server(state_dir) as api_url:
             await run_demo(api_url, "", state_dir)
-        finally:
-            if server is not None:
-                server.terminate()
-                try:
-                    await asyncio.to_thread(server.wait, timeout=10)
-                except TimeoutExpired:
-                    server.kill()
-                    await asyncio.to_thread(server.wait)
-            await stack.drop_database(database)
     print(f"target={MODEL}; evaluator={EVALUATOR}; temporary stack/data cleaned")
 
 

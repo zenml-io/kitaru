@@ -8,19 +8,21 @@ import sys
 import tempfile
 from pathlib import Path
 
-_SUBPROCESS_TIMEOUT_SECONDS = 300
-_SCRUBBED_ENVIRONMENT_VARIABLES = {
-    "CONDA_DEFAULT_ENV",
-    "CONDA_PREFIX",
-    "PIPENV_ACTIVE",
-    "POETRY_ACTIVE",
-    "PYTHONHOME",
-    "PYTHONPATH",
-    "UV_ACTIVE",
-    "UV_PROJECT_ENVIRONMENT",
-    "VIRTUAL_ENV",
-    "VIRTUAL_ENV_PROMPT",
-}
+if __package__:
+    from scripts._artifact_smoke import SmokeFailure
+    from scripts._artifact_smoke import environment_python as _environment_python
+    from scripts._artifact_smoke import expect_success as _expect_success
+    from scripts._artifact_smoke import format_output as _output
+    from scripts._artifact_smoke import isolated_environment as _isolated_environment
+    from scripts._artifact_smoke import run_command as _run
+else:
+    from _artifact_smoke import SmokeFailure
+    from _artifact_smoke import environment_python as _environment_python
+    from _artifact_smoke import expect_success as _expect_success
+    from _artifact_smoke import format_output as _output
+    from _artifact_smoke import isolated_environment as _isolated_environment
+    from _artifact_smoke import run_command as _run
+
 _WORKER_IMPORTS = (
     "import kitaru; import kitaru.cli; from kitaru.worker import Worker, WorkerConfig"
 )
@@ -28,75 +30,6 @@ _WORKER_ENVIRONMENT = {
     "KITARU_API_URL": "http://127.0.0.1:9",
     "KITARU_API_KEY": "artifact-smoke-placeholder",
 }
-
-
-class SmokeFailure(RuntimeError):
-    """Report one failed artifact smoke assertion."""
-
-
-def _isolated_environment(root: Path) -> dict[str, str]:
-    environment = {
-        name: value
-        for name, value in os.environ.items()
-        if not name.startswith("KITARU_")
-        and name not in _SCRUBBED_ENVIRONMENT_VARIABLES
-    }
-    directories = {
-        "HOME": root / "home",
-        "XDG_CONFIG_HOME": root / "xdg" / "config",
-        "XDG_CACHE_HOME": root / "xdg" / "cache",
-        "XDG_DATA_HOME": root / "xdg" / "data",
-        "XDG_STATE_HOME": root / "xdg" / "state",
-    }
-    if os.name == "nt":
-        directories.update(
-            {
-                "APPDATA": root / "windows" / "roaming",
-                "LOCALAPPDATA": root / "windows" / "local",
-                "USERPROFILE": root / "home",
-            }
-        )
-    for name, directory in directories.items():
-        directory.mkdir(parents=True, exist_ok=True)
-        environment[name] = str(directory)
-    assert _SCRUBBED_ENVIRONMENT_VARIABLES.isdisjoint(environment)
-    return environment
-
-
-def _run(
-    command: list[str | Path], *, environment: dict[str, str], cwd: Path
-) -> subprocess.CompletedProcess[str]:
-    parts = [str(part) for part in command]
-    try:
-        return subprocess.run(
-            parts,
-            cwd=cwd,
-            env=environment,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=_SUBPROCESS_TIMEOUT_SECONDS,
-        )
-    except subprocess.TimeoutExpired as error:
-        raise SmokeFailure(
-            f"command timed out after {_SUBPROCESS_TIMEOUT_SECONDS} seconds: "
-            f"{' '.join(parts)}"
-        ) from error
-
-
-def _output(result: subprocess.CompletedProcess[str]) -> str:
-    output = result.stderr.strip() or result.stdout.strip()
-    return f": {output}" if output else ""
-
-
-def _expect_success(
-    label: str, result: subprocess.CompletedProcess[str]
-) -> subprocess.CompletedProcess[str]:
-    if result.returncode != 0:
-        raise SmokeFailure(
-            f"{label}: expected exit 0, got {result.returncode}{_output(result)}"
-        )
-    return result
 
 
 def _expect_json_command(
@@ -135,12 +68,6 @@ def _expect_error_kind(
         raise SmokeFailure(
             f"{label}: expected error.kind {expected_kind!r}, got {actual_kind!r}"
         )
-
-
-def _environment_python(environment_path: Path) -> Path:
-    if os.name == "nt":
-        return environment_path / "Scripts" / "python.exe"
-    return environment_path / "bin" / "python"
 
 
 def _environment_console(environment_path: Path) -> Path:

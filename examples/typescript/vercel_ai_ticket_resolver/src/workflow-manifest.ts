@@ -140,7 +140,9 @@ function getProviderDetails(kind: ModelProvider): WorkflowManifest["provider"] {
   };
 }
 
-function hasValidProvider(value: unknown): boolean {
+function hasValidProvider(
+  value: unknown,
+): value is WorkflowManifest["provider"] {
   if (
     !isRecord(value) ||
     !["deterministic", "openai"].includes(String(value.kind))
@@ -216,7 +218,9 @@ function hasOnlyKeys(value: Record<string, unknown>, keys: readonly string[]) {
   );
 }
 
-function hasValidStages(value: unknown): boolean {
+function hasValidStages(
+  value: unknown,
+): value is Record<WorkflowStageName, WorkflowStage> {
   if (!isRecord(value) || !hasOnlyKeys(value, STAGE_NAMES)) {
     return false;
   }
@@ -244,7 +248,7 @@ function isUuidMap(value: unknown): value is Record<string, string> {
   return isRecord(value) && Object.values(value).every(isUuid);
 }
 
-function hasValidIds(value: unknown): boolean {
+function hasValidIds(value: unknown): value is WorkflowIds {
   if (
     !isRecord(value) ||
     !hasOnlyKeys(value, [
@@ -308,7 +312,9 @@ function hasValidIds(value: unknown): boolean {
   );
 }
 
-function hasValidPendingOperation(value: unknown): boolean {
+function hasValidPendingOperation(
+  value: unknown,
+): value is PendingOperation | null {
   if (value === null) {
     return true;
   }
@@ -332,6 +338,22 @@ function hasValidPendingOperation(value: unknown): boolean {
       String(value.status),
     )
   );
+}
+
+function isWorkflowAuthScheme(
+  value: unknown,
+): value is WorkflowManifest["server"]["auth_scheme"] {
+  return value === "none" || value === "local" || value === "control_plane";
+}
+
+function isWorkflowPhase(value: unknown): value is WorkflowPhase {
+  return (
+    value === "completed" || (STAGE_NAMES as readonly unknown[]).includes(value)
+  );
+}
+
+function isSha256(value: unknown): value is string {
+  return typeof value === "string" && SHA256_PATTERN.test(value);
 }
 
 function parseManifest(value: unknown): WorkflowManifest {
@@ -360,9 +382,7 @@ function parseManifest(value: unknown): WorkflowManifest {
     !isUuid(value.server.account_id) ||
     typeof value.server.api_url !== "string" ||
     typeof value.server.version !== "string" ||
-    !["none", "local", "control_plane"].includes(
-      String(value.server.auth_scheme),
-    ) ||
+    !isWorkflowAuthScheme(value.server.auth_scheme) ||
     !hasValidProvider(value.provider) ||
     !isRecord(value.source_hashes) ||
     !hasOnlyKeys(value.source_hashes, [
@@ -371,13 +391,12 @@ function parseManifest(value: unknown): WorkflowManifest {
       "fixtures_sha256",
       "strict_instructions_sha256",
     ]) ||
-    !Object.values(value.source_hashes).every(
-      (hash) => typeof hash === "string" && SHA256_PATTERN.test(hash),
-    ) ||
+    !isSha256(value.source_hashes.baseline_instructions_sha256) ||
+    !isSha256(value.source_hashes.evaluator_sha256) ||
+    !isSha256(value.source_hashes.fixtures_sha256) ||
+    !isSha256(value.source_hashes.strict_instructions_sha256) ||
     !hasValidStages(value.stages) ||
-    ![...STAGE_NAMES, "completed"].includes(
-      String(value.phase) as WorkflowPhase,
-    ) ||
+    !isWorkflowPhase(value.phase) ||
     !hasValidPendingOperation(value.pending_operation) ||
     !hasValidIds(value.ids)
   ) {
@@ -385,10 +404,34 @@ function parseManifest(value: unknown): WorkflowManifest {
       "workflow manifest is invalid or not allowlisted workflow manifest data",
     );
   }
-  return value as unknown as WorkflowManifest;
+  return {
+    evidence_set_id: value.evidence_set_id,
+    ids: value.ids,
+    pending_operation: value.pending_operation,
+    phase: value.phase,
+    provider: value.provider,
+    schema_version: 2,
+    server: {
+      account_id: value.server.account_id,
+      api_url: value.server.api_url,
+      auth_scheme: value.server.auth_scheme,
+      version: value.server.version,
+    },
+    source_hashes: {
+      baseline_instructions_sha256:
+        value.source_hashes.baseline_instructions_sha256,
+      evaluator_sha256: value.source_hashes.evaluator_sha256,
+      fixtures_sha256: value.source_hashes.fixtures_sha256,
+      strict_instructions_sha256:
+        value.source_hashes.strict_instructions_sha256,
+    },
+    stages: value.stages,
+  };
 }
 
-async function readOptionalFile(path: string): Promise<string | undefined> {
+export async function readOptionalFile(
+  path: string,
+): Promise<string | undefined> {
   try {
     return await readFile(path, "utf8");
   } catch (error) {
@@ -407,13 +450,19 @@ function parseLockOwner(value: unknown): WorkflowLockOwner | undefined {
   if (
     !isRecord(value) ||
     typeof value.hostname !== "string" ||
+    typeof value.pid !== "number" ||
     !Number.isInteger(value.pid) ||
     typeof value.started_at !== "string" ||
     typeof value.token !== "string"
   ) {
     return undefined;
   }
-  return value as unknown as WorkflowLockOwner;
+  return {
+    hostname: value.hostname,
+    pid: value.pid,
+    started_at: value.started_at,
+    token: value.token,
+  };
 }
 
 async function readLockOwner(lockDirectory: string) {

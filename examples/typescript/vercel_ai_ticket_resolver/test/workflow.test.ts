@@ -30,7 +30,6 @@ import {
   CONTROL_TICKETS,
   ensureExperiment,
   findInvestigationsByName,
-  getCohortVersionForAdoption,
   getEvaluatorVersionForAdoption,
   parseWorkflowArguments,
   runJournaledMutation,
@@ -45,6 +44,23 @@ import {
 
 const id = (index: number) =>
   `018f0000-0000-7000-8000-${String(index).padStart(12, "0")}`;
+
+async function expectLostResponse<T>(
+  input: Parameters<typeof runJournaledMutation<T>>[0],
+  message = "lost response",
+): Promise<void> {
+  await expect(
+    runJournaledMutation(
+      {
+        ...input,
+        afterRemoteCommit: async () => {
+          throw new Error(message);
+        },
+      },
+      { adoptions: {}, retries: new Set() },
+    ),
+  ).rejects.toThrow("lost response");
+}
 const exampleDirectory = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 const sourceMaterial = {
@@ -387,17 +403,7 @@ describe("canonical workflow manifest", () => {
       },
     };
 
-    await expect(
-      runJournaledMutation(
-        {
-          ...input,
-          afterRemoteCommit: async () => {
-            throw new Error("lost response before manifest rename");
-          },
-        },
-        { adoptions: {}, retries: new Set() },
-      ),
-    ).rejects.toThrow("lost response");
+    await expectLostResponse(input, "lost response before manifest rename");
     expect((await store.load())?.pending_operation).toMatchObject({
       key: "agent",
       status: "submitted",
@@ -511,17 +517,7 @@ describe("canonical workflow manifest", () => {
       validate: () => {},
     };
 
-    await expect(
-      runJournaledMutation(
-        {
-          ...input,
-          afterRemoteCommit: async () => {
-            throw new Error("lost response");
-          },
-        },
-        { adoptions: {}, retries: new Set() },
-      ),
-    ).rejects.toThrow("lost response");
+    await expectLostResponse(input);
     create.mockClear();
 
     await expect(
@@ -558,17 +554,7 @@ describe("canonical workflow manifest", () => {
       validate: () => {},
     };
 
-    await expect(
-      runJournaledMutation(
-        {
-          ...input,
-          afterRemoteCommit: async () => {
-            throw new Error("lost response");
-          },
-        },
-        { adoptions: {}, retries: new Set() },
-      ),
-    ).rejects.toThrow("lost response");
+    await expectLostResponse(input);
 
     const recovery = { adoptions: {}, retries: new Set(["agent"]) };
     await expect(runJournaledMutation(input, recovery)).resolves.toEqual(
@@ -603,17 +589,7 @@ describe("canonical workflow manifest", () => {
       validate: () => {},
     };
 
-    await expect(
-      runJournaledMutation(
-        {
-          ...input,
-          afterRemoteCommit: async () => {
-            throw new Error("lost response");
-          },
-        },
-        { adoptions: {}, retries: new Set() },
-      ),
-    ).rejects.toThrow("lost response");
+    await expectLostResponse(input);
 
     await expect(
       runJournaledMutation(input, {
@@ -653,27 +629,14 @@ describe("canonical workflow manifest", () => {
       store,
       validate: () => {},
     };
-    await expect(
-      runJournaledMutation(
-        {
-          ...input,
-          afterRemoteCommit: async () => {
-            throw new Error("lost response");
-          },
-        },
-        { adoptions: {}, retries: new Set() },
-      ),
-    ).rejects.toThrow("lost response");
+    await expectLostResponse(input);
 
     const save = store.save.bind(store);
     const saveSpy = vi
       .spyOn(store, "save")
       .mockImplementation(async (value) => {
         await save(value);
-        if (
-          (value.pending_operation as { status?: string } | null)?.status ===
-          "retry_authorized"
-        ) {
+        if (value.pending_operation?.status === "retry_authorized") {
           throw new Error("interrupted after retry authorization");
         }
       });
@@ -726,17 +689,7 @@ describe("canonical workflow manifest", () => {
       validate: () => {},
     });
 
-    await expect(
-      runJournaledMutation(
-        {
-          ...createInput(state),
-          afterRemoteCommit: async () => {
-            throw new Error("lost response");
-          },
-        },
-        { adoptions: {}, retries: new Set() },
-      ),
-    ).rejects.toThrow("lost response");
+    await expectLostResponse(createInput(state));
 
     const save = store.save.bind(store);
     const saveSpy = vi
@@ -798,17 +751,7 @@ describe("canonical workflow manifest", () => {
       store,
       validate: () => {},
     };
-    await expect(
-      runJournaledMutation(
-        {
-          ...input,
-          afterRemoteCommit: async () => {
-            throw new Error("lost response");
-          },
-        },
-        { adoptions: {}, retries: new Set() },
-      ),
-    ).rejects.toThrow("lost response");
+    await expectLostResponse(input);
 
     await expect(
       runJournaledMutation(input, { adoptions: {}, retries: new Set() }),
@@ -861,17 +804,7 @@ describe("canonical workflow manifest", () => {
         }
       },
     };
-    await expect(
-      runJournaledMutation(
-        {
-          ...input,
-          afterRemoteCommit: async () => {
-            throw new Error("lost response");
-          },
-        },
-        { adoptions: {}, retries: new Set() },
-      ),
-    ).rejects.toThrow("lost response");
+    await expectLostResponse(input);
 
     const recovery = {
       adoptions: { evaluator_version: remote.id },
@@ -900,11 +833,12 @@ describe("canonical workflow manifest", () => {
       version: 1,
     };
     const client = {
-      cohortVersions: { get: vi.fn(async () => remote) },
+      cohortVersions: {
+        get: vi.fn(async (_versionId: string) => remote),
+      },
     };
     const input = {
-      adopt: (versionId: string) =>
-        getCohortVersionForAdoption(client, versionId),
+      adopt: (versionId: string) => client.cohortVersions.get(versionId),
       commit: (current: WorkflowManifest, value: typeof remote) => {
         current.ids.cohort_versions.target = value.id;
       },
@@ -922,17 +856,7 @@ describe("canonical workflow manifest", () => {
         }
       },
     };
-    await expect(
-      runJournaledMutation(
-        {
-          ...input,
-          afterRemoteCommit: async () => {
-            throw new Error("lost response");
-          },
-        },
-        { adoptions: {}, retries: new Set() },
-      ),
-    ).rejects.toThrow("lost response");
+    await expectLostResponse(input);
 
     await expect(
       runJournaledMutation(input, {
@@ -1073,21 +997,21 @@ describe("canonical machine events", () => {
   });
 
   it("reports only accepted completion counts", () => {
-    expect(
-      createCompletedEvent(id(2), {
-        baseline_failures: 2,
-        baseline_passes: 8,
-        baseline_sessions: 10,
-        control_sessions: 3,
-        experiment_runs: 2,
-        replay_passes: 5,
-        replays: 5,
-        target_sessions: 2,
-      }),
-    ).toMatchObject({
+    const counts = {
+      baseline_failures: 2,
+      baseline_passes: 8,
+      baseline_sessions: 10,
+      control_sessions: 3,
+      experiment_runs: 2,
+      replay_passes: 5,
+      replays: 5,
+      target_sessions: 2,
+    };
+    expect(createCompletedEvent(id(2), counts)).toEqual({
       event: "kitaru.workflow_completed",
       schema_version: 1,
       evidence_set_id: id(2),
+      counts,
     });
   });
 });

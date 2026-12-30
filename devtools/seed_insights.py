@@ -19,7 +19,6 @@ stack (keep it alive for UI development with ``--keep``).
 
 import argparse
 import asyncio
-import os
 import uuid
 from datetime import timedelta
 
@@ -30,15 +29,7 @@ from insight_showcase_data import (
     build_grid_card_reports,
     build_meridian_report,
 )
-from stack import (
-    RUN_DIR,
-    bootstrap_api_key,
-    create_database,
-    ensure_postgres,
-    get_free_port,
-    start_server,
-    wait_for_health,
-)
+from stack import local_server
 
 from kitaru.api_models.v1.agent import AgentCreateRequest, AgentListParams
 from kitaru.api_models.v1.filter import FilterCondition, FilterOp
@@ -126,149 +117,125 @@ async def _seed_sessions(
 
 async def _run(args: argparse.Namespace) -> int:
     """Seed realistic agents, sessions, and structured insight reports."""
-    server_proc = None
     db_name = args.db_name or f"kitaru_insights_{uuid.uuid4().hex[:8]}"
 
-    if args.base_url is None:
-        await ensure_postgres()
-        await create_database(db_name, drop_existing=True)
-        port = args.port or get_free_port()
-        base_url = f"http://127.0.0.1:{port}"
-        log_path = RUN_DIR / "seed-insights-server.log"
-        print(f"Starting server at {base_url} (db {db_name}, log {log_path}) ...")
-        server_proc = start_server(db_name, port, log_path)
-        await wait_for_health(base_url, server_proc, log_path)
-        os.environ["KITARU_API_URL"] = base_url
-        api_key = await bootstrap_api_key(base_url)
-        if api_key is not None:
-            os.environ["KITARU_API_KEY"] = api_key
-    else:
-        base_url = args.base_url.rstrip("/")
-        os.environ["KITARU_API_URL"] = base_url
+    async with (
+        local_server(
+            base_url=args.base_url,
+            db_name=db_name,
+            log_filename="seed-insights-server.log",
+            port=args.port,
+            keep=args.keep,
+        ) as base_url,
+        KitaruAPIClient() as client,
+    ):
+        agent_ids: dict[str, uuid.UUID] = {}
+        sessions_by_agent: dict[str, list[SeededSession]] = {}
 
-    try:
-        async with KitaruAPIClient() as client:
-            agent_ids: dict[str, uuid.UUID] = {}
-            sessions_by_agent: dict[str, list[SeededSession]] = {}
+        meridian_id = await _get_or_create_agent(client, "meridian-support")
+        agent_ids["meridian-support"] = meridian_id
+        meridian_sessions = await _seed_sessions(
+            client,
+            meridian_id,
+            provider="Langfuse",
+            specs=[
+                (
+                    "ses_4f2a91",
+                    SessionStatus.FAILED,
+                    [
+                        ("lookup_order", NodeStatus.COMPLETED),
+                        ("edit_order", NodeStatus.COMPLETED),
+                        ("issue_refund", NodeStatus.FAILED),
+                    ],
+                ),
+                (
+                    "ses_7b83e2",
+                    SessionStatus.FAILED,
+                    [
+                        ("lookup_order", NodeStatus.COMPLETED),
+                        ("edit_order", NodeStatus.COMPLETED),
+                        ("issue_refund", NodeStatus.FAILED),
+                    ],
+                ),
+                (
+                    "ses_c918d4",
+                    SessionStatus.COMPLETED,
+                    [
+                        ("lookup_order", NodeStatus.COMPLETED),
+                        ("edit_order", NodeStatus.COMPLETED),
+                        ("issue_refund", NodeStatus.COMPLETED),
+                    ],
+                ),
+                (
+                    "ses_2a77a8",
+                    SessionStatus.COMPLETED,
+                    [
+                        ("lookup_order", NodeStatus.COMPLETED),
+                        ("edit_order", NodeStatus.COMPLETED),
+                        ("check_refund_policy", NodeStatus.COMPLETED),
+                    ],
+                ),
+            ],
+        )
+        sessions_by_agent["meridian-support"] = meridian_sessions
 
-            meridian_id = await _get_or_create_agent(client, "meridian-support")
-            agent_ids["meridian-support"] = meridian_id
-            meridian_sessions = await _seed_sessions(
+        other_agents = [
+            ("harbor-returns", "LangSmith", "lookup_order"),
+            ("atlas-research", "Braintrust", "fetch_page"),
+            ("relay-triage", "Langfuse", "route_ticket"),
+            ("quill-writer", "LangSmith", "expand_draft"),
+            ("cedar-sales", "Langfuse", "quote_pricing"),
+            ("beacon-onboarding", "Braintrust", "finish_setup"),
+            ("orbit-scheduler", "Langfuse", "convert_timezone"),
+        ]
+        for name, provider, tool_name in other_agents:
+            aid = await _get_or_create_agent(client, name)
+            agent_ids[name] = aid
+            sessions_by_agent[name] = await _seed_sessions(
                 client,
-                meridian_id,
-                provider="Langfuse",
+                aid,
+                provider=provider,
                 specs=[
                     (
-                        "ses_4f2a91",
-                        SessionStatus.FAILED,
-                        [
-                            ("lookup_order", NodeStatus.COMPLETED),
-                            ("edit_order", NodeStatus.COMPLETED),
-                            ("issue_refund", NodeStatus.FAILED),
-                        ],
-                    ),
-                    (
-                        "ses_7b83e2",
-                        SessionStatus.FAILED,
-                        [
-                            ("lookup_order", NodeStatus.COMPLETED),
-                            ("edit_order", NodeStatus.COMPLETED),
-                            ("issue_refund", NodeStatus.FAILED),
-                        ],
-                    ),
-                    (
-                        "ses_c918d4",
-                        SessionStatus.COMPLETED,
-                        [
-                            ("lookup_order", NodeStatus.COMPLETED),
-                            ("edit_order", NodeStatus.COMPLETED),
-                            ("issue_refund", NodeStatus.COMPLETED),
-                        ],
-                    ),
-                    (
-                        "ses_2a77a8",
-                        SessionStatus.COMPLETED,
-                        [
-                            ("lookup_order", NodeStatus.COMPLETED),
-                            ("edit_order", NodeStatus.COMPLETED),
-                            ("check_refund_policy", NodeStatus.COMPLETED),
-                        ],
-                    ),
+                        f"{name.split('-')[0]}_01",
+                        SessionStatus.COMPLETED
+                        if name == "beacon-onboarding"
+                        else SessionStatus.FAILED,
+                        [(tool_name, NodeStatus.COMPLETED)],
+                    )
                 ],
             )
-            sessions_by_agent["meridian-support"] = meridian_sessions
 
-            other_agents = [
-                ("harbor-returns", "LangSmith", "lookup_order"),
-                ("atlas-research", "Braintrust", "fetch_page"),
-                ("relay-triage", "Langfuse", "route_ticket"),
-                ("quill-writer", "LangSmith", "expand_draft"),
-                ("cedar-sales", "Langfuse", "quote_pricing"),
-                ("beacon-onboarding", "Braintrust", "finish_setup"),
-                ("orbit-scheduler", "Langfuse", "convert_timezone"),
-            ]
-            for name, provider, tool_name in other_agents:
-                aid = await _get_or_create_agent(client, name)
-                agent_ids[name] = aid
-                sessions_by_agent[name] = await _seed_sessions(
-                    client,
-                    aid,
-                    provider=provider,
-                    specs=[
-                        (
-                            f"{name.split('-')[0]}_01",
-                            SessionStatus.COMPLETED
-                            if name == "beacon-onboarding"
-                            else SessionStatus.FAILED,
-                            [(tool_name, NodeStatus.COMPLETED)],
-                        )
-                    ],
-                )
+        created_rows: list[tuple[str, uuid.UUID, str, str]] = []
 
-            created_rows: list[tuple[str, uuid.UUID, str, str]] = []
-
-            meridian_inputs = [build_meridian_report(meridian_sessions)]
-            if not args.skip_kitchen_sink:
-                meridian_inputs.append(build_all_17_artifacts_report(meridian_sessions))
-            meridian_reports = await client.insights.create(
-                meridian_id, meridian_inputs
+        meridian_inputs = [build_meridian_report(meridian_sessions)]
+        if not args.skip_kitchen_sink:
+            meridian_inputs.append(build_all_17_artifacts_report(meridian_sessions))
+        meridian_reports = await client.insights.create(meridian_id, meridian_inputs)
+        for report in meridian_reports:
+            created_rows.append(
+                ("meridian-support", report.id, report.status, report.title)
             )
-            for report in meridian_reports:
-                created_rows.append(
-                    ("meridian-support", report.id, report.status, report.title)
-                )
 
-            for agent_name, report_input, target_status in build_grid_card_reports(
-                sessions_by_agent
-            ):
-                (created,) = await client.insights.create(
-                    agent_ids[agent_name], [report_input]
-                )
-                if target_status != created.status:
-                    created = await client.insights.update(
-                        created.id, InsightUpdateRequest(status=target_status)
-                    )
-                created_rows.append(
-                    (agent_name, created.id, created.status, created.title)
-                )
-
-            print(
-                f"\nSeeded {len(created_rows)} structured insight reports across "
-                f"{len(agent_ids)} agents at {base_url}:\n"
+        for agent_name, report_input, target_status in build_grid_card_reports(
+            sessions_by_agent
+        ):
+            (created,) = await client.insights.create(
+                agent_ids[agent_name], [report_input]
             )
-            for agent_name, report_id, status, title in created_rows:
-                print(f"  [{status:8}] {agent_name:18} {report_id}  {title}")
-            return 0
-    finally:
-        if server_proc is not None:
-            if args.keep:
-                print(
-                    f"\nKeeping server at {base_url} (pid {server_proc.pid}, "
-                    f"db {db_name})."
+            if target_status != created.status:
+                created = await client.insights.update(
+                    created.id, InsightUpdateRequest(status=target_status)
                 )
-                print(f"export KITARU_API_URL={base_url}")
-            else:
-                server_proc.terminate()
+            created_rows.append((agent_name, created.id, created.status, created.title))
+
+        print(
+            f"\nSeeded {len(created_rows)} structured insight reports across "
+            f"{len(agent_ids)} agents at {base_url}:\n"
+        )
+        for agent_name, report_id, status, title in created_rows:
+            print(f"  [{status:8}] {agent_name:18} {report_id}  {title}")
+        return 0
 
 
 def main() -> int:

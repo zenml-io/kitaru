@@ -1,8 +1,8 @@
 {
   "docs/components/diagrams.tsx": 2318,
   "examples/typescript/mastra_support_triage/src/demo.ts": 1061,
-  "examples/typescript/vercel_ai_ticket_resolver/src/workflow-runner.ts": 1812,
-  "examples/typescript/vercel_ai_ticket_resolver/test/workflow.test.ts": 1148,
+  "examples/typescript/vercel_ai_ticket_resolver/src/workflow-runner.ts": 1799,
+  "examples/typescript/vercel_ai_ticket_resolver/test/workflow.test.ts": 1072,
   "packages/mastra/src/memory-binding.ts": 1478,
   "packages/mastra/src/memory-snapshot.ts": 1303,
   "packages/mastra/src/stateful-agent.ts": 1811,

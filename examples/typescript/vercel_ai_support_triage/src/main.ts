@@ -1,14 +1,6 @@
-import { createSupportAgent } from "./agent.js";
+import { createSupportAgent, requiredEnvironment } from "./agent.js";
 import { BASELINE_PROMPT } from "./prompts.js";
 import { SmokeClient } from "./smoke-client.js";
-
-function requiredEnvironment(name: string): string {
-  const value = process.env[name];
-  if (!value) {
-    throw new Error(`${name} is required`);
-  }
-  return value;
-}
 
 async function main(): Promise<void> {
   const smoke = process.env.KITARU_VERCEL_AI_SMOKE === "1";

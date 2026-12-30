@@ -10,13 +10,17 @@ import hashlib
 import json
 import os
 import shutil
-import sys
 import tempfile
-import uuid
 from pathlib import Path
-from subprocess import TimeoutExpired
 
-from demo import EXAMPLE_DIR, MODEL, PROMPT, REPO_ROOT, TARGET_PROMPT, run_job
+from demo import (
+    EXAMPLE_DIR,
+    REPO_ROOT,
+    TARGET_PROMPT,
+    check_transcript,
+    run_job,
+    temporary_server,
+)
 
 from kitaru.api_models.v1.agent import AgentCreateRequest
 from kitaru.api_models.v1.agent_version import AgentVersionCreateRequest, RunSpec
@@ -29,11 +33,7 @@ from kitaru.api_models.v1.job import JobStatus
 from kitaru.api_models.v1.plugin import EvaluatorConfig, ScriptPluginSource
 from kitaru.api_models.v1.replay import BaselineEvaluationMode, ReplayCreateRequest
 from kitaru.api_models.v1.replay_config import ReplayOverride
-from kitaru.api_models.v1.session import (
-    SessionDetailResponse,
-    SessionOrigin,
-    SessionStatus,
-)
+from kitaru.api_models.v1.session import SessionOrigin
 from kitaru.api_models.v1.session_run import SessionRunCreateRequest
 from kitaru.client.api_client import KitaruAPIClient
 
@@ -83,39 +83,14 @@ def _create_wrapper(
     return wrapper, digests
 
 
-def _check_transcript(session: SessionDetailResponse, system: str) -> int:
-    """Check a fresh completed dialogue and return its target call count."""
-    assert session.status is SessionStatus.COMPLETED
-    output = session.outputs
-    assert isinstance(output, dict)
-    assert output["transcript_version"] == "1"
-    assert output["scenario_version"] == "parcel-fixture-v1"
-    assert output["recording"] == "transcript-only"
-    assert output["tools"] == "disabled"
-    assert output["stop_reason"] in {"scenario_complete", "turn_limit"}
-    assert output["target"]["model"] == MODEL
-    assert output["target"]["system"] == system
-    assert output["simulator"] == {
-        "kind": "deterministic",
-        "version": "parcel-fixture-v1",
-    }
-    messages = output["messages"]
-    assert isinstance(messages, list) and 4 <= len(messages) <= 6
-    assert messages[0] == {"role": "user", "content": PROMPT}
-    assert all(
-        isinstance(message, dict)
-        and message["role"] == ("user" if index % 2 == 0 else "assistant")
-        and isinstance(message["content"], str)
-        and message["content"].strip()
-        for index, message in enumerate(messages)
-    )
-    assert len(output["branches"]) == len(messages) // 2 - 1
-    return len(messages) // 2
-
-
-async def check(api_url: str, state_dir: Path, node: str) -> None:
+async def check(
+    api_url: str,
+    state_dir: Path,
+    node: str,
+    wrapper: str,
+    digests: dict[str, str],
+) -> None:
     """Verify shared scoring, provenance, and atomic evaluator failure."""
-    wrapper, digests = _create_wrapper(node)
     async with KitaruAPIClient(base_url=api_url) as client:
         agent = await client.agents.create(AgentCreateRequest(name="adaptive-scorers"))
         agent_version = await client.agents.create_version(
@@ -145,7 +120,7 @@ async def check(api_url: str, state_dir: Path, node: str) -> None:
         baseline = await client.sessions.get(sessions[0].id)
         assert baseline.origin is SessionOrigin.RECORDED
         assert baseline.agent_version_id == agent_version.id
-        target_calls = _check_transcript(baseline, TARGET_PROMPT)
+        target_calls = check_transcript(baseline, system=TARGET_PROMPT, min_messages=4)
         blob = await client.blobs.upload(
             wrapper.encode(), media_type="text/x-python", filename="evaluate.py"
         )
@@ -180,7 +155,9 @@ async def check(api_url: str, state_dir: Path, node: str) -> None:
         assert generated.id != baseline.id
         assert generated.origin is SessionOrigin.REPLAY
         assert generated.agent_version_id == agent_version.id
-        target_calls += _check_transcript(generated, variant_prompt)
+        target_calls += check_transcript(
+            generated, system=variant_prompt, min_messages=4
+        )
         assert target_calls <= 6
         rows = [row async for row in client.evaluations.iter()]
         print(
@@ -294,39 +271,17 @@ async def main() -> None:
     node = shutil.which("node")
     if node is None:
         raise RuntimeError("Node must be available on PATH")
-    _create_wrapper(node)
     if not (EXAMPLE_DIR / "dist/main.js").is_file():
         raise RuntimeError("Build the adaptive conversation example first")
-    sys.path.insert(0, str(REPO_ROOT))
-    from devtools import stack
-
+    wrapper, digests = _create_wrapper(node)
     with tempfile.TemporaryDirectory(prefix="adaptive-scorers-") as temporary:
         state_dir = Path(temporary)
-        database = f"kitaru_adaptive_scorers_{uuid.uuid4().hex}"
-        await stack.ensure_postgres()
-        await stack.create_database(database)
-        server = None
-        try:
-            port = stack.get_free_port()
-            log_path = state_dir / "server.log"
-            server = stack.start_server(
-                database,
-                port,
-                log_path,
-                overrides={"KITARU_SERVER_BLOB_STORAGE__BACKEND": "database"},
-            )
-            api_url = f"http://127.0.0.1:{port}"
-            await stack.wait_for_health(api_url, server, log_path)
-            await check(api_url, state_dir, node)
-        finally:
-            if server is not None:
-                server.terminate()
-                try:
-                    await asyncio.to_thread(server.wait, timeout=10)
-                except TimeoutExpired:
-                    server.kill()
-                    await asyncio.to_thread(server.wait)
-            await stack.drop_database(database)
+        async with temporary_server(
+            state_dir,
+            db_prefix="kitaru_adaptive_scorers",
+            overrides={"KITARU_SERVER_BLOB_STORAGE__BACKEND": "database"},
+        ) as api_url:
+            await check(api_url, state_dir, node, wrapper, digests)
     print("Temporary scorer server, database, and artifacts cleaned.")
 
 
