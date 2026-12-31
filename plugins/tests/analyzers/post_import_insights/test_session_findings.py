@@ -21,6 +21,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
+import openai
 import pytest
 
 from kitaru.api_models.v1.insight import (
@@ -166,9 +167,9 @@ class FakeOpenAI:
         self.responses = SimpleNamespace(parse=self._parse)
         self.decisions = SimpleNamespace(create=self._decide)
 
-    def with_options(self, *, max_retries: int) -> "FakeOpenAI":
+    def with_options(self, *, max_retries: int) -> SimpleNamespace:
         self.decisions_retries = max_retries
-        return self
+        return SimpleNamespace(decisions=self.decisions)
 
     async def _parse(self, *, input: str, **_kwargs: Any) -> SimpleNamespace:
         self.prompts.append(input)
@@ -402,11 +403,7 @@ async def test_analyzer_writes_one_structured_multi_finding_report(
         },
     )
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(
-        session_findings,
-        "import_openai",
-        lambda: SimpleNamespace(AsyncOpenAI=lambda **_kwargs: client),
-    )
+    monkeypatch.setattr(openai, "AsyncOpenAI", lambda **_kwargs: client)
     monkeypatch.setattr(
         session_findings, "KitaruAPIClient", lambda: nullcontext(kitaru)
     )
@@ -524,11 +521,7 @@ async def test_analyzer_discloses_reader_sampling_caveat_when_budget_exceeded(
     )
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.setattr(session_findings, "MAX_PROMPT_LENGTH", 500)
-    monkeypatch.setattr(
-        session_findings,
-        "import_openai",
-        lambda: SimpleNamespace(AsyncOpenAI=lambda **_kwargs: client),
-    )
+    monkeypatch.setattr(openai, "AsyncOpenAI", lambda **_kwargs: client)
     monkeypatch.setattr(
         session_findings, "KitaruAPIClient", lambda: nullcontext(kitaru)
     )
@@ -567,11 +560,7 @@ async def test_analyzer_handles_live_recorded_and_mixed_providers(
         held={"a": {1: 0.95, 2: 0.1}, "b": {1: 0.95, 2: 0.1}},
     )
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(
-        session_findings,
-        "import_openai",
-        lambda: SimpleNamespace(AsyncOpenAI=lambda **_kwargs: client),
-    )
+    monkeypatch.setattr(openai, "AsyncOpenAI", lambda **_kwargs: client)
     monkeypatch.setattr(
         session_findings, "KitaruAPIClient", lambda: nullcontext(kitaru)
     )
@@ -619,13 +608,15 @@ async def test_decisions_bound_in_flight_requests(
         active -= 1
         return await decide(**kwargs)
 
+    def create_client(**kwargs: Any) -> FakeOpenAI:
+        assert kwargs["max_retries"] == 2
+        assert kwargs["timeout"].connect == 5
+        assert kwargs["timeout"].read == 300
+        return client
+
     client.decisions.create = record
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    monkeypatch.setattr(
-        session_findings,
-        "import_openai",
-        lambda: SimpleNamespace(AsyncOpenAI=lambda **_kwargs: client),
-    )
+    monkeypatch.setattr(openai, "AsyncOpenAI", create_client)
     monkeypatch.setattr(
         session_findings, "KitaruAPIClient", lambda: nullcontext(_stub_kitaru(sessions))
     )

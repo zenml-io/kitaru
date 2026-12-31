@@ -727,10 +727,11 @@ async def analyze_session_findings(
         )
     if not session_ids:
         return []
-    client = import_openai().AsyncOpenAI(
+    module = import_openai()
+    client = module.AsyncOpenAI(
         api_key=get_openai_credential(),
         max_retries=2,
-        timeout=REQUEST_TIMEOUT_SECONDS,
+        timeout=module.Timeout(REQUEST_TIMEOUT_SECONDS, connect=5.0),
     )
     # Keep each session's compact record and transcript, not its full trace.
     collected: list[tuple[float, SessionRecord]] = []
