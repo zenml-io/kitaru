@@ -1,10 +1,21 @@
 import os
 import subprocess
+import tomllib
 from pathlib import Path
 
+from packaging.requirements import Requirement
 from scripts.release_units import default_requirements, load_inventory
 
 ROOT = Path(__file__).parents[2]
+
+
+def test_evaluator_only_requires_the_worker_core() -> None:
+    """The release image installs the built-in wheel without dependencies."""
+    manifest = ROOT / "plugins/packages/evaluator/pyproject.toml"
+    [dependency] = tomllib.loads(manifest.read_text())["project"]["dependencies"]
+    requirement = Requirement(dependency)
+    assert requirement.name == "kitaru"
+    assert not requirement.extras
 
 
 def test_release_worker_installs_the_exact_catalog_evaluator(tmp_path: Path) -> None:

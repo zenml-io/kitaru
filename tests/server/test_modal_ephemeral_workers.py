@@ -88,7 +88,7 @@ class _FakeModal(NamedTuple):
 def fake_modal(monkeypatch: pytest.MonkeyPatch) -> _FakeModal:
     """Replace the Modal SDK entry points the backend calls with fakes."""
     client = _FakeClient()
-    app = object()
+    app = SimpleNamespace(app_id="ap-original")
     image = object()
 
     from_credentials = _CallRecorder(client)
@@ -326,18 +326,44 @@ async def test_start_retries_a_failed_app_lookup(
     assert len(fake_modal.sandbox_create.calls) == 2
 
 
-async def test_start_refreshes_a_missing_app_on_the_next_job(
+async def test_start_recovers_a_deleted_app_for_the_same_job(
     fake_modal: _FakeModal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A missing app invalidates the lookup without retrying sandbox creation."""
-    create = AsyncMock(side_effect=[NotFoundError("missing app"), None])
+    """A fresh app id permits a single retry with the original worker spec."""
+    replacement = SimpleNamespace(app_id="ap-new")
+    lookup = AsyncMock(side_effect=[fake_modal.app, replacement])
+    monkeypatch.setattr(modal.App, "lookup", SimpleNamespace(aio=lookup))
+    create = AsyncMock(side_effect=[None, NotFoundError("missing app"), None, None])
     monkeypatch.setattr(modal.Sandbox, "create", SimpleNamespace(aio=create))
     ephemeral_workers = ModalEphemeralWorkers(_settings())
 
-    with pytest.raises(NotFoundError):
-        await ephemeral_workers.start(_spec())
-    create.assert_awaited_once()
     await ephemeral_workers.start(_spec())
+    await ephemeral_workers.start(_spec())
+    await ephemeral_workers.start(_spec())
+    assert lookup.await_count == 2
+    calls = create.await_args_list
+    assert [call.kwargs["app"] for call in calls] == [
+        fake_modal.app,
+        fake_modal.app,
+        replacement,
+        replacement,
+    ]
+    assert calls[1].kwargs["env"] == calls[2].kwargs["env"]
+    assert calls[1].kwargs["name"] == calls[2].kwargs["name"]
 
-    assert len(fake_modal.app_lookup.calls) == 2
+
+@pytest.mark.parametrize("error", [NotFoundError("missing image"), TimeoutError()])
+async def test_start_does_not_repeat_an_unrelated_sandbox_failure(
+    fake_modal: _FakeModal, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """Never duplicate a launch when lookup still resolves the same app."""
+    create = AsyncMock(side_effect=[None, error])
+    monkeypatch.setattr(modal.Sandbox, "create", SimpleNamespace(aio=create))
+    ephemeral_workers = ModalEphemeralWorkers(_settings())
+    await ephemeral_workers.start(_spec())
+    with pytest.raises(type(error)):
+        await ephemeral_workers.start(_spec())
     assert create.await_count == 2
+    assert len(fake_modal.app_lookup.calls) == (
+        2 if isinstance(error, NotFoundError) else 1
+    )

@@ -70,33 +70,40 @@ class ModalEphemeralWorkers:
         """
         client, app = await self._get_client_and_app()
         try:
-            await modal.Sandbox.create.aio(
-                *self._command,
-                app=app,
-                name=spec.name,
-                tags=spec.tags,
-                image=modal.Image.from_registry(self._image),
-                # The contract variables go last so a configured value cannot
-                # override them.
-                env={
-                    **{
-                        key: value.get_secret_value() for key, value in spec.env.items()
-                    },
-                    "KITARU_API_URL": spec.server_url,
-                    "KITARU_API_TOKEN": spec.worker_token.get_secret_value(),
-                    "KITARU_WORKER_ID": str(spec.worker_id),
-                    "KITARU_WORKER_TIMEOUT": str(self._timeout_seconds),
-                },
-                timeout=self._timeout_seconds,
-                cpu=self._modal_settings.cpu,
-                memory=self._modal_settings.memory_mb,
-                region=self._modal_settings.region,
-                client=client,
-                environment_name=self._modal_settings.environment,
-            )
+            await self._create_sandbox(spec, client, app)
         except NotFoundError:
-            # The app may have been deleted. A concurrent start might already
-            # have looked up its replacement, so only discard the stale handle.
+            # Only retry a confirmed app replacement. An unrelated missing
+            # resource must not cause another attempt to start the same job.
             if self._app is app:
                 self._app = None
-            raise
+            client, replacement = await self._get_client_and_app()
+            if replacement.app_id == app.app_id:
+                raise
+            await self._create_sandbox(spec, client, replacement)
+
+    async def _create_sandbox(
+        self, spec: EphemeralWorkerSpec, client: modal.Client, app: modal.App
+    ) -> None:
+        """Launch one sandbox with this worker's credentials and resource limits."""
+        await modal.Sandbox.create.aio(
+            *self._command,
+            app=app,
+            name=spec.name,
+            tags=spec.tags,
+            image=modal.Image.from_registry(self._image),
+            # The contract variables go last so a configured value cannot
+            # override them.
+            env={
+                **{key: value.get_secret_value() for key, value in spec.env.items()},
+                "KITARU_API_URL": spec.server_url,
+                "KITARU_API_TOKEN": spec.worker_token.get_secret_value(),
+                "KITARU_WORKER_ID": str(spec.worker_id),
+                "KITARU_WORKER_TIMEOUT": str(self._timeout_seconds),
+            },
+            timeout=self._timeout_seconds,
+            cpu=self._modal_settings.cpu,
+            memory=self._modal_settings.memory_mb,
+            region=self._modal_settings.region,
+            client=client,
+            environment_name=self._modal_settings.environment,
+        )

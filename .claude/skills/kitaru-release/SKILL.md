@@ -178,7 +178,7 @@ uv version --project plugins --package <distribution> <version> --no-sync
 
 For a default-catalog plugin, update matching server requirements and display versions in this release-preparation PR. The current inventory validator requires them to match the selected package version. Feature PRs avoid that coupling by leaving both versions and default pins unchanged.
 
-For a coordinated release, prepare core and plugin versions together. Tag core first. After the core `publish-python` job succeeds and the exact version is available on PyPI, tag dependent plugins. Core deployables and other jobs can continue while plugins publish. A default pin may reference a queued plugin version when the repository's pending-default behavior is available and verified. An independent plugin release uses an already-published compatible core.
+For a coordinated release, prepare core and plugin versions together. Tag core first. After the core `publish-python` job succeeds and the exact version is available on PyPI, tag dependent plugins. If the `kitaru-evaluator` pin changes, publish it first among the plugins. The release worker build waits up to 30 minutes for that exact wheel. If the build times out, rerun the failed deployables job after the wheel reaches PyPI. Other core jobs can continue while plugins publish. A default pin may reference a queued plugin version when the repository's pending-default behavior is available and verified. An independent plugin release uses an already-published compatible core.
 
 ## Patch an existing plugin release line
 

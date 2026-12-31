@@ -62,13 +62,14 @@ ENV UV_COMPILE_BYTECODE=1 \
 USER $USERNAME
 
 # The release inventory checks the evaluator manifest against the server's
-# built-in pins. Install both published wheels without changing locked dependencies.
+# built-in pins. A coordinated evaluator release can only publish after core.
+# Allow 30 minutes at the default 15-second interval for its wheel to appear.
 RUN test -n "$KITARU_VERSION" && \
   test "$(uv version --short)" = "$KITARU_VERSION" && \
   evaluator_version=$(uv version --short --project evaluator) && \
   uv sync --locked --no-dev --no-install-project --extra worker && \
   sh ./install-release-wheel.sh && \
-  sh ./install-release-wheel.sh kitaru-evaluator "$evaluator_version" && \
+  KITARU_INSTALL_ATTEMPTS=121 sh ./install-release-wheel.sh kitaru-evaluator "$evaluator_version" && \
   uv pip check && \
   python -c "import kitaru, kitaru_evaluator" && \
   uv pip freeze > requirements.txt
