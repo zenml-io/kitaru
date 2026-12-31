@@ -379,19 +379,23 @@ class AuthService:
             credential: Bearer token supplied by the caller.
 
         Raises:
-            AuthenticationError: The credential decodes as a worker or task
-                token but cannot be resolved.
+            AuthenticationError: The credential is a worker or task token
+                that has expired or cannot be resolved.
 
         Returns:
             Resolved context, or None when the credential is not a worker or
             task token.
         """
         try:
-            token = JWTToken.decode(credential, self._settings)
+            token = JWTToken.decode(credential, self._settings, allow_expired=True)
         except TokenError:
             return None
         if isinstance(token.subject, AccountSubject):
             return None
+        # Reject an expired token here, because running its request as the
+        # default account ends in a 403 and workers only renew on a 401.
+        if token.expires_at <= datetime.now(UTC):
+            raise AuthenticationError("Worker or task token has expired.")
         return await self._resolve_token(token)
 
     async def _authenticate_control_plane(self, credential: str) -> AuthContext:

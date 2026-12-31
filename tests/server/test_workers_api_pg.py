@@ -19,6 +19,7 @@ import httpx
 import pytest
 
 from conftest import db_settings, lifespan_client
+from kitaru.api_models.v1.info import AuthScheme
 
 RUNTIME = {"platform": "bare"}
 SCOPE = {"claims": [{"kind": "agent"}]}
@@ -114,6 +115,37 @@ async def test_token_renewal_persists_across_requests(
 
     response = await client.get(f"/api/v1/workers/{created['id']}")
     assert response.json()["last_seen_at"] >= created["last_seen_at"]
+
+
+async def test_expired_worker_token_is_unauthorized_without_login() -> None:
+    """Answer 401 for an expired worker token, which is what workers renew on."""
+    settings = db_settings(
+        AUTH_SCHEME=AuthScheme.NONE, WORKER_TOKEN_LIFETIME_SECONDS=-1
+    )
+    async with lifespan_client(settings) as client:
+        registered = (
+            await client.post(
+                "/api/v1/workers",
+                json={
+                    "name": "worker-1",
+                    "scope": SCOPE,
+                    "runtime": RUNTIME,
+                    "metadata": {},
+                },
+            )
+        ).json()
+
+        response = await client.post(
+            "/api/v1/tasks/claim",
+            json={"max_tasks": 1},
+            headers={"Authorization": f"Bearer {registered['token']}"},
+        )
+
+        assert response.status_code == 401
+        renewed = await client.post(
+            f"/api/v1/workers/{registered['worker']['id']}/token"
+        )
+        assert renewed.status_code == 200
 
 
 async def test_delete_persists_across_requests(client: httpx.AsyncClient) -> None:

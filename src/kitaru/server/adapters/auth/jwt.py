@@ -237,6 +237,7 @@ class JWTToken(BaseModel):
         token: str,
         settings: APISettings,
         algorithm: str = DEFAULT_JWT_ALGORITHM,
+        allow_expired: bool = False,
     ) -> Self:
         """Decode a token issued by this server.
 
@@ -245,6 +246,8 @@ class JWTToken(BaseModel):
             settings: Runtime settings containing JWT issuer, audience, and
                 signing key.
             algorithm: JWT signing algorithm to accept.
+            allow_expired: Whether to return an expired token instead of
+                rejecting it. Everything else is still validated.
 
         Raises:
             TokenError: The token is malformed, expired, or fails validation.
@@ -264,6 +267,7 @@ class JWTToken(BaseModel):
                         "sub",
                         "exp",
                     ],
+                    "verify_exp": not allow_expired,
                 },
             )
         except jwt.PyJWTError as exc:
