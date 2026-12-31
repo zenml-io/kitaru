@@ -15,16 +15,19 @@
 
 import uuid
 
-from sqlalchemy import ForeignKeyConstraint
+from sqlalchemy import ForeignKeyConstraint, Index
 from sqlalchemy.orm import Mapped, mapped_column
 
 from kitaru.server.adapters.db.orm.base import Base, TimestampMixin
-from kitaru.server.adapters.db.orm.orm_utils import foreign_key_name
+from kitaru.server.adapters.db.orm.orm_utils import foreign_key_name, index_name
 
 REPLAY_EVALUATION_REPLAY_ID_FOREIGN_KEY = foreign_key_name(
     "replay_evaluation", ["replay_id"]
 )
 REPLAY_EVALUATION_EVALUATION_ID_FOREIGN_KEY = foreign_key_name(
+    "replay_evaluation", ["evaluation_id"]
+)
+REPLAY_EVALUATION_EVALUATION_ID_INDEX = index_name(
     "replay_evaluation", ["evaluation_id"]
 )
 
@@ -50,6 +53,7 @@ class ReplayEvaluationORM(TimestampMixin, Base):
             name=REPLAY_EVALUATION_EVALUATION_ID_FOREIGN_KEY,
             ondelete="CASCADE",
         ),
+        Index(REPLAY_EVALUATION_EVALUATION_ID_INDEX, "evaluation_id"),
     )
 
     replay_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)

@@ -63,6 +63,7 @@ TASK_JOB_ID_STATUS_INDEX = index_name("task", ["job_id", "status"])
 TASK_INPUT_SESSION_ID_INDEX = index_name("task", ["input_session_id"])
 TASK_IMPORT_ID_INDEX = index_name("task", ["import_id"])
 TASK_AGENT_ID_INDEX = index_name("task", ["agent_id"])
+TASK_WORKER_ID_INDEX = index_name("task", ["worker_id"])
 # Partial indexes covering the queue scans: a scope claiming everything reads
 # pending rows in id order, a kind claim reads them per kind, and a
 # version-pinned claim reads them per agent version. The staleness sweep
@@ -110,6 +111,11 @@ class TaskORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Index(TASK_INPUT_SESSION_ID_INDEX, "input_session_id"),
         Index(TASK_IMPORT_ID_INDEX, "import_id"),
         Index(TASK_AGENT_ID_INDEX, "agent_id"),
+        Index(
+            TASK_WORKER_ID_INDEX,
+            "worker_id",
+            postgresql_where=text("worker_id IS NOT NULL"),
+        ),
         Index(TASK_PENDING_ID_INDEX, "id", postgresql_where=text(PENDING_PREDICATE)),
         Index(
             TASK_PENDING_KIND_INDEX,

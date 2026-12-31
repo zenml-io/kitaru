@@ -23,6 +23,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -142,6 +143,7 @@ PLUGIN_VERSION_PLUGIN_ID_VERSION_UNIQUE_CONSTRAINT = unique_constraint_name(
 )
 PLUGIN_VERSION_PLUGIN_ID_FOREIGN_KEY = foreign_key_name("plugin_version", ["plugin_id"])
 PLUGIN_VERSION_BLOB_ID_FOREIGN_KEY = foreign_key_name("plugin_version", ["blob_id"])
+PLUGIN_VERSION_BLOB_ID_INDEX = index_name("plugin_version", ["blob_id"])
 PLUGIN_VERSION_SOURCE_CHECK_CONSTRAINT = check_constraint_name(
     "plugin_version", ["type", "blob_id", "requirement"]
 )
@@ -173,6 +175,11 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint(
             _PLUGIN_VERSION_SOURCE_CHECK_SQL,
             name=PLUGIN_VERSION_SOURCE_CHECK_CONSTRAINT,
+        ),
+        Index(
+            PLUGIN_VERSION_BLOB_ID_INDEX,
+            "blob_id",
+            postgresql_where=text("blob_id IS NOT NULL"),
         ),
     )
 

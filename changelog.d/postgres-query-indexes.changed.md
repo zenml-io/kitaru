@@ -1,0 +1,1 @@
+- Improved PostgreSQL query performance for descending session listings, foreign-key checks during blob/worker/investigation/experiment deletes, and background job-cancellation sweeps by adding sort and foreign-key indexes and narrowing the job cancel-sweep partial index.

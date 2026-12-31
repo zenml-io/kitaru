@@ -55,6 +55,7 @@ REPLAY_RUN_BASELINE_UNIQUE_CONSTRAINT = unique_constraint_name(
 REPLAY_EXPERIMENT_RUN_ID_STATUS_INDEX = index_name(
     "replay", ["experiment_run_id", "status"]
 )
+REPLAY_REPLAY_CONFIG_ID_INDEX = index_name("replay", ["replay_config_id"])
 REPLAY_BASELINE_SESSION_ID_INDEX = index_name("replay", ["baseline_session_id"])
 REPLAY_RESULT_SESSION_ID_INDEX = index_name("replay", ["result_session_id"])
 
@@ -98,6 +99,7 @@ class ReplayORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             name=REPLAY_RUN_BASELINE_UNIQUE_CONSTRAINT,
         ),
         Index(REPLAY_EXPERIMENT_RUN_ID_STATUS_INDEX, "experiment_run_id", "status"),
+        Index(REPLAY_REPLAY_CONFIG_ID_INDEX, "replay_config_id"),
         Index(REPLAY_BASELINE_SESSION_ID_INDEX, "baseline_session_id"),
         Index(REPLAY_RESULT_SESSION_ID_INDEX, "result_session_id"),
     )
