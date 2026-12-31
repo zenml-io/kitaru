@@ -28954,6 +28954,110 @@
         ]
       }
     },
+    "/api/v1/sessions/{session_id}/nodes/{node_id}": {
+      "get": {
+        "description": "Get a single node of a session.\n\nClients observe HTTP 200 on success, 403 when a task cannot read the\nsession, and 404 when the node does not exist in this session.\n\nArgs:\n    session_id: Id of the owning session.\n    node_id: Id of the node.\n    service: Session node service.\n    actor: Caller context.\n    include_payloads: Whether to include inputs, outputs, and attributes.\n\nReturns:\n    The requested session node.",
+        "operationId": "get_session_node_api_v1_sessions__session_id__nodes__node_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "node_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Node Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_payloads",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Payloads",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNodeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorBody"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Session Node",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
     "/api/v1/tags": {
       "get": {
         "description": "List tags.\n\nClients observe HTTP 200 on success and 422 on invalid pagination\nparameters.\n\nArgs:\n    service: Tag service.\n    actor: Caller context.\n    params: Tag list params.\n\nReturns:\n    Page of tags.",

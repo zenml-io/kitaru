@@ -156,3 +156,28 @@ async def test_ingest_rejects_duplicate_nodes_across_batches(
     response = await client.post("/api/v1/sessions/ingest", json=body)
     assert response.status_code == 422
     assert (await client.get("/api/v1/sessions")).json()["items"] == []
+
+
+async def test_get_one_ingested_node_is_scoped_to_its_session(
+    client: httpx.AsyncClient,
+) -> None:
+    """Load one node's offloaded values only on request, never across sessions."""
+    agent = (await client.post("/api/v1/agents", json={"name": "lookup"})).json()
+    body = _body(agent["id"], node_count=2)
+    session = (await client.post("/api/v1/sessions/ingest", json=body)).json()
+    url = f"/api/v1/sessions/{session['id']}/nodes"
+    target = (await client.get(url)).json()["items"][1]
+    node_url = f"{url}/{target['id']}"
+    assert (await client.get(node_url)).json() == target
+    assert target["outputs"] is None
+    full = await client.get(node_url, params={"include_payloads": True})
+    assert full.status_code == 200
+    assert full.json()["id"] == target["id"]
+    assert full.json()["outputs"] == body["nodes"][1]["outputs"]
+    body["session"]["external_id"] = "another-session"
+    other = (await client.post("/api/v1/sessions/ingest", json=body)).json()
+    wrong = await client.get(
+        f"/api/v1/sessions/{other['id']}/nodes/{target['id']}?include_payloads=true"
+    )
+    assert wrong.status_code == 404
+    assert wrong.json()["code"] == "session_node_not_found"

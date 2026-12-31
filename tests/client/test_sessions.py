@@ -381,6 +381,17 @@ async def test_ingest_nodes_and_list_nodes(api_client: KitaruAPIClient) -> None:
     )
     assert page.items[0].inputs == {"q": "hi"}
 
+    assert await api_client.sessions.get_node(created.id, stored[0].id) == stored[0]
+    assert (
+        await api_client.sessions.get_node(
+            created.id, stored[0].id, include_payloads=True
+        )
+        == page.items[0]
+    )
+    with pytest.raises(NotFoundError) as missing:
+        await api_client.sessions.get_node(uuid.uuid4(), stored[0].id)
+    assert missing.value.code == "session_node_not_found"
+
 
 @pytest.mark.parametrize(
     ("filter_", "expected"),

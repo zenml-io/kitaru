@@ -34,7 +34,7 @@ from kitaru.server.adapters.db.pagination import StartOrder, paginate
 from kitaru.server.adapters.db.repositories.base import BaseSQLRepository
 from kitaru.server.application.models.session_node import SessionNodeFilter
 from kitaru.server.domain.session import SessionNotFound, SessionUsage
-from kitaru.server.domain.session_node import SessionNode
+from kitaru.server.domain.session_node import SessionNode, SessionNodeNotFound
 
 RECORDED_HISTORY_ORIGINS = [SessionOrigin.RECORDED.value, SessionOrigin.IMPORTED.value]
 FINISHED_NODE_STATUSES = [NodeStatus.COMPLETED.value, NodeStatus.FAILED.value]
@@ -58,6 +58,33 @@ class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
     """Session node repository backed by the application database."""
 
     orm_class = SessionNodeORM
+
+    async def get(
+        self, session_id: uuid.UUID, node_id: uuid.UUID, include_payloads: bool
+    ) -> SessionNode:
+        """Load one node scoped to the owning session.
+
+        Args:
+            session_id: Id of the owning session.
+            node_id: Id of the node.
+            include_payloads: Whether to read inputs, outputs, and attributes.
+
+        Raises:
+            SessionNodeNotFound: No matching node exists in this session.
+
+        Returns:
+            Stored node.
+        """
+        deferred = () if include_payloads else PAYLOAD_COLUMNS
+        statement = select(SessionNodeORM).where(
+            SessionNodeORM.session_id == session_id, SessionNodeORM.id == node_id
+        )
+        row = await self._session.scalar(
+            statement.options(*(defer(column) for column in deferred))
+        )
+        if row is None:
+            raise SessionNodeNotFound(session_id, node_id)
+        return row.to_domain(exclude={column.key for column in deferred})
 
     async def get_usage(self, session_id: uuid.UUID) -> SessionUsage:
         """Sum recorded usage, preserving incomplete LLM measurements.

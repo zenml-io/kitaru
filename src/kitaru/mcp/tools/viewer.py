@@ -26,6 +26,7 @@ from kitaru.api_models.v1.session_node import (
     SessionNodeListParams,
     SessionNodeResponse,
 )
+from kitaru.client.exceptions import NotFoundError
 from kitaru.json_pointer import resolve_json_pointer
 from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
@@ -57,10 +58,6 @@ from kitaru.mcp.viewers import ensure_viewer_exists, read_viewer_source
 FIRST_NODE_PAGE = 100
 MAX_ANNOTATIONS = 1000
 ANNOTATION_PAGE = 500
-NODE_SCAN_PAGE = 500
-# Finding a node for an anchor check scans pages without payloads; the cap
-# keeps one save from walking an unbounded session.
-MAX_ANCHOR_SCAN_NODES = 20_000
 
 
 async def handle_session_view(
@@ -467,28 +464,16 @@ async def _get_anchor_record(
     if node_id is None:
         session = await state.client.sessions.get(session_id)
         return session.model_dump(mode="json")
-    # Nodes cannot be fetched by id, so find the page holding this one without
-    # payloads, then read only that page with them.
-    cursor: str | None = None
-    scanned = 0
-    while scanned < MAX_ANCHOR_SCAN_NODES:
-        page = await state.client.sessions.list_nodes(
-            session_id, SessionNodeListParams(size=NODE_SCAN_PAGE, cursor=cursor)
+    try:
+        node = await state.client.sessions.get_node(
+            session_id, node_id, include_payloads=True
         )
-        if any(node.id == node_id for node in page.items):
-            full = await state.client.sessions.list_nodes(
-                session_id,
-                SessionNodeListParams(
-                    size=NODE_SCAN_PAGE, cursor=cursor, include_payloads=True
-                ),
-            )
-            node = next(node for node in full.items if node.id == node_id)
-            return get_node_record(node)
-        scanned += len(page.items)
-        if page.next_cursor is None:
-            break
-        cursor = page.next_cursor
-    return None
+    except NotFoundError as exc:
+        # A missing payload or an older server must not silently strip an anchor.
+        if exc.code != "session_node_not_found":
+            raise
+        return None
+    return get_node_record(node)
 
 
 async def _set_verdict(state: MCPServerState, request: ViewerVerdict) -> dict[str, Any]:

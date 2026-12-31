@@ -196,6 +196,43 @@ class SessionNodeService:
         await self._sessions.apply_rollups(session_id, combine_rollups(deltas), usage)
         return stored
 
+    async def _check_read_access(
+        self, session_id: uuid.UUID, actor: AuthContext
+    ) -> None:
+        """Require a task to own the session or hold a read grant."""
+        if isinstance(actor.principal, TaskPrincipal):
+            session = await self._sessions.get(session_id, include_payloads=False)
+            await check_task_session_read(session, actor, self._sessions)
+
+    async def get_node(
+        self,
+        session_id: uuid.UUID,
+        node_id: uuid.UUID,
+        include_payloads: bool,
+        actor: AuthContext,
+    ) -> SessionNode:
+        """Read one node within a session.
+
+        Args:
+            session_id: Id of the owning session.
+            node_id: Id of the node.
+            include_payloads: Whether to resolve inputs, outputs, and attributes.
+            actor: Caller context.
+
+        Raises:
+            SessionAccessDenied: A task principal cannot read this session.
+            SessionNotFound: A task principal names a missing session.
+            SessionNodeNotFound: No matching node exists in this session.
+
+        Returns:
+            The requested node.
+        """
+        await self._check_read_access(session_id, actor)
+        node = await self._repository.get(session_id, node_id, include_payloads)
+        if include_payloads:
+            await self._resolve_payloads([node])
+        return node
+
     async def list_nodes(
         self, session_node_filter: SessionNodeFilter, actor: AuthContext
     ) -> tuple[list[SessionNode], str | None]:
@@ -217,11 +254,7 @@ class SessionNodeService:
         Returns:
             Page of matching nodes and the next cursor.
         """
-        if isinstance(actor.principal, TaskPrincipal):
-            session = await self._sessions.get(
-                session_node_filter.session_id, include_payloads=False
-            )
-            await check_task_session_read(session, actor, self._sessions)
+        await self._check_read_access(session_node_filter.session_id, actor)
         nodes, next_cursor = await self._repository.query(session_node_filter)
         if session_node_filter.include_payloads:
             await self._resolve_payloads(nodes)
@@ -250,9 +283,7 @@ class SessionNodeService:
         Returns:
             Every node of the session.
         """
-        if isinstance(actor.principal, TaskPrincipal):
-            session = await self._sessions.get(session_id, include_payloads=False)
-            await check_task_session_read(session, actor, self._sessions)
+        await self._check_read_access(session_id, actor)
         nodes = await self._repository.list_all(session_id, include_payloads)
         if include_payloads:
             await self._resolve_payloads(nodes)

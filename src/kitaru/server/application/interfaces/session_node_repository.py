@@ -25,6 +25,24 @@ from kitaru.server.domain.session_node import SessionNode
 class SessionNodeRepository(Protocol):
     """Session node persistence operations."""
 
+    async def get(
+        self, session_id: uuid.UUID, node_id: uuid.UUID, include_payloads: bool
+    ) -> SessionNode:
+        """Load a single node by id within its session.
+
+        Args:
+            session_id: Id of the owning session.
+            node_id: Id of the node.
+            include_payloads: Whether to read inputs, outputs, and attributes.
+
+        Raises:
+            SessionNodeNotFound: No matching node exists in this session.
+
+        Returns:
+            Stored node.
+        """
+        ...
+
     async def get_usage(self, session_id: uuid.UUID) -> SessionUsage:
         """Sum recorded usage, preserving incomplete LLM measurements.
 

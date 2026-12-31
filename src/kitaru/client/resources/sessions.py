@@ -266,6 +266,33 @@ class SessionsResource:
         """
         await self._client.request("DELETE", f"/api/v1/sessions/{session_id}")
 
+    async def get_node(
+        self,
+        session_id: uuid.UUID,
+        node_id: uuid.UUID,
+        *,
+        include_payloads: bool = False,
+    ) -> SessionNodeResponse:
+        """Get a single node within a session.
+
+        Args:
+            session_id: Id of the owning session.
+            node_id: Id of the node.
+            include_payloads: Whether to include inputs, outputs, and attributes.
+
+        Raises:
+            APIError: The request failed, including 404 for a missing node.
+
+        Returns:
+            The requested session node.
+        """
+        response = await self._client.request(
+            "GET",
+            f"/api/v1/sessions/{session_id}/nodes/{node_id}",
+            params={"include_payloads": include_payloads},
+        )
+        return SessionNodeResponse.model_validate(response.json())
+
     async def list_nodes(
         self,
         session_id: uuid.UUID,
