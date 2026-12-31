@@ -71,10 +71,10 @@ DEFAULT_DECISIONS_MODEL = "gpt-6-luna"
 HOLDS_PROBABILITY = 0.8
 # A passing counterexample must have probability below this bound on the check.
 COUNTEREXAMPLE_MAX_PROBABILITY = 0.5
-DECISIONS_CONCURRENCY = 8
-# Fifteen or more Decisions requests run at once and one failure fails the
-# whole analysis, so rate-limited requests are retried.
-MAX_RETRIES = 2
+DECISIONS_CONCURRENCY = 16
+# One failed decision aborts the run. The SDK honors Retry-After and
+# otherwise backs off with jitter on 429s, keeping the request in its slot.
+DECISIONS_MAX_RETRIES = 5
 REQUEST_TIMEOUT_SECONDS = 300
 # One large tool payload must not crowd the other sessions out of the prompt.
 MAX_VALUE_LENGTH = 2000
@@ -495,6 +495,12 @@ async def _answer_checks(
     }
 
 
+def _validate_decisions_concurrency(value: int) -> None:
+    """Validate the concurrent Decisions request limit."""
+    if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 32:
+        raise ValueError("decisions_concurrency must be an integer between 1 and 32")
+
+
 async def find_problems(
     client: Any,
     transcripts: Sequence[str],
@@ -506,6 +512,7 @@ async def find_problems(
     targeted_indices: set[int] | None = None,
     sample_seed: str = "",
     max_findings: int = MAX_FINDINGS,
+    decisions_concurrency: int = DECISIONS_CONCURRENCY,
 ) -> list[Finding]:
     """Propose checks from the sessions, verify them per session, and merge them.
 
@@ -519,10 +526,12 @@ async def find_problems(
         targeted_indices: Optional session indices prioritized in reader sampling.
         sample_seed: Deterministic seed for baseline reader sampling.
         max_findings: Maximum verified findings to return (1 to 15).
+        decisions_concurrency: Maximum concurrent Decisions requests (1 to 32).
 
     Returns:
         Findings, most harmful first, each with verified sessions and counterexamples.
     """
+    _validate_decisions_concurrency(decisions_concurrency)
     header = f"## The agent's system prompt\n{system_prompt}\n\n"
     # Unnumbered sessions keep the reader from writing checks about one session.
     sections = [f"## Session\n{text}" for text in transcripts]
@@ -549,11 +558,12 @@ async def find_problems(
     # Every request starts with the same system prompt, which one key lets the
     # provider cache across the sessions.
     cache_key = hashlib.sha256(system_prompt.encode()).hexdigest()[:32]
+    decisions_client = client.with_options(max_retries=DECISIONS_MAX_RETRIES)
     async with aclosing(
         stream_bounded(
             (
                 _answer_checks(
-                    client,
+                    decisions_client,
                     decisions_model,
                     f"{header}## The session\n{text}",
                     questions,
@@ -561,7 +571,7 @@ async def find_problems(
                 )
                 for text in transcripts
             ),
-            DECISIONS_CONCURRENCY,
+            decisions_concurrency,
         )
     ) as stream:
         answers = [answer async for answer in stream]
@@ -684,6 +694,7 @@ async def analyze_session_findings(
     decisions_model: str | None = None,
     agent_name: str | None = None,
     max_findings: int = MAX_FINDINGS,
+    decisions_concurrency: int = DECISIONS_CONCURRENCY,
 ) -> list[InsightInput]:
     """Find problems in sessions and emit one structured verified report.
 
@@ -696,17 +707,19 @@ async def analyze_session_findings(
         decisions_model: OpenAI Decisions API model. Defaults to `gpt-6-luna`.
         agent_name: Optional display name included in copied prompt context.
         max_findings: Maximum verified findings to include in the report (1 to 15).
+        decisions_concurrency: Maximum concurrent Decisions requests (1 to 32).
 
     Returns:
         A single-element list containing the structured ``InsightInput`` report,
         or an empty list when no checks verify.
 
     Raises:
-        ValueError: ``max_findings`` is outside ``1..15``.
+        ValueError: The finding or concurrency limit is out of range.
         MissingOpenAICredential: OPENAI_API_KEY is unavailable.
         OpenAIInsightGenerationError: A model request failed, for example
             because the account has no Decisions API access.
     """
+    _validate_decisions_concurrency(decisions_concurrency)
     if not 1 <= max_findings <= MAX_ALLOWED_FINDINGS:
         raise ValueError(
             f"max_findings must be between 1 and {MAX_ALLOWED_FINDINGS}, "
@@ -714,10 +727,11 @@ async def analyze_session_findings(
         )
     if not session_ids:
         return []
-    client = import_openai().AsyncOpenAI(
+    module = import_openai()
+    client = module.AsyncOpenAI(
         api_key=get_openai_credential(),
-        max_retries=MAX_RETRIES,
-        timeout=REQUEST_TIMEOUT_SECONDS,
+        max_retries=2,
+        timeout=module.Timeout(REQUEST_TIMEOUT_SECONDS, connect=5.0),
     )
     # Keep each session's compact record and transcript, not its full trace.
     collected: list[tuple[float, SessionRecord]] = []
@@ -778,6 +792,7 @@ async def analyze_session_findings(
         context=context,
         model=model or DEFAULT_OPENAI_MODEL,
         decisions_model=decisions_model or DEFAULT_DECISIONS_MODEL,
+        decisions_concurrency=decisions_concurrency,
         targeted_indices=targeted,
         sample_seed=sample_seed,
         max_findings=max_findings,

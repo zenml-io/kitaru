@@ -4,8 +4,11 @@
 """Tests for the lazy OpenAI insight generator adapter."""
 
 import uuid
+from functools import partial
 from types import SimpleNamespace
 
+import httpx2
+import openai
 import pytest
 
 from kitaru.api_models.v1.insight import StatGridArtifact, StatItem
@@ -109,6 +112,57 @@ def test_missing_dependency_reports_install_extra_only_for_openai(
         assert caught.value is error
 
 
+async def test_rate_limit_retries_within_the_analyst_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Let the real SDK retry a transient 429 without sending a live request."""
+    plan = AnalystPlan(
+        selected_candidate_ids=["candidate"],
+        recommended_candidate_id="candidate",
+        rationale="Useful.",
+    )
+    requests: list[httpx2.Request] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx2.Response(429, headers={"retry-after-ms": "1"}, json={})
+        return httpx2.Response(
+            200,
+            json={
+                "id": "resp_1",
+                "model": "gpt-test",
+                "output": [
+                    {
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [
+                            {"type": "output_text", "text": plan.model_dump_json()}
+                        ],
+                    }
+                ],
+            },
+        )
+
+    config = ModelGenerationConfig(model="gpt-test")
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        monkeypatch.setattr(
+            openai, "AsyncOpenAI", partial(openai.AsyncOpenAI, http_client=http)
+        )
+        result = await OpenAIInsightGenerator(api_key="test-key").analyze(
+            projection=_projection(),
+            config=config,
+            timeout_seconds=config.analyst_timeout_seconds,
+        )
+    assert result.value == plan
+    assert len(requests) == 2
+    for request in requests:
+        assert request.extensions["timeout"]["connect"] == 5
+        assert request.extensions["timeout"]["read"] == 60
+    assert config.analyst_timeout_seconds == config.editor_timeout_seconds == 120
+    assert config.total_timeout_seconds == 180
+
+
 @pytest.mark.parametrize("has_usage", [False, True])
 async def test_openai_request_is_bounded_and_not_stored(monkeypatch, has_usage) -> None:
     plan = AnalystPlan(
@@ -125,12 +179,7 @@ async def test_openai_request_is_bounded_and_not_stored(monkeypatch, has_usage) 
             constructed.update(kwargs)
             self.responses = responses
 
-    monkeypatch.setattr(
-        "kitaru_post_import_insights.openai_generator.importlib.import_module",
-        lambda name: SimpleNamespace(
-            AsyncOpenAI=FakeAsyncOpenAI, APITimeoutError=TimeoutError
-        ),
-    )
+    monkeypatch.setattr(openai, "AsyncOpenAI", FakeAsyncOpenAI)
     generator = OpenAIInsightGenerator(api_key="test-secret")
     result = await generator.analyze(
         projection=_projection(),
@@ -138,12 +187,12 @@ async def test_openai_request_is_bounded_and_not_stored(monkeypatch, has_usage) 
         timeout_seconds=4.0,
     )
 
-    assert constructed == {"api_key": "test-secret", "max_retries": 0}
+    assert constructed == {"api_key": "test-secret", "max_retries": 2}
     assert responses.kwargs is not None
     assert responses.kwargs["store"] is False
     assert responses.kwargs["model"] == "gpt-test"
     assert responses.kwargs["max_output_tokens"] == 1000
-    assert responses.kwargs["timeout"] == 4.0
+    assert responses.kwargs["timeout"] == openai.Timeout(4.0)
     assert responses.kwargs["text_format"] is AnalystPlan
     assert "reasoning" not in responses.kwargs
     assert "test-secret" not in repr(generator)
@@ -165,12 +214,7 @@ async def test_openai_request_uses_configured_reasoning_effort(monkeypatch) -> N
         def __init__(self, **kwargs) -> None:
             self.responses = responses
 
-    monkeypatch.setattr(
-        "kitaru_post_import_insights.openai_generator.importlib.import_module",
-        lambda name: SimpleNamespace(
-            AsyncOpenAI=FakeAsyncOpenAI, APITimeoutError=TimeoutError
-        ),
-    )
+    monkeypatch.setattr(openai, "AsyncOpenAI", FakeAsyncOpenAI)
     generator = OpenAIInsightGenerator(api_key="test-secret")
 
     await generator.analyze(
@@ -213,12 +257,7 @@ async def test_malformed_provider_receipt_strings_are_omitted(
         def __init__(self, **kwargs) -> None:
             self.responses = responses
 
-    monkeypatch.setattr(
-        "kitaru_post_import_insights.openai_generator.importlib.import_module",
-        lambda name: SimpleNamespace(
-            AsyncOpenAI=FakeAsyncOpenAI, APITimeoutError=TimeoutError
-        ),
-    )
+    monkeypatch.setattr(openai, "AsyncOpenAI", FakeAsyncOpenAI)
     generator = OpenAIInsightGenerator(api_key="test-secret")
 
     result = await generator.analyze(
@@ -251,12 +290,7 @@ async def test_valid_unicode_provider_receipt_strings_are_preserved(
         def __init__(self, **kwargs) -> None:
             self.responses = responses
 
-    monkeypatch.setattr(
-        "kitaru_post_import_insights.openai_generator.importlib.import_module",
-        lambda name: SimpleNamespace(
-            AsyncOpenAI=FakeAsyncOpenAI, APITimeoutError=TimeoutError
-        ),
-    )
+    monkeypatch.setattr(openai, "AsyncOpenAI", FakeAsyncOpenAI)
     generator = OpenAIInsightGenerator(api_key="test-secret")
 
     result = await generator.analyze(
@@ -282,13 +316,8 @@ async def test_openai_sdk_timeout_remains_a_timeout(monkeypatch) -> None:
         def __init__(self, **kwargs) -> None:
             self.responses = TimeoutResponses()
 
-    monkeypatch.setattr(
-        "kitaru_post_import_insights.openai_generator.importlib.import_module",
-        lambda name: SimpleNamespace(
-            APITimeoutError=FakeAPITimeoutError,
-            AsyncOpenAI=FakeAsyncOpenAI,
-        ),
-    )
+    monkeypatch.setattr(openai, "APITimeoutError", FakeAPITimeoutError)
+    monkeypatch.setattr(openai, "AsyncOpenAI", FakeAsyncOpenAI)
     generator = OpenAIInsightGenerator(api_key="test-secret")
 
     with pytest.raises(TimeoutError, match="analyst request timed out") as captured:

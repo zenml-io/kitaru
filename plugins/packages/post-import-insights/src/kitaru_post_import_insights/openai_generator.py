@@ -74,7 +74,7 @@ class OpenAIInsightGenerator:
     """Run the fixed analyst and editor operations through OpenAI Responses."""
 
     def __init__(self, *, api_key: str | None = None) -> None:
-        """Construct the lazy client with SDK retries disabled.
+        """Retry transient failures within the deadline for each stage.
 
         Args:
             api_key: Optional caller-supplied credential. When omitted, the
@@ -86,8 +86,9 @@ class OpenAIInsightGenerator:
         """
         credential = get_openai_credential(api_key)
         module = import_openai()
+        self._timeout = module.Timeout
         self._timeout_errors = (TimeoutError, module.APITimeoutError)
-        self._client: Any = module.AsyncOpenAI(api_key=credential, max_retries=0)
+        self._client: Any = module.AsyncOpenAI(api_key=credential, max_retries=2)
 
     def __repr__(self) -> str:
         """Return a credential-free representation."""
@@ -171,7 +172,7 @@ class OpenAIInsightGenerator:
         timeout_seconds: float,
         max_output_tokens: int,
     ) -> ModelStageResponse[Any]:
-        """Make one bounded request and return only provider-neutral values."""
+        """Run a bounded stage and return only provider-neutral values."""
         payload = json.dumps(
             projection,
             ensure_ascii=False,
@@ -189,7 +190,10 @@ class OpenAIInsightGenerator:
                 "text_format": output_type,
                 "max_output_tokens": max_output_tokens,
                 "store": False,
-                "timeout": timeout_seconds,
+                # Keep each attempt short enough to retry within the stage budget.
+                "timeout": self._timeout(
+                    min(60.0, timeout_seconds), connect=min(5.0, timeout_seconds)
+                ),
             }
             if config.reasoning_effort is not None:
                 request["reasoning"] = {"effort": config.reasoning_effort}
