@@ -53,6 +53,7 @@ async def test_model_call_points_at_its_only_text_block(
     await recorder.record_message(
         AssistantMessage(content=blocks, model="claude-test", message_id="message-1")
     )
+    await recorder.finalize()
 
     model = next(
         node for node in nodes(fake_client) if node.node_type is NodeType.LLM_CALL

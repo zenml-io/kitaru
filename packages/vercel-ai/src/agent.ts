@@ -195,6 +195,7 @@ function createKitaruToolLoopAgentImpl<
     });
 
   function invocationAgent(state: InvocationState) {
+    const uploads = { failed: false };
     const callerPrepareCall = settings.prepareCall;
     const callerOnStepEnd = settings.onStepEnd ?? settings.onStepFinish;
     const invocationSettings = {
@@ -209,6 +210,7 @@ function createKitaruToolLoopAgentImpl<
           await recordVercelStep(
             runState,
             step as StepResult<ToolSet>,
+            uploads,
             adapterOptions.costCalculator,
             state.currentModelSettings,
           );
@@ -326,6 +328,7 @@ function createKitaruToolLoopAgentImpl<
         runtime.stopWhen = composeStopConditions(
           recorder.state,
           runtime.stopWhen as never,
+          uploads,
         );
         runtime.onLanguageModelCallStart = async (
           event: LanguageModelCallStartEvent,

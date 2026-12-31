@@ -239,6 +239,7 @@ export function createKitaruGenerateText(
     });
     const tickets = new ExecutionTickets(adapterOptions.ticketTimeoutMs);
     const state = recorder.state;
+    const uploads = { failed: false };
     let pendingModelCall:
       | (Pick<
           LanguageModelCallStartEvent,
@@ -271,6 +272,7 @@ export function createKitaruGenerateText(
       effectiveOptions.stopWhen = composeStopConditions(
         state,
         effectiveOptions.stopWhen as never,
+        uploads,
       );
       effectiveOptions.onLanguageModelCallStart = async (
         event: LanguageModelCallStartEvent,
@@ -299,7 +301,12 @@ export function createKitaruGenerateText(
       };
       effectiveOptions.onStepEnd = async (step: StepResult<ToolSet>) => {
         try {
-          await recordVercelStep(state, step, adapterOptions.costCalculator);
+          await recordVercelStep(
+            state,
+            step,
+            uploads,
+            adapterOptions.costCalculator,
+          );
         } catch (error) {
           state.storeFailure(error);
           throw error;

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Batch child nodes during a query and upload any remaining nodes before closing the session. `KitaruClaudeRunner` defaults to 20 distinct nodes per batch. Set `batch_size=1` to upload every update immediately.
+
 ## 0.3.0 - 2026-12-10
 
 - Support `ignore_args` on `baseline`-scoped `history` tool policies so replay matches recorded calls without the listed top-level arguments, and include a redacted argument preview in failing `history` miss messages.

@@ -1,0 +1,3 @@
+- `kitaru-claude-agent-sdk` now uploads up to 20 distinct child nodes per batch by default. Set `batch_size=1` on `KitaruClaudeRunner` to upload each update immediately.
+- `kitaru-langgraph` now batches nested chain spans with model and tool calls, so each chain start and finish no longer requires a separate request.
+- `@zenml-io/kitaru-vercel-ai` now lets the next model turn run while earlier steps upload. Both `generateText` and `ToolLoopAgent.generate()` wait for queued uploads before closing the session.

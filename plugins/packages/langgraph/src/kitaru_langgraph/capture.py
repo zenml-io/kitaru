@@ -93,9 +93,8 @@ class CaptureBudget:
         return True
 
     def reserve_bytes(self, size: int) -> bool:
-        """Reserve buffered bytes without exceeding the invocation bound."""
+        """Reserve space without counting a retry as dropped data."""
         if self.buffered_bytes + size > self.policy.max_buffer_bytes:
-            self.dropped_bytes += size
             return False
         self.buffered_bytes += size
         return True

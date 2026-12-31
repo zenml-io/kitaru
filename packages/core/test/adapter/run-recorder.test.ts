@@ -337,6 +337,38 @@ describe("normalized run lifecycle", () => {
     });
   });
 
+  it("keeps a later tool call that reused an id before an upload finished", async () => {
+    const client = fakeClient();
+    const run = await recorder(client);
+    await run.initialize();
+    const tool = { callId: "call", inputs: {}, toolName: "save" };
+    run.state.setToolCall({
+      ...tool,
+      mocked: false,
+      outcome: "completed",
+      output: "first",
+    });
+
+    const step = {
+      attributes: {},
+      failed: false,
+      inputs: null,
+      outputs: null,
+      tools: [tool],
+    };
+    const first = recordNormalizedStep(run.state, step);
+    const unintercepted = recordNormalizedStep(run.state, {
+      ...step,
+      tools: [{ ...tool, toolName: "approval-gated" }],
+    });
+    run.state.setToolCall({ ...tool, mocked: false, outcome: "pending" });
+    await Promise.all([first, unintercepted]);
+
+    expect(client.nodes[1]?.nodes[1]?.outputs).toBe("first");
+    expect(client.nodes[2]?.nodes[1]?.outputs).toBeNull();
+    expect(run.state.getToolCall("call")?.outcome).toBe("pending");
+  });
+
   it("does not label an unintercepted tool call as failed", async () => {
     const client = fakeClient();
     const run = await recorder(client);

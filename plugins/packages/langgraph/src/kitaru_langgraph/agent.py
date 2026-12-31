@@ -116,7 +116,7 @@ class KitaruGraphRunner(Generic[InputT, OutputT]):
                 task-bound runs infer this from the task's agent version.
             agent_version_id: Optional Kitaru agent-version identifier.
             session_name: Recorded name, falling back to KITARU_SESSION_NAME.
-            batch_size: Number of completed child nodes per ingest batch.
+            batch_size: Number of distinct child nodes per batch, capped at 500.
             capture_policy: Redaction and resource limits for stored copies.
 
         Raises:

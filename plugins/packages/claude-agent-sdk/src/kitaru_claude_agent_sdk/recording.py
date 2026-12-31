@@ -21,6 +21,7 @@ import math
 import os
 import uuid
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -66,6 +67,8 @@ from .usage import get_remaining_usage, get_token_usage
 
 ADAPTER_VERSION = version("kitaru-claude-agent-sdk")
 FRAMEWORK = "claude-agent-sdk"
+DEFAULT_BATCH_SIZE = 20
+MAX_BATCH_SIZE = 500
 MAX_STRING_BYTES = 16 * 1024
 MAX_COLLECTION_ITEMS = 100
 MAX_DEPTH = 8
@@ -235,7 +238,7 @@ class _AssistantTurn:
     session_id: str | None = None
     stop_reason: str | None = None
     error: str | None = None
-    usage: dict[str, Any] | None = None
+    usage: TokenUsage | None = None
     _deliveries_seen: set[tuple[tuple[str, str], ...]] = field(
         default_factory=set, repr=False
     )
@@ -263,7 +266,10 @@ class _AssistantTurn:
         if message.error is not None and self.error is None:
             self.error = message.error
         if message.usage:
-            self.usage = dict(message.usage)
+            self.usage = get_token_usage(message.usage)
+
+
+_Nodes = dict[str, SessionNodeCreateRequest]
 
 
 @dataclass
@@ -277,22 +283,20 @@ class InvocationRecorder:
     safe_options: dict[str, Any]
     effective_prompt: Any = None
     replayable_tool_names: frozenset[str] = frozenset()
+    batch_size: int = DEFAULT_BATCH_SIZE
     finalized: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _buffer: _Nodes = field(default_factory=dict, repr=False)
+    _uploaded_open: _Nodes = field(default_factory=dict, repr=False)
     _assistant_turns: dict[str, _AssistantTurn] = field(
         default_factory=dict, repr=False
     )
-    _recorded_turns: list[_AssistantTurn] = field(default_factory=list, repr=False)
     _tool_cache_keys: dict[str, str] = field(default_factory=dict, repr=False)
     _effective_tool_inputs: dict[str, dict[str, Any]] = field(
         default_factory=dict, repr=False
     )
-    _tool_nodes: dict[str, SessionNodeCreateRequest] = field(
-        default_factory=dict, repr=False
-    )
-    _task_nodes: dict[str, SessionNodeCreateRequest] = field(
-        default_factory=dict, repr=False
-    )
+    _tool_nodes: _Nodes = field(default_factory=dict, repr=False)
+    _task_nodes: _Nodes = field(default_factory=dict, repr=False)
     _hook_events: dict[str, list[str]] = field(default_factory=dict, repr=False)
     _tool_policy_events: dict[str, list[dict[str, Any]]] = field(
         default_factory=dict, repr=False
@@ -311,6 +315,7 @@ class InvocationRecorder:
         safe_options: Mapping[str, Any] | None = None,
         effective_prompt: str | None = None,
         replayable_tool_names: frozenset[str] = frozenset(),
+        batch_size: int = DEFAULT_BATCH_SIZE,
     ) -> "InvocationRecorder":
         """Create the session and root before Claude execution starts."""
         started_at = datetime.now(UTC)
@@ -335,32 +340,18 @@ class InvocationRecorder:
                 adapter_version=ADAPTER_VERSION,
             )
         )
-        captured_prompt = (
-            _capture(effective_prompt) if effective_prompt is not None else None
-        )
         recorder = cls(
             client=client,
             session_id=session.id,
             started_at=started_at,
             captured_inputs=captured_inputs,
             safe_options=selected_options,
-            effective_prompt=captured_prompt,
+            effective_prompt=_capture(effective_prompt),
             replayable_tool_names=replayable_tool_names,
+            batch_size=min(batch_size, MAX_BATCH_SIZE),
         )
         try:
-            await recorder._persist(
-                SessionNodeCreateRequest(
-                    external_id=ROOT_EXTERNAL_ID,
-                    parent_external_id=None,
-                    node_type=NodeType.SPAN,
-                    name="query",
-                    status=NodeStatus.IN_PROGRESS,
-                    started_at=started_at,
-                    inputs=captured_inputs,
-                    outputs=None,
-                    attributes=recorder._get_root_attributes(),
-                )
-            )
+            await recorder._write_root(NodeStatus.IN_PROGRESS)
         except BaseException as error:
             # The root-ingest failure remains the caller-visible failure; the
             # runner closes this preflight client after start() re-raises.
@@ -378,7 +369,7 @@ class InvocationRecorder:
         return recorder
 
     async def record_message(self, message: Any) -> None:
-        """Persist one authoritative public message without duplicating deltas."""
+        """Record one authoritative public message without duplicating deltas."""
         async with self.lock:
             if self.finalized or isinstance(message, StreamEvent):
                 return
@@ -423,7 +414,7 @@ class InvocationRecorder:
             tool_name = name if isinstance(name, str) else None
             tool_input = hook_input.get("tool_input")
             effective_arguments = (
-                tool_input
+                deepcopy(tool_input)
                 if event == "after"
                 and tool_name in self.replayable_tool_names
                 and isinstance(tool_input, dict)
@@ -467,15 +458,16 @@ class InvocationRecorder:
                     update["inputs"] = effective_arguments
                 node = node.model_copy(update=update)
                 self._tool_nodes[tool_id] = node
-            await self._persist(node)
+            await self._buffer_node(node)
 
     async def set_effective_tool_arguments(
         self, *, tool_id: str, tool_name: str, arguments: dict[str, Any]
     ) -> None:
-        """Retain effective replayable-tool arguments for the next node write."""
+        """Record effective arguments even if permission came after tool use."""
         if tool_name not in self.replayable_tool_names:
             return
         async with self.lock:
+            arguments = deepcopy(arguments)
             self._effective_tool_inputs[tool_id] = arguments
             node = self._tool_nodes.get(tool_id)
             cache_key = compute_tool_cache_key(tool_name, arguments)
@@ -494,6 +486,7 @@ class InvocationRecorder:
                 }
             )
             self._tool_nodes[tool_id] = updated
+            await self._buffer_node(updated)
 
     async def record_tool_policy(
         self,
@@ -524,7 +517,7 @@ class InvocationRecorder:
                         }
                     )
                     self._tool_nodes[tool_id] = updated
-                    await self._persist(updated)
+                    await self._buffer_node(updated)
                     return
             self._tool_policy_events.setdefault(cache_key, []).append(event)
 
@@ -540,72 +533,68 @@ class InvocationRecorder:
                 return
             self.finalized = True
             ended_at = datetime.now(UTC)
-            failed = error is not None or (terminal is not None and terminal.is_error)
             error_text = None
             if error is not None:
                 error_text = _error_text(error)
             elif terminal is not None and terminal.is_error:
                 error_text = _get_terminal_error_text(terminal)
-            session_outputs = (
-                terminal.result if terminal is not None and not failed else None
-            )
-            root_outputs = _capture(session_outputs)
             metadata = _get_terminal_metadata(terminal) if terminal is not None else {}
-            cost = (
-                Decimal(str(terminal.total_cost_usd))
-                if terminal is not None and terminal.total_cost_usd is not None
-                else None
-            )
-            tokens = (
-                self._get_unrecorded_tokens(terminal) if terminal is not None else None
-            )
+            raw_cost = terminal.total_cost_usd if terminal is not None else None
+            cost = Decimal(str(raw_cost)) if raw_cost is not None else None
+            tokens = None
             first_failure: BaseException | None = None
             try:
-                if failed:
-                    failed_nodes = self._fail_unfinished_nodes(
-                        ended_at=ended_at,
-                        error=error_text or "Query ended before this call completed",
-                    )
-                    if failed_nodes:
-                        try:
-                            await self.client.sessions.ingest_nodes(
-                                self.session_id,
-                                SessionNodeBatchRequest(nodes=failed_nodes),
-                            )
-                        except Exception as persistence_error:
-                            first_failure = first_failure or persistence_error
+                if error_text is not None:
+                    self._fail_unfinished_nodes(ended_at, error_text)
                 try:
-                    await self._persist(
-                        SessionNodeCreateRequest(
-                            external_id=ROOT_EXTERNAL_ID,
-                            parent_external_id=None,
-                            node_type=NodeType.SPAN,
-                            name="query",
-                            status=(
-                                NodeStatus.FAILED if failed else NodeStatus.COMPLETED
-                            ),
-                            error=error_text,
-                            started_at=self.started_at,
-                            ended_at=ended_at,
-                            inputs=self.captured_inputs,
-                            outputs=root_outputs,
-                            cost=cost,
-                            tokens=tokens,
-                            attributes=self._get_root_attributes(),
-                            metadata=metadata,
-                        )
-                    )
+                    await self._flush(self.batch_size)
                 except Exception as persistence_error:
                     first_failure = persistence_error
+                    if error_text is None:
+                        error_text = "Kitaru could not upload recorded nodes."
+                if terminal is not None:
+                    tokens = self._get_unrecorded_tokens(terminal)
+                if error_text is not None and self._uploaded_open:
+                    # The server may have committed a terminal result before
+                    # the response was lost. Retry it separately from cleanup.
+                    finished = {}
+                    for key, node in self._buffer.items():
+                        if (
+                            key in self._uploaded_open
+                            and node.status is not NodeStatus.IN_PROGRESS
+                        ):
+                            finished[key] = node
+                            del self._uploaded_open[key]
+                    self._buffer = self._uploaded_open.copy()
+                    self._fail_unfinished_nodes(ended_at, error_text)
+                    for group in (self._buffer, finished):
+                        self._buffer = group
+                        try:
+                            await self._flush(MAX_BATCH_SIZE)
+                        except Exception as persistence_error:
+                            first_failure = first_failure or persistence_error
+                failed = error_text is not None
+                session_outputs = (
+                    terminal.result if terminal is not None and not failed else None
+                )
                 try:
+                    await self._write_root(
+                        NodeStatus.FAILED if failed else NodeStatus.COMPLETED,
+                        error=error_text,
+                        ended_at=ended_at,
+                        outputs=_capture(session_outputs),
+                        cost=cost,
+                        tokens=tokens,
+                        metadata=metadata,
+                    )
+                except Exception as persistence_error:
+                    first_failure = first_failure or persistence_error
+                try:
+                    status = SessionStatus.FAILED if failed else SessionStatus.COMPLETED
                     await self.client.sessions.update(
                         self.session_id,
                         SessionUpdateRequest(
-                            status=(
-                                SessionStatus.FAILED
-                                if failed
-                                else SessionStatus.COMPLETED
-                            ),
+                            status=status,
                             outputs=session_outputs,
                             error=error_text,
                             ended_at=ended_at,
@@ -622,58 +611,54 @@ class InvocationRecorder:
             if first_failure is not None:
                 raise first_failure
 
-    def _get_root_attributes(self) -> dict[str, Any]:
-        """Return the attributes the root span carries."""
-        return {
-            "options": self.safe_options,
-            "effective_prompt": self.effective_prompt,
-        }
+    async def _write_root(
+        self, status: NodeStatus, *, outputs: Any = None, **values: Any
+    ) -> None:
+        """Write the root immediately at the start and end of the invocation."""
+        root = SessionNodeCreateRequest(
+            external_id=ROOT_EXTERNAL_ID,
+            parent_external_id=None,
+            node_type=NodeType.SPAN,
+            name="query",
+            status=status,
+            started_at=self.started_at,
+            inputs=self.captured_inputs,
+            outputs=outputs,
+            attributes={
+                "options": self.safe_options,
+                "effective_prompt": self.effective_prompt,
+            },
+            **values,
+        )
+        await self.client.sessions.ingest_nodes(
+            self.session_id, SessionNodeBatchRequest(nodes=[root])
+        )
 
     def _get_unrecorded_tokens(self, terminal: ResultMessage) -> TokenUsage | None:
-        """Return the terminal totals the per-call counts have not covered.
-
-        ``AssistantMessage.usage`` is the ``message_start`` snapshot, so its
-        output count is a placeholder the terminal message later corrects.
-        Carrying the difference on the root span, the way the terminal cost is
-        already carried there, adds the session rollup up to Claude's own
-        totals without counting a turn twice. A difference is never negative,
-        so a field whose recorded counts already exceed Claude's total keeps a
-        rollup above that total rather than subtracting from another node.
-        """
+        """Return the terminal usage left after subtracting partial turn counts."""
         totals = get_token_usage(terminal.usage)
-        if totals is None:
+        # A failed request may have reached the server. Subtract turn counts
+        # only when every assistant snapshot was acknowledged.
+        if totals is None or not self._assistant_turns.keys().isdisjoint(self._buffer):
             return None
-        recorded = [
-            usage
-            for usage in (get_token_usage(turn.usage) for turn in self._recorded_turns)
-            if usage is not None
-        ]
+        turns = self._assistant_turns.values()
+        recorded = [turn.usage for turn in turns if turn.usage is not None]
         return get_remaining_usage(totals, recorded)
 
-    def _fail_unfinished_nodes(
-        self, *, ended_at: datetime, error: str
-    ) -> list[SessionNodeCreateRequest]:
+    def _fail_unfinished_nodes(self, ended_at: datetime, error: str) -> None:
         """Mark unfinished tool and subagent calls as failed."""
-        failed_nodes: list[SessionNodeCreateRequest] = []
-        for node_by_id in (self._tool_nodes, self._task_nodes):
-            for external_id, node in node_by_id.items():
-                if node.status is not NodeStatus.IN_PROGRESS:
-                    continue
-                failed_node = node.model_copy(
-                    update={
-                        "status": NodeStatus.FAILED,
-                        "error": error,
-                        "ended_at": ended_at,
-                    }
-                )
-                node_by_id[external_id] = failed_node
-                failed_nodes.append(failed_node)
-        return failed_nodes
+        failure = {"status": NodeStatus.FAILED, "error": error, "ended_at": ended_at}
+        for key, node in self._buffer.items():
+            if node.status is NodeStatus.IN_PROGRESS:
+                self._buffer[key] = node.model_copy(update=failure)
 
     async def _record_assistant(self, message: AssistantMessage) -> None:
         identity = message.message_id or message.uuid or _mint_external_id()
         observed_at = datetime.now(UTC)
-        turn = self._get_assistant_turn(identity, observed_at)
+        turn = self._assistant_turns.get(identity)
+        if turn is None:
+            turn = _AssistantTurn(started_at=observed_at, ended_at=observed_at)
+            self._assistant_turns[identity] = turn
         turn.merge(message, observed_at=observed_at)
         model_node = SessionNodeCreateRequest(
             parent_external_id=self._parent_for(message.parent_tool_use_id),
@@ -691,29 +676,18 @@ class InvocationRecorder:
             reasoning_selectors=[f"/thinking/{i}" for i in range(len(turn.thoughts))],
             model=turn.model,
             model_provider="anthropic",
-            tokens=get_token_usage(turn.usage),
+            tokens=turn.usage,
             attributes={
                 "session_id": turn.session_id,
                 "stop_reason": turn.stop_reason,
             },
         )
-        await self._persist(model_node)
+        await self._buffer_node(model_node)
         for block in message.content:
             if isinstance(block, ToolUseBlock):
                 await self._record_tool_use(block, identity)
             elif isinstance(block, ToolResultBlock):
                 await self._record_tool_result(block)
-
-    def _get_assistant_turn(
-        self, identity: str, observed_at: datetime
-    ) -> _AssistantTurn:
-        """Return the accumulator for one assistant turn, creating it when absent."""
-        turn = self._assistant_turns.get(identity)
-        if turn is None:
-            turn = _AssistantTurn(started_at=observed_at, ended_at=observed_at)
-            self._recorded_turns.append(turn)
-            self._assistant_turns[identity] = turn
-        return turn
 
     async def _record_user(self, message: UserMessage) -> None:
         if isinstance(message.content, str):
@@ -750,7 +724,7 @@ class InvocationRecorder:
             if cache_key is not None:
                 self._tool_cache_keys[block.id] = cache_key
             inputs = (
-                block.input
+                deepcopy(block.input)
                 if block.name in self.replayable_tool_names
                 else _capture(block.input)
             )
@@ -786,7 +760,7 @@ class InvocationRecorder:
                 }
             )
         self._tool_nodes[block.id] = node
-        await self._persist(node)
+        await self._buffer_node(node)
 
     def _pop_tool_policy_event(self, cache_key: str | None) -> dict[str, Any] | None:
         """Pop the next policy event for one effective tool input."""
@@ -840,7 +814,7 @@ class InvocationRecorder:
                 }
             )
         self._tool_nodes[block.tool_use_id] = node
-        await self._persist(node)
+        await self._buffer_node(node)
 
     async def _record_task_started(self, message: TaskStartedMessage) -> None:
         if message.task_id in self._task_nodes:
@@ -857,7 +831,7 @@ class InvocationRecorder:
             attributes={"task_type": message.task_type},
         )
         self._task_nodes[message.task_id] = node
-        await self._persist(node)
+        await self._buffer_node(node)
 
     async def _record_task_progress(self, message: TaskProgressMessage) -> None:
         node = self._task_nodes.get(message.task_id)
@@ -873,7 +847,7 @@ class InvocationRecorder:
             }
         )
         self._task_nodes[message.task_id] = node
-        await self._persist(node)
+        await self._buffer_node(node)
 
     async def _record_task_notification(self, message: TaskNotificationMessage) -> None:
         node = self._task_nodes.get(message.task_id)
@@ -893,7 +867,7 @@ class InvocationRecorder:
             }
         )
         self._task_nodes[message.task_id] = node
-        await self._persist(node)
+        await self._buffer_node(node)
 
     def _new_task_node(
         self, message: TaskProgressMessage | TaskNotificationMessage
@@ -920,7 +894,7 @@ class InvocationRecorder:
         attributes: dict[str, Any],
         parent_external_id: str = ROOT_EXTERNAL_ID,
     ) -> None:
-        await self._persist(
+        await self._buffer_node(
             self._new_node(
                 node_type=NodeType.SPAN,
                 name=name,
@@ -950,10 +924,36 @@ class InvocationRecorder:
             return external_id
         return ROOT_EXTERNAL_ID
 
-    async def _persist(self, node: SessionNodeCreateRequest) -> None:
-        await self.client.sessions.ingest_nodes(
-            self.session_id, SessionNodeBatchRequest(nodes=[node])
-        )
+    async def _buffer_node(self, node: SessionNodeCreateRequest) -> None:
+        """Keep the latest snapshot per external id under the invocation lock."""
+        if self.finalized:
+            return
+        self._buffer[node.external_id] = node
+        if len(self._buffer) >= self.batch_size:
+            await self._flush(self.batch_size)
+
+    async def _flush(self, size: int) -> None:
+        """Drain the buffer and track calls still open on the server."""
+        nodes = list(self._buffer.values())
+        first_failure = None
+        for offset in range(0, len(nodes), size):
+            chunk = nodes[offset : offset + size]
+            try:
+                batch = SessionNodeBatchRequest(nodes=chunk)
+                await self.client.sessions.ingest_nodes(self.session_id, batch)
+            except Exception as error:
+                if not self.finalized:
+                    raise
+                first_failure = first_failure or error
+            else:
+                for node in chunk:
+                    del self._buffer[node.external_id]
+                    if node.status is NodeStatus.IN_PROGRESS:
+                        self._uploaded_open[node.external_id] = node
+                    else:
+                        self._uploaded_open.pop(node.external_id, None)
+        if first_failure is not None:
+            raise first_failure
 
 
 async def _run_finalization(

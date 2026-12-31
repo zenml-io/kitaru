@@ -89,13 +89,15 @@ Mid-run behavior is where the adapters differ, and the difference decides whethe
 | [OpenAI Agents SDK](openai-agents.md) | None during the run; observations are collected in memory and written after the SDK returns | Raises `KitaruRecordingError`, whose `result` field carries the native `RunResult` |
 | [PydanticAI](pydantic-ai.md) | Buffered, but a flush at `batch_size` is awaited inline inside the run | The result is lost. A failing final flush or session update propagates out of the run |
 | [Mastra](mastra.md) | One awaited write per completed step | The result is lost. Completion failure discards the successful Mastra result and rethrows |
-| [Vercel AI SDK](vercel-ai.md) | One awaited write per step, no batching | The result is lost. Completion failure discards the native result and rethrows |
+| [Vercel AI SDK](vercel-ai.md) | One queued upload per step. Uploads run in order while generation continues | The adapter waits for queued uploads before closing the session. A failed upload or final write rejects an otherwise successful call |
 
 Read that table as three tiers of exposure:
 
 - **LangGraph is the only adapter that fails open after the graph starts.** Once graph delegation begins, adapter-owned recording failures are latched, all later writes short-circuit, and finalization is time-bounded. Your caller gets the graph's real answer. One caveat: under a worker, a task whose result session cannot be completed still fails, because the worker requires a completed result session.
 - **The OpenAI Agents adapter loses the request but not the answer.** `KitaruRecordingError` preserves the native `RunResult` on its `result` attribute, along with `session_id` and the `phase` that failed. It also sets `retry_safe=False` and `side_effects_possible=True`, so catch it and read `err.result` rather than re-running the agent, which would duplicate tool side effects.
-- **PydanticAI, Mastra, and the Vercel AI SDK adapter propagate recording failures to your caller.** A successful agent result is discarded if the final write fails. In the Mastra and Vercel adapters a step write is awaited inline, so each step adds a round trip to the Kitaru server to your request latency, and a mid-run write failure aborts the generation loop.
+- **PydanticAI, Mastra, and the Vercel AI SDK adapter propagate recording failures to your caller.** A successful agent result is discarded if the final write fails. Mastra waits for each step write, so each step adds a round trip to the Kitaru server and a mid-run write failure aborts the generation loop.
+
+With the Vercel AI SDK, `generateText` and `ToolLoopAgent.generate()` can start another model call before an earlier upload fails. The adapter stops the loop at the next step boundary. Tools in a step already underway can still run. If that step also fails, the caller receives the generation error. Kitaru cannot undo completed side effects, so retrying the request could send the same email twice. Use idempotency keys for tools with side effects.
 
 If you are running one of those three behind a user-facing request, put the wrapped call behind your own retry-and-fallback boundary, and keep the Kitaru server close to the agent on the network.
 
