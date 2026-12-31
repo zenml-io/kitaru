@@ -279,6 +279,8 @@ AGENTS.override.md
 !.agents/skills/kitaru-docs/**
 !.agents/skills/kitaru-importer-development/
 !.agents/skills/kitaru-importer-development/**
+!.agents/skills/kitaru-pr-artifacts/
+!.agents/skills/kitaru-pr-artifacts/**
 !.agents/skills/kitaru-release/
 !.agents/skills/kitaru-release/**
 !.agents/skills/kitaru-evaluator-authoring/
