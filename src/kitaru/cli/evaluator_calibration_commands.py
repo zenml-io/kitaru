@@ -193,7 +193,12 @@ async def evaluator_expectation_create(
             ParameterSpec("EXPECTATION", "UUID", "argument", True, "Expectation."),
             *_EXPECTED_PARAMETERS,
             ParameterSpec(
-                "--status", "proposed|confirmed", "option", False, "New status."
+                "--status",
+                "proposed|confirmed",
+                "option",
+                False,
+                "New status. Changing the expected result defaults to proposed; "
+                "a person confirms it in the Kitaru UI.",
             ),
         ),
         read_only=False,

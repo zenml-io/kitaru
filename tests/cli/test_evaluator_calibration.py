@@ -113,6 +113,7 @@ class StubEvaluators:
         self.expectations: list[EvaluatorExpectationResponse] = []
         self.list_params: list[Any] = []
         self.created: list[Any] = []
+        self.updated: list[Any] = []
         self.calibrate_calls: list[Any] = []
         self.source: Any = ScriptPluginSource(
             blob_id=uuid.uuid4(), entrypoint="evaluate"
@@ -152,6 +153,13 @@ class StubEvaluators:
         self.list_params.append(params)
         for item in self.expectations:
             yield item
+
+    async def update_expectation(
+        self, evaluator_id: uuid.UUID, expectation_id: uuid.UUID, request: Any
+    ) -> Any:
+        """Record the fields an update sets."""
+        self.updated.append(request.model_dump(exclude_unset=True))
+        return self.expectations[0]
 
     async def create_expectation(self, evaluator_id: uuid.UUID, request: Any) -> Any:
         """Record a create request."""
@@ -325,6 +333,69 @@ def test_expectation_create_defaults_to_proposed(
     assert request.status == ExpectationStatus.PROPOSED
     assert request.passed is False
     assert payload["item"]["session_id"] == str(session_id)
+
+
+def _update(label: EvaluatorExpectationResponse, *options: str) -> list[str]:
+    """Build the arguments that update one expectation."""
+    command = ["evaluator", "expectation", "update", "returns-policy"]
+    return [*command, str(label.id), *options]
+
+
+def test_expectation_update_suggests_a_changed_result(
+    client: StubClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Leave a changed result for a person to confirm, and say so."""
+    label = _expectation(uuid.uuid4(), passed=True)
+    client.evaluators.expectations = [label]
+
+    code, payload = _run(_update(label, "--failed"), capsys)
+
+    assert code == 0
+    assert client.evaluators.updated == [
+        {"passed": False, "status": ExpectationStatus.PROPOSED}
+    ]
+    assert "until a person confirms it" in payload["warnings"][0]
+    assert "returns-policy" in payload["next_actions"][0]
+
+
+@pytest.mark.parametrize(
+    ("options", "fields"),
+    [
+        (("--note", "why"), {"note": "why"}),
+        (
+            ("--failed", "--status", "confirmed"),
+            {"passed": False, "status": ExpectationStatus.CONFIRMED},
+        ),
+    ],
+)
+def test_expectation_update_keeps_other_changes_as_given(
+    client: StubClient,
+    capsys: pytest.CaptureFixture[str],
+    options: tuple[str, ...],
+    fields: dict[str, Any],
+) -> None:
+    """Touch the status neither for a note nor when one is named."""
+    label = _expectation(uuid.uuid4(), passed=True)
+    client.evaluators.expectations = [label]
+
+    code, payload = _run(_update(label, *options), capsys)
+
+    assert code == 0
+    assert client.evaluators.updated == [fields]
+    assert payload["next_actions"] == []
+
+
+def test_expectation_update_refuses_to_suggest_a_test_label(
+    client: StubClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Keep the person's test answer, which a hidden proposal would replace."""
+    label = _expectation(uuid.uuid4(), passed=True, split=ExpectationSplit.TEST)
+    client.evaluators.expectations = [label]
+
+    code, _ = _run(_update(label, "--failed"), capsys)
+
+    assert code != 0
+    assert client.evaluators.updated == []
 
 
 def test_version_download_writes_the_source_once(

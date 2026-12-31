@@ -54,6 +54,13 @@ _LABEL = "Evaluator"
 _SESSION_FETCH_CONCURRENCY = 8
 
 
+_EXPECTED_FIELDS = frozenset({"passed", "value", "score", "tolerance"})
+_CHANGE_AWAITS_PERSON = (
+    "The changed label is a suggestion now and does not count until a person "
+    "confirms it in the Kitaru UI."
+)
+
+
 def reject_test_split(split: ExpectationSplit | None) -> None:
     """Refuse to read the held-out test set's labels or results.
 
@@ -148,16 +155,58 @@ async def update_expectation(
     *,
     fields: dict[str, Any],
 ) -> CommandResult:
-    """Update the given fields of one expectation."""
+    """Update the given fields of one expectation.
+
+    A changed expected result becomes a proposal unless a status is given.
+    """
     if not fields:
         raise CLIError("invalid_arguments", "Supply at least one field to update.")
+    suggests = "status" not in fields and not _EXPECTED_FIELDS.isdisjoint(fields)
+    if suggests:
+        fields = {**fields, "status": ExpectationStatus.PROPOSED}
     request = EvaluatorExpectationUpdateRequest.model_validate(fields)
     async with invocation_context.open_asset_client() as client:
         evaluator = await _resolve_evaluator(client, reference)
+        if suggests:
+            await _reject_test_suggestion(client, evaluator.id, expectation_id)
         updated = await client.evaluators.update_expectation(
             evaluator.id, expectation_id, request
         )
-        return CommandResult(item=updated.model_dump(mode="json"))
+        return CommandResult(
+            item=updated.model_dump(mode="json"),
+            warnings=[_CHANGE_AWAITS_PERSON] if suggests else [],
+            next_actions=[
+                f"Ask the person to open Calibrate on evaluator {evaluator.name} in "
+                "the Kitaru UI and confirm the suggestion under Labels."
+            ]
+            if suggests
+            else [],
+        )
+
+
+async def _reject_test_suggestion(
+    client: KitaruAPIClient, evaluator_id: uuid.UUID, expectation_id: uuid.UUID
+) -> None:
+    """Refuse to turn a test label into a suggestion.
+
+    Raises:
+        CLIError: The expectation is in the test set.
+    """
+    page = await client.evaluators.list_expectations(
+        evaluator_id,
+        EvaluatorExpectationListParams(
+            size=1,
+            filter=FilterCondition(
+                field="id", op=FilterOp.EQ, value=str(expectation_id)
+            ),
+        ),
+    )
+    # A test proposal is hidden from people, so it would silently take the
+    # place of the answer they gave.
+    if any(item.split is ExpectationSplit.TEST for item in page.items):
+        raise CLIError(
+            "invalid_arguments", "Test labels are only changed in the Kitaru UI."
+        )
 
 
 async def confirm_expectations(

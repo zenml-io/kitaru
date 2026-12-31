@@ -1,0 +1,1 @@
+- `kitaru evaluator expectation update` now saves a changed expected result as a proposal that a person confirms in the Kitaru UI, unless `--status` says otherwise. Changing only the note keeps the status. A test set label cannot be turned into a proposal this way.
