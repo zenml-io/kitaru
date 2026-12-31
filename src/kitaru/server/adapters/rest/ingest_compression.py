@@ -15,6 +15,7 @@
 
 import asyncio
 import zlib
+from contextlib import AsyncExitStack
 from io import BytesIO
 
 from starlette.datastructures import Headers, MutableHeaders
@@ -79,12 +80,7 @@ class IngestCompressionMiddleware:
             )
             return
 
-        async with self._uploads:
-            await self._decode(scope, receive, send, headers.get("content-length"))
-
-    async def _decode(
-        self, scope: Scope, receive: Receive, send: Send, length: str | None
-    ) -> None:
+        length = headers.get("content-length")
         too_large = JSONResponse({"detail": "Gzip upload exceeds the size limit."}, 413)
         try:
             if length is not None and int(length) > MAX_GZIP_BYTES:
@@ -103,22 +99,39 @@ class IngestCompressionMiddleware:
                         return
                     buffer.write(chunk)
                 packed = buffer.getvalue()
-            body = await asyncio.to_thread(_decompress, packed)
-            del packed
         except ClientDisconnect:
             await JSONResponse({"detail": "Incomplete gzip request body."}, 400)(
                 scope, receive, send
             )
             return
-        except zlib.error:
-            await JSONResponse({"detail": "Invalid gzip request body."}, 400)(
-                scope, receive, send
-            )
-            return
-        if len(body) > MAX_GZIP_BYTES:
-            await too_large(scope, receive, send)
-            return
 
+        # A slow client must finish sending its bounded wire body before it
+        # can take a slot from an upload that's ready to decode.
+        async with AsyncExitStack() as slot:
+            await slot.enter_async_context(self._uploads)
+
+            async def send_response(message: Message) -> None:
+                # Parsing is done. A slow reader should not hold a decode slot.
+                if message["type"] == "http.response.start":
+                    await slot.aclose()
+                await send(message)
+
+            try:
+                body = await asyncio.to_thread(_decompress, packed)
+                del packed
+            except zlib.error:
+                await JSONResponse({"detail": "Invalid gzip request body."}, 400)(
+                    scope, receive, send_response
+                )
+                return
+            if len(body) > MAX_GZIP_BYTES:
+                await too_large(scope, receive, send_response)
+                return
+            await self._dispatch(scope, receive, send_response, body)
+
+    async def _dispatch(
+        self, scope: Scope, receive: Receive, send: Send, body: bytes
+    ) -> None:
         decoded = dict(scope)
         headers = MutableHeaders(scope=decoded)
         del headers["content-encoding"]

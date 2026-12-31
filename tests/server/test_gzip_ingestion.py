@@ -208,6 +208,52 @@ async def test_disconnected_upload_does_not_raise_through_the_middleware() -> No
     assert statuses == [400]
 
 
+@pytest.mark.parametrize("slow_response", [False, True])
+async def test_slow_clients_do_not_block_a_complete_request(
+    slow_response: bool,
+) -> None:
+    waiting = 0
+    ready = asyncio.Event()
+    release = asyncio.Event()
+    packed = gzip.compress(b"{}")
+
+    async def stall() -> None:
+        nonlocal waiting
+        waiting += 1
+        if waiting == 4:
+            ready.set()
+        await release.wait()
+
+    async def slow_body() -> AsyncIterator[bytes]:
+        yield packed[:1]
+        if not slow_response:
+            await stall()
+        yield packed[1:]
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        await send({"type": "http.response.start", "status": 204, "headers": []})
+        if slow_response and scope["query_string"] == b"slow":
+            await stall()
+        await send({"type": "http.response.body", "body": b""})
+
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=IngestCompressionMiddleware(app)),
+            base_url="http://test",
+        ) as client,
+        asyncio.timeout(3),
+        asyncio.TaskGroup() as group,
+    ):
+        for _ in range(4):
+            group.create_task(
+                client.post(f"{_INGEST}?slow", headers=_HEADERS, content=slow_body())
+            )
+        await ready.wait()
+        response = await client.post(_INGEST, headers=_HEADERS, content=packed)
+        assert response.status_code == 204
+        release.set()
+
+
 async def test_limit_covers_decoded_requests_until_the_route_returns() -> None:
     active = peak = 0
     ready = asyncio.Event()
