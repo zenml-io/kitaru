@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any, Protocol, TypeVar, runtime_checkable
 
 import httpx
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from kitaru.api_models.v1.imports import MAX_IMPORT_FAILURES, ImportFailure, ImportStats
 from kitaru.api_models.v1.session import (
@@ -534,10 +534,15 @@ def _node_request(
     )
 
 
-def _reject_duplicate_external_ids(external_ids: Iterable[str]) -> None:
-    """Raise SessionImportError when an external id repeats within a session."""
+def _check_node_ids(nodes: list[SessionNodeCreateRequest]) -> None:
+    """Reject self-references and duplicate IDs before writing any batches."""
     seen: set[str] = set()
-    for external_id in external_ids:
+    for node in nodes:
+        external_id = node.external_id
+        if node.parent_external_id == external_id or any(
+            link.external_id == external_id for link in node.links
+        ):
+            raise SessionImportError("An imported node cannot reference itself")
         if external_id in seen:
             raise SessionImportError(
                 f"Imported node external id '{external_id}' is not unique "
@@ -584,7 +589,7 @@ def flatten_nodes(nodes: list[ImportedNode]) -> list[SessionNodeCreateRequest]:
                     "Imported node nested under a parent cannot name another parent"
                 )
             stack.append((child, node.external_id, False))
-    _reject_duplicate_external_ids(request.external_id for request in flattened)
+    _check_node_ids(flattened)
     return flattened
 
 
@@ -799,7 +804,8 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
         )
 
     async def _ingest(
-        item: ImportedSession,
+        key: str,
+        request: SessionCreateRequest | None,
         nodes: list[SessionNodeCreateRequest],
         index: int,
         previous: asyncio.Task[None] | None,
@@ -810,24 +816,23 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
         try:
             # A repeated item appends to this run's session only after its
             # preceding write finishes. A failed create leaves it free to retry.
-            session_id = session_ids.get(item.external_id)
+            session_id = session_ids.get(key)
             if session_id is not None:
                 await _ingest_nodes(client, session_id, nodes)
                 skipped += 1
                 return
-            session = await _create_session(
-                client, session_request(item, details.agent_id, details.provider), nodes
-            )
+            assert request is not None
+            session = await _create_session(client, request, nodes)
         except (APIError, _SessionTooLarge) as exc:
             _record_failure(
                 index,
-                ImportFailure(line=index, external_id=item.external_id, error=str(exc)),
+                ImportFailure(line=index, external_id=key, error=str(exc)),
             )
             return
         if session is None:
             skipped += 1
         else:
-            session_ids[item.external_id] = session.id
+            session_ids[key] = session.id
 
     def _at_capacity() -> bool:
         if len(pending) >= _MAX_CONCURRENT_INGESTS:
@@ -863,13 +868,29 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
                             return
                         # Validate before dispatch so a malformed tree stops the
                         # source without cancelling earlier uploads.
-                        nodes = flatten_nodes(item.nodes)
-                        # Chain only colliding ids within the bounded window.
                         key = item.external_id
+                        try:
+                            nodes = flatten_nodes(item.nodes)
+                            request = (
+                                None
+                                if key in session_ids
+                                else session_request(
+                                    item, details.agent_id, details.provider
+                                )
+                            )
+                        except ValidationError as exc:
+                            # Do not expose the trace contents in the failure sample.
+                            reason = exc.errors(include_input=False)[0]["msg"]
+                            raise SessionImportError(
+                                f"Invalid imported session: {reason}"
+                            ) from exc
+                        # Chain only colliding ids within the bounded window.
                         previous = next(
                             (t for t in reversed(pending) if pending[t] == key), None
                         )
-                        task = uploads.create_task(_ingest(item, nodes, line, previous))
+                        task = uploads.create_task(
+                            _ingest(key, request, nodes, line, previous)
+                        )
                         pending[task] = key
                         while pending and _at_capacity():
                             await _wait_for_upload()

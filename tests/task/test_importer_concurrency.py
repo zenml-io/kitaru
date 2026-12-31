@@ -169,12 +169,22 @@ async def test_failed_or_duplicate_uploads_release_capacity_in_source_order(
     ]
 
 
-@pytest.mark.parametrize("invalid_tree", [True, False])
+@pytest.mark.parametrize(
+    "failure, error",
+    [
+        ("fetch", "fetch failed"),
+        ("duplicate", "not unique"),
+        ("self-parent", "reference itself"),
+        ("empty-id", "Invalid imported"),
+        ("metadata", "Invalid imported"),
+    ],
+)
 async def test_fatal_import_error_drains_earlier_uploads(
     task_app: TaskAppFixture,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    invalid_tree: bool,
+    failure: str,
+    error: str,
 ) -> None:
     """Keep earlier uploads when the source or a later node tree is invalid."""
     started = asyncio.Event()
@@ -185,7 +195,7 @@ async def test_fatal_import_error_drains_earlier_uploads(
         try:
             yield b"0"
             await started.wait()
-            if not invalid_tree:
+            if failure == "fetch":
                 raise importer.SessionImportError("fetch failed")
             yield b"1"
             yield b"2"
@@ -200,12 +210,20 @@ async def test_fatal_import_error_drains_earlier_uploads(
         return await create(request)
 
     monkeypatch.setattr(task_app.client.sessions, "ingest", ingest)
+    bad = imported_session("bad", [imported_node("same")])
+    if failure == "duplicate":
+        bad.nodes.append(imported_node("same"))
+    elif failure == "self-parent":
+        bad.nodes[0].parent_external_id = "same"
+    elif failure == "empty-id":
+        bad.nodes[0].external_id = ""
+    elif failure == "metadata":
+        bad.metadata["extra"] = float("inf")
     items: list[importer.ImportedItem] = [
         imported_session("first"),
-        imported_session("bad", [imported_node("same"), imported_node("same")]),
+        bad,
         imported_session("never"),
     ]
-    error = "not unique" if invalid_tree else "fetch failed"
     async with asyncio.timeout(3):
         with pytest.raises(importer.SessionImportError, match=error):
             await _run_import(task_app, tmp_path, monkeypatch, items, fetch=fetch)
