@@ -1,3 +1,4 @@
+import { createControlPlaneCredentialProvider } from "./auth/control-plane.js";
 import {
   type CredentialProvider,
   createStaticCredentialProvider,
@@ -81,17 +82,29 @@ export class KitaruClient {
   readonly tasks: TasksResource;
 
   constructor(options: KitaruClientOptions = {}) {
-    const environment = resolveKitaruEnvironment(options, options.environment);
-    const credentialProvider =
-      options.apiKey !== undefined
-        ? createStaticCredentialProvider(options.apiKey, "explicit")
-        : (options.credentialProvider ??
-          (environment.apiKey === undefined
-            ? undefined
-            : createStaticCredentialProvider(
-                environment.apiKey,
-                "environment",
-              )));
+    const variables =
+      options.environment ??
+      (typeof process === "undefined" ? {} : process.env);
+    const environment = resolveKitaruEnvironment(options, variables);
+    const explicit = options.apiKey !== undefined;
+    let credentialProvider = options.credentialProvider;
+    if (
+      environment.apiKey !== undefined &&
+      (explicit || credentialProvider === undefined)
+    ) {
+      const taskToken = !explicit && variables.KITARU_API_TOKEN !== undefined;
+      credentialProvider =
+        !taskToken && environment.apiKey.startsWith("ZENPROKEY_")
+          ? createControlPlaneCredentialProvider(
+              environment.apiKey,
+              environment.apiUrl,
+              options.fetch,
+            )
+          : createStaticCredentialProvider(
+              environment.apiKey,
+              explicit ? "explicit" : "environment",
+            );
+    }
     this.#transport = new KitaruTransport({
       apiUrl: environment.apiUrl,
       credentialProvider,

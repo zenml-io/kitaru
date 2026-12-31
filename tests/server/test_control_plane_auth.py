@@ -13,6 +13,8 @@
 #  permissions and limitations under the License.
 """Tests for the control plane authenticator."""
 
+import asyncio
+import hashlib
 import uuid
 from collections.abc import Callable
 from importlib.metadata import version
@@ -23,6 +25,8 @@ import pytest
 
 from conftest import control_plane_settings
 from kitaru.analytics.events import AnalyticsEvent
+from kitaru.api_models.v1.auth import CONTROL_PLANE_API_KEY_PREFIX
+from kitaru.server.adapters.auth import control_plane
 from kitaru.server.adapters.auth.control_plane import (
     SERVER_ID_HEADER,
     SERVER_URL_HEADER,
@@ -42,6 +46,7 @@ from kitaru_test_support import (
 )
 
 SERVER_ID = uuid.uuid4()
+KEY = f"{CONTROL_PLANE_API_KEY_PREFIX}test"
 WORKSPACE = WorkspaceIdentity(
     organization_id=uuid.uuid4(), organization_name="acme", workspace_name="ml"
 )
@@ -231,6 +236,206 @@ async def test_authenticate_skips_the_write_when_nothing_changed() -> None:
     await authenticator.authenticate("credential")
 
     assert account_repository.updates == 0
+
+
+async def test_key_approval_expires_even_when_used_and_never_caches_a_failure(
+    account_repository: FakeAccountRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recheck a busy key at the original deadline and fail closed on errors."""
+    now = 0.0
+    monkeypatch.setattr(control_plane, "monotonic", lambda: now)
+    auth, client = build_authenticator(account_repository, control_plane_user())
+    first = await auth.authenticate(KEY)
+    client.error = ControlPlaneError("Revoked.")
+    now = 29.99
+    assert (await auth.authenticate(KEY)).account == first.account
+    assert client.received_credentials == [KEY]
+    now = 30.0
+    with pytest.raises(ControlPlaneError, match="Revoked"):
+        await auth.authenticate(KEY)
+    client.error = None
+    await auth.authenticate(KEY)
+    assert client.received_credentials == [KEY, KEY, KEY]
+
+
+async def test_key_approvals_are_bounded_and_store_only_digests(
+    account_repository: FakeAccountRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Evict the oldest approval when the server's cache fills."""
+    monkeypatch.setattr(control_plane, "_AUTH_CACHE_CAPACITY", 2)
+    auth, client = build_authenticator(account_repository, control_plane_user())
+    for key in (KEY, KEY + "2", KEY + "3", KEY + "3", KEY):
+        await auth.authenticate(key)
+    assert client.received_credentials == [KEY, KEY + "2", KEY + "3", KEY]
+    assert hashlib.sha256(KEY.encode()).digest() in client.auth_cache.accounts
+    assert KEY not in repr(vars(client.auth_cache))
+
+
+async def test_approval_is_isolated_by_client_and_workspace(
+    account_repository: FakeAccountRepository,
+) -> None:
+    """Even matching API keys cannot transfer between distinct servers."""
+    user = control_plane_user()
+    auth, client = build_authenticator(account_repository, user)
+    await auth.authenticate(KEY)
+    other, other_client = build_authenticator(account_repository, user)
+    other_client.error = ControlPlaneError("Different client.")
+    with pytest.raises(ControlPlaneError, match="Different client"):
+        await other.authenticate(KEY)
+    other_workspace = ControlPlaneAuthenticator(
+        client=client,
+        account_repository=account_repository,
+        server_settings_repository=FakeServerSettingsRepository(),
+        server_id=uuid.uuid4(),
+    )
+    client.workspace_id = SERVER_ID
+    with pytest.raises(ControlPlaneError, match="not this server"):
+        await other_workspace.authenticate(KEY)
+
+
+async def test_incomplete_or_failed_auth_is_not_reused(
+    account_repository: FakeAccountRepository,
+) -> None:
+    """Require a valid workspace, a complete identity and a successful mirror."""
+    user = control_plane_user()
+    auth, client = build_authenticator(account_repository, user)
+    client.workspace_id = uuid.uuid4()
+    with pytest.raises(ControlPlaneError, match="not this server"):
+        await auth.authenticate(KEY)
+    client.workspace_id = SERVER_ID
+    client.workspace = WORKSPACE.model_copy(update={"workspace_name": ""})
+    await auth.authenticate(KEY)
+    client.workspace = WORKSPACE
+    client.user = control_plane_user(username=None)
+    with pytest.raises(ControlPlaneError, match="no username"):
+        await auth.authenticate(KEY)
+    client.user = user
+    await auth.authenticate(KEY)
+    await auth.authenticate(KEY)
+    assert client.received_credentials == [KEY] * 4
+
+
+async def test_changed_account_link_cannot_use_an_old_approval(
+    account_repository: FakeAccountRepository,
+) -> None:
+    """A cached key cannot claim an account reassigned to another identity."""
+    auth, client = build_authenticator(account_repository, control_plane_user())
+    account = (await auth.authenticate(KEY)).account
+    await account_repository.update(
+        account.model_copy(update={"external_id": uuid.uuid4()})
+    )
+    with pytest.raises(ControlPlaneError):
+        await auth.authenticate(KEY)
+    await account_repository.update(account)
+    client.error = ControlPlaneError("Revoked.")
+    with pytest.raises(ControlPlaneError, match="Revoked"):
+        await auth.authenticate(KEY)
+
+
+async def test_unrelated_logins_do_not_discard_concurrent_key_approvals(
+    account_repository: FakeAccountRepository,
+) -> None:
+    """Keep both cold fills when a different credential fails before commit."""
+    client = FakeControlPlaneClient(user=control_plane_user())
+    pending: list[Callable[[], None]] = []
+    auth = ControlPlaneAuthenticator(
+        client=client,
+        account_repository=account_repository,
+        server_settings_repository=FakeServerSettingsRepository(),
+        server_id=SERVER_ID,
+        after_commit=pending.append,
+    )
+    await auth.authenticate(KEY)
+    await auth.authenticate(KEY + "2")
+    client.error = ControlPlaneError("Revoked.")
+    with pytest.raises(ControlPlaneError, match="Revoked"):
+        await auth.authenticate(KEY + "3", for_login=True)
+    for publish in pending:
+        publish()
+
+    await auth.authenticate(KEY)
+    await auth.authenticate(KEY + "2")
+    assert client.received_credentials == [KEY, KEY + "2", KEY + "3"]
+
+
+async def test_a_workspace_move_invalidates_pending_and_committed_key_approvals(
+    account_repository: FakeAccountRepository,
+) -> None:
+    """A later session login observes a move while a key request awaits commit."""
+    settings = FakeServerSettingsRepository()
+    auth, client = build_authenticator(
+        account_repository, control_plane_user(), server_settings_repository=settings
+    )
+    await auth.authenticate(KEY)
+    pending: list[Callable[[], None]] = []
+    slow = ControlPlaneAuthenticator(
+        client=client,
+        account_repository=account_repository,
+        server_settings_repository=settings,
+        server_id=SERVER_ID,
+        after_commit=pending.append,
+    )
+    await slow.authenticate(KEY + "2")
+    client.workspace = WORKSPACE
+    await auth.authenticate("session-token")
+    pending.pop()()
+
+    client.error = ControlPlaneError("Revoked.")
+    for credential in (KEY, KEY + "2", "session-token"):
+        with pytest.raises(ControlPlaneError, match="Revoked"):
+            await auth.authenticate(credential)
+
+
+async def test_a_slow_commit_cannot_restore_an_approval_after_login_rejection(
+    account_repository: FakeAccountRepository,
+) -> None:
+    """A late workspace change invalidates old keys without restoring a rejected one."""
+    client = FakeControlPlaneClient(user=control_plane_user())
+    pending: list[Callable[[], None]] = []
+    auth = ControlPlaneAuthenticator(
+        client=client,
+        account_repository=account_repository,
+        server_settings_repository=FakeServerSettingsRepository(),
+        server_id=SERVER_ID,
+        after_commit=pending.append,
+    )
+    await auth.authenticate(KEY + "old")
+    pending.pop()()
+    client.workspace = WORKSPACE
+    await auth.authenticate(KEY)
+    client.error = ControlPlaneError("Revoked.")
+    with pytest.raises(ControlPlaneError, match="Revoked"):
+        await auth.authenticate(KEY, for_login=True)
+    pending.pop()()
+    for key in (KEY, KEY + "old"):
+        with pytest.raises(ControlPlaneError, match="Revoked"):
+            await auth.authenticate(key)
+
+
+async def test_login_rejection_supersedes_a_concurrent_direct_approval(
+    account_repository: FakeAccountRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A direct request finished while a fresh login was awaiting rejection."""
+    auth, client = build_authenticator(account_repository, control_plane_user())
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def reject(credential: str, server_id: uuid.UUID) -> None:
+        started.set()
+        await finish.wait()
+        raise ControlPlaneError("Revoked.")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(client, "authorize_user", reject)
+        login = asyncio.create_task(auth.authenticate(KEY, for_login=True))
+        await started.wait()
+    await auth.authenticate(KEY)
+    finish.set()
+    with pytest.raises(ControlPlaneError, match="Revoked"):
+        await login
+    client.error = ControlPlaneError("Revoked.")
+    with pytest.raises(ControlPlaneError, match="Revoked"):
+        await auth.authenticate(KEY)
 
 
 class CountingServerSettingsRepository(FakeServerSettingsRepository):

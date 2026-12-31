@@ -65,66 +65,64 @@ export function isRenewableCredentialProvider(
   );
 }
 
+/** Share a successful lookup, abandoning pending work when its last caller leaves. */
+export function shareCredentialLookup<T>(
+  lookup: (signal: AbortSignal) => Promise<T>,
+): (signal: AbortSignal) => Promise<T> {
+  interface Resolution {
+    controller: AbortController;
+    pending: Promise<T>;
+    settled: boolean;
+    waiters: number;
+  }
+  let resolution: Resolution | undefined;
+  return async (signal) => {
+    signal.throwIfAborted();
+    let current = resolution;
+    if (current === undefined) {
+      const controller = new AbortController();
+      const created: Resolution = {
+        controller,
+        pending: Promise.resolve()
+          .then(() => lookup(controller.signal))
+          .catch((error: unknown) => {
+            if (resolution === created) resolution = undefined;
+            throw error;
+          })
+          .finally(() => {
+            created.settled = true;
+          }),
+        settled: false,
+        waiters: 0,
+      };
+      current = created;
+      resolution = created;
+    }
+    current.waiters += 1;
+    try {
+      return await awaitWithSignal(current.pending, signal);
+    } finally {
+      current.waiters -= 1;
+      if (!current.settled && current.waiters === 0 && resolution === current) {
+        resolution = undefined;
+        current.controller.abort(signal.reason);
+      }
+    }
+  };
+}
+
 /** Freeze a custom provider to its first non-secret identity. */
 export function bindCredentialProvider(
   provider: CredentialProvider,
 ): AsyncCredentialProvider | RenewableCredentialProvider {
   if (typeof provider === "function") {
-    interface Resolution {
-      controller: AbortController;
-      pending: Promise<ResolvedCredential | undefined>;
-      settled: boolean;
-      waiters: number;
-    }
-    let resolution: Resolution | undefined;
     return {
-      getCredential: async (signal) => {
-        if (signal.aborted) {
-          throw signal.reason;
-        }
-        let current = resolution;
-        if (current === undefined) {
-          const controller = new AbortController();
-          const created: Resolution = {
-            controller,
-            pending: Promise.resolve(undefined),
-            settled: false,
-            waiters: 0,
-          };
-          current = created;
-          resolution = created;
-          created.pending = Promise.resolve()
-            .then(() => provider(controller.signal))
-            .then((token) =>
-              token === undefined
-                ? undefined
-                : { generation: 0, identity: "custom", token },
-            )
-            .catch((error: unknown) => {
-              if (resolution === created) {
-                resolution = undefined;
-              }
-              throw error;
-            })
-            .finally(() => {
-              created.settled = true;
-            });
-        }
-        current.waiters += 1;
-        try {
-          return await awaitWithSignal(current.pending, signal);
-        } finally {
-          current.waiters -= 1;
-          if (
-            !current.settled &&
-            current.waiters === 0 &&
-            resolution === current
-          ) {
-            resolution = undefined;
-            current.controller.abort(signal.reason);
-          }
-        }
-      },
+      getCredential: shareCredentialLookup(async (signal) => {
+        const token = await provider(signal);
+        return token === undefined
+          ? undefined
+          : { generation: 0, identity: "custom", token };
+      }),
     };
   }
 

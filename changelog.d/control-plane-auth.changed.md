@@ -1,0 +1,1 @@
+- The TypeScript SDK now exchanges ZenML Pro Control Plane API keys for a renewable Kitaru session token. Direct REST requests can reuse a successful Control Plane key check for up to 30 seconds. Login always rechecks the credential.
