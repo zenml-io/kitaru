@@ -16,6 +16,7 @@
 import hashlib
 import uuid
 from collections.abc import AsyncIterator
+from unittest.mock import patch
 
 import pytest
 
@@ -96,18 +97,50 @@ async def test_upload_blob_default_media_type(service: BlobService) -> None:
     assert blob.media_type == "application/octet-stream"
 
 
-async def test_upload_blob_dedup(service: BlobService) -> None:
-    """Return the stored blob unmarked as created on a dedup hit."""
+async def test_upload_blob_dedup(
+    service: BlobService, data_store: FakeBlobDataStore
+) -> None:
+    """Return the stored blob without writing the same bytes again."""
     first, created_first = await service.upload_blob(
         _chunks(b"same"), media_type="text/plain", actor=ACTOR
     )
     assert created_first is True
-    second, created_second = await service.upload_blob(
-        _chunks(b"same"), media_type="text/plain", actor=ACTOR
-    )
+    with patch.object(data_store, "put", wraps=data_store.put) as put:
+        second, created_second = await service.upload_blob(
+            _chunks(b"same"), media_type="text/plain", actor=ACTOR
+        )
+        put.assert_not_awaited()
     assert created_second is False
     assert second.id == first.id
     assert second.sha256 == first.sha256
+
+
+async def test_upload_reuses_content_only_on_the_write_backend(
+    service: BlobService, repository: FakeBlobRepository
+) -> None:
+    """Write to a new backend once, sharing bytes across distinct media types."""
+    first, _ = await service.upload_blob(_chunks(b"42"), "text/plain", ACTOR)
+    s3 = FakeBlobDataStore()
+    uploader = BlobService(
+        repository,
+        BlobDataStores({BlobStorageBackend.S3: s3}, BlobStorageBackend.S3),
+        16,
+    )
+    with patch.object(s3, "put", wraps=s3.put) as put:
+        same, created = await uploader.upload_blob(_chunks(b"42"), "text/plain", ACTOR)
+        assert not created and same.id == first.id
+        put.assert_not_awaited()
+        second, created = await uploader.upload_blob(
+            _chunks(b"42"), "application/json", ACTOR
+        )
+        assert created and second.stored_in == BlobStorageBackend.S3
+        assert await s3.get(first.sha256) == b"42"
+        third, created = await uploader.upload_blob(
+            _chunks(b"42"), "application/octet-stream", ACTOR
+        )
+        assert created and third.id != second.id
+        assert third.media_type == "application/octet-stream"
+        put.assert_awaited_once_with(first.sha256, b"42")
 
 
 async def test_upload_blob_streams_in_chunks(

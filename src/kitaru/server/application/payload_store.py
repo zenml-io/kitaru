@@ -175,22 +175,21 @@ class PayloadStore:
         if not candidates:
             return
 
-        registry = await self._repository.get_many(
-            [blob_id for _, blob_id in candidates]
-        )
+        blob_ids = list(dict.fromkeys(blob_id for _, blob_id in candidates))
+        registry = await self._repository.get_many(blob_ids)
 
-        blobs_by_backend: dict[BlobStorageBackend, list[Blob]] = {}
-        for _, blob_id in candidates:
+        hashes_by_backend: dict[BlobStorageBackend, list[str]] = {}
+        for blob_id in blob_ids:
             blob = registry[blob_id]
-            blobs_by_backend.setdefault(blob.stored_in, []).append(blob)
+            hashes_by_backend.setdefault(blob.stored_in, []).append(blob.sha256)
 
-        data_by_sha256: dict[str, bytes] = {}
-        for backend, blobs in blobs_by_backend.items():
+        data_by_backend: dict[BlobStorageBackend, dict[str, bytes]] = {}
+        for backend, hashes in hashes_by_backend.items():
             store = self._data_stores.get_store(backend)
-            data_by_sha256.update(await store.get_many([blob.sha256 for blob in blobs]))
+            data_by_backend[backend] = await store.get_many(list(dict.fromkeys(hashes)))
 
         for payload, blob_id in candidates:
             blob = registry[blob_id]
             payload.value, payload.media_type = _deserialize(
-                blob, data_by_sha256[blob.sha256]
+                blob, data_by_backend[blob.stored_in][blob.sha256]
             )

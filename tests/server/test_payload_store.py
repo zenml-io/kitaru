@@ -13,7 +13,9 @@
 #  permissions and limitations under the License.
 """Tests for the payload store."""
 
+import hashlib
 import uuid
+from unittest.mock import patch
 
 import pytest
 
@@ -108,6 +110,28 @@ async def test_resolve_fills_values_and_is_idempotent() -> None:
 
     await fakes.store.resolve([ref_only])
     assert ref_only.value == value
+
+
+async def test_resolve_fetches_each_hash_once_in_first_seen_order() -> None:
+    """Decode shared bytes separately for each reference and media type."""
+    fakes = build_payload_store(threshold_bytes=0)
+    text = Payload.from_text('{"a":1}')
+    other = Payload.from_text("other")
+    obj = Payload.from_json({"a": 1})
+    await fakes.store.offload([text, other, obj], OWNER_ID)
+    assert obj.blob_id and other.blob_id and text.blob_id
+    refs = [
+        Payload.from_ref(blob_id)
+        for blob_id in (obj.blob_id, other.blob_id, obj.blob_id, text.blob_id)
+    ]
+    store = fakes.blob_data_store
+    with patch.object(store, "get_many", wraps=store.get_many) as fetch:
+        await fakes.store.resolve(refs)
+        fetch.assert_awaited_once_with(
+            [hashlib.sha256(data).hexdigest() for data in (b'{"a":1}', b"other")]
+        )
+    assert [ref.value for ref in refs] == [{"a": 1}, "other", {"a": 1}, '{"a":1}']
+    assert refs[0].value is not refs[2].value
 
 
 async def test_unresolved_value_access_raises() -> None:

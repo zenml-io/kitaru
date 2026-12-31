@@ -1,0 +1,1 @@
+- Reduced S3 requests by fetching shared blobs once per batch, caching small blobs across reads, and skipping uploads when the write backend already stores the same content.
