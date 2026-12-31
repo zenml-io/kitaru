@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { awaitWithSignal } from "../abort.js";
+import { exchange, type SessionToken, tokenIsValid } from "../auth/exchange.js";
 import type {
   RenewableCredentialProvider,
   ResolvedCredential,
@@ -27,18 +28,12 @@ export interface StoredLoginOptions {
   timeoutMs: number;
 }
 
-interface StoredToken {
-  accessToken: string;
-  expiresAt?: number;
-  leewaySeconds: number;
-}
-
 interface StoredEntry {
   key: string;
   url: string;
   type: "server" | "control_plane";
   apiKey?: string;
-  token?: StoredToken;
+  token?: SessionToken;
   deviceId?: string;
   deviceCode?: string;
   controlPlaneApiUrl?: string;
@@ -86,7 +81,7 @@ function normalizeStoreUrl(value: string, field: string): string {
   }
 }
 
-function parseToken(value: unknown): StoredToken | undefined {
+function parseToken(value: unknown): SessionToken | undefined {
   if (value === undefined || value === null) {
     return undefined;
   }
@@ -162,14 +157,6 @@ function parseEntry(key: string, value: unknown): StoredEntry {
     type,
     url,
   };
-}
-
-function tokenIsValid(token: StoredToken | undefined): token is StoredToken {
-  return (
-    token !== undefined &&
-    (token.expiresAt === undefined ||
-      Date.now() < token.expiresAt - token.leewaySeconds * 1_000)
-  );
 }
 
 async function readBoundedJson(
@@ -328,63 +315,6 @@ function form(values: Readonly<Record<string, string>>): URLSearchParams {
   return new URLSearchParams(values);
 }
 
-async function exchange(
-  fetch: typeof globalThis.fetch,
-  url: string,
-  body: URLSearchParams,
-  signal: AbortSignal,
-  bearer?: string,
-): Promise<StoredToken> {
-  const response = await fetch(url, {
-    body,
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-      ...(bearer === undefined ? {} : { Authorization: `Bearer ${bearer}` }),
-    },
-    method: "POST",
-    redirect: "manual",
-    signal,
-  });
-  if (response.status >= 300 && response.status < 400) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new KitaruCredentialError(
-      "Stored-login credential exchange refused a redirect",
-    );
-  }
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new KitaruCredentialError(
-      `Stored-login credential exchange failed with HTTP ${response.status}`,
-    );
-  }
-  const value: unknown = await response.json();
-  if (
-    !isRecord(value) ||
-    typeof value.access_token !== "string" ||
-    value.access_token.length === 0
-  ) {
-    throw new KitaruCredentialError(
-      "Stored-login credential exchange returned an invalid token",
-    );
-  }
-  if (
-    typeof value.expires_in !== "number" ||
-    !Number.isFinite(value.expires_in) ||
-    value.expires_in <= 0
-  ) {
-    throw new KitaruCredentialError(
-      "Stored-login credential exchange returned an invalid expiry",
-    );
-  }
-  const leewaySeconds = Math.max(30, Math.floor(value.expires_in / 20));
-  return {
-    accessToken: value.access_token,
-    expiresAt: Date.now() + value.expires_in * 1_000,
-    leewaySeconds,
-  };
-}
-
 export class StoredLoginCredentialProvider
   implements RenewableCredentialProvider
 {
@@ -471,7 +401,7 @@ export class StoredLoginCredentialProvider
     return next;
   }
 
-  async #exchangeSnapshot(snapshot: StoreSnapshot): Promise<StoredToken> {
+  async #exchangeSnapshot(snapshot: StoreSnapshot): Promise<SessionToken> {
     const signal = AbortSignal.timeout(this.#exchangeTimeoutMs);
     const selected = snapshot.selected;
     if (selected.deviceId !== undefined && selected.deviceCode !== undefined) {

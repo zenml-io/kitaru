@@ -13,16 +13,21 @@
 #  permissions and limitations under the License.
 """Control plane API client and the authentication it backs."""
 
+import hashlib
 import logging
 import uuid
-from collections.abc import Mapping
+from collections import OrderedDict
+from collections.abc import Callable, Mapping
+from functools import cached_property, partial
 from importlib.metadata import version
-from typing import Any
+from time import monotonic
+from typing import Any, NamedTuple
 
 import httpx
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from kitaru.analytics.events import AccountOrigin, AnalyticsEvent
+from kitaru.api_models.v1.auth import CONTROL_PLANE_API_KEY_PREFIX
 from kitaru.server.api.config import APISettings
 from kitaru.server.application.interfaces.account_repository import (
     AccountRepository,
@@ -53,6 +58,9 @@ logger = logging.getLogger(__name__)
 SERVER_ID_HEADER = "zenml-server-id"
 SERVER_VERSION_HEADER = "zenml-server-version"
 SERVER_URL_HEADER = "zenml-server-url"
+
+_AUTH_CACHE_SECONDS = 30
+_AUTH_CACHE_CAPACITY = 1024
 
 
 class ControlPlaneError(Exception):
@@ -126,6 +134,83 @@ class ControlPlaneAuthorization(BaseModel):
     workspace: ControlPlaneWorkspace
 
 
+class _AuthorizedAccount(NamedTuple):
+    """Local identity authorized by a successful Control Plane check."""
+
+    account_id: uuid.UUID
+    external_id: uuid.UUID
+    is_service_account: bool
+    expires_at: float
+
+
+class _AuthorizationCache:
+    """Short-lived API key approvals for one server and workspace."""
+
+    def __init__(self) -> None:
+        self._workspace: tuple[uuid.UUID, WorkspaceIdentity] | None = None
+        self._workspace_expires_at = 0.0
+        self.generation = 0
+        self.accounts: OrderedDict[bytes, _AuthorizedAccount] = OrderedDict()
+
+    def invalidate(self, digest: bytes) -> None:
+        """Supersede committed and pending approvals for a rejected or rechecked key."""
+        # One generation avoids keeping a record of every rejected credential.
+        self.generation += 1
+        self.accounts.pop(digest, None)
+
+    def lookup(self, server_id: uuid.UUID, digest: bytes) -> _AuthorizedAccount | None:
+        """Return a live approval only for direct requests on this workspace."""
+        cached = self.accounts.get(digest)
+        if (
+            cached is not None
+            and cached.expires_at > monotonic()
+            and self._workspace is not None
+            and self._workspace[0] == server_id
+        ):
+            return cached
+        self.accounts.pop(digest, None)
+        return None
+
+    def matches_workspace(
+        self, server_id: uuid.UUID, identity: WorkspaceIdentity
+    ) -> bool:
+        """Check the last committed workspace before querying server settings."""
+        return (
+            self._workspace == (server_id, identity)
+            and self._workspace_expires_at > monotonic()
+        )
+
+    def remember(
+        self,
+        generation: int,
+        workspace: tuple[uuid.UUID, WorkspaceIdentity],
+        digest: bytes | None,
+        account: _AuthorizedAccount,
+    ) -> None:
+        """Publish a committed approval without extending older approvals."""
+        now = monotonic()
+        current = generation == self.generation and account.expires_at > now
+        if self._workspace != workspace:
+            # Even a late commit can change the stored workspace. Drop stale
+            # approvals without trusting that commit to authorize a key.
+            self.generation += 1
+            self.accounts.clear()
+            self._workspace = None
+        if not current:
+            return
+        if self._workspace is None or self._workspace_expires_at <= now:
+            self._workspace = workspace
+            self._workspace_expires_at = account.expires_at
+        # A session-token login can reveal a workspace move. Only API keys
+        # authenticate subsequent requests directly.
+        if digest is None:
+            return
+        self.accounts[digest] = account
+        self.accounts.move_to_end(digest)
+        if len(self.accounts) > _AUTH_CACHE_CAPACITY:
+            self.accounts.popitem(last=False)
+
+
 class ControlPlaneClient:
     """Call control plane API endpoints needed by a Kitaru server."""
 
@@ -159,6 +244,11 @@ class ControlPlaneClient:
             transport=transport,
             headers={"Accept": "application/json", **_get_server_headers(settings)},
         )
+
+    @cached_property
+    def auth_cache(self) -> _AuthorizationCache:
+        """Share approvals across request-scoped authenticators on this client."""
+        return _AuthorizationCache()
 
     async def close(self) -> None:
         """Close pooled control plane API connections."""
@@ -284,6 +374,7 @@ class ControlPlaneAuthenticator:
         server_settings_repository: ServerSettingsRepository,
         server_id: uuid.UUID,
         analytics: ServerAnalytics | None = None,
+        after_commit: Callable[[Callable[[], None]], None] | None = None,
     ) -> None:
         """Create a control plane authenticator.
 
@@ -294,18 +385,24 @@ class ControlPlaneAuthenticator:
                 server serves.
             server_id: Server instance this API represents.
             analytics: Analytics tracker, None skips tracking.
+            after_commit: Defer cache writes until the auth transaction commits.
+                In-memory repositories can publish immediately.
         """
         self._client = client
         self._account_repository = account_repository
         self._server_settings_repository = server_settings_repository
         self._server_id = server_id
         self._analytics = analytics
+        self._after_commit = after_commit
 
-    async def authenticate(self, credential: str) -> AuthContext:
+    async def authenticate(
+        self, credential: str, *, for_login: bool = False
+    ) -> AuthContext:
         """Authorize a control plane credential and mirror its user.
 
         Args:
             credential: Control plane session token or API key.
+            for_login: Always reauthorize before issuing a new session.
 
         Raises:
             ControlPlaneError: The credential does not identify a user this
@@ -315,13 +412,32 @@ class ControlPlaneAuthenticator:
         Returns:
             Request context for the mirrored account.
         """
-        authorization = await self._client.authorize_user(credential, self._server_id)
-        workspace = authorization.workspace
-        if workspace.workspace_id != self._server_id:
-            raise ControlPlaneError(
-                f"Control plane API authorized workspace {workspace.workspace_id}, "
-                f"not this server's workspace {self._server_id}."
+        cache = self._client.auth_cache
+        digest = None
+        if credential.startswith(CONTROL_PLANE_API_KEY_PREFIX):
+            digest = hashlib.sha256(credential.encode()).digest()
+            if for_login:
+                cache.invalidate(digest)
+            elif (cached := cache.lookup(self._server_id, digest)) is not None:
+                return await self._resolve_cached_account(cached)
+
+        generation = cache.generation
+        expires_at = monotonic() + _AUTH_CACHE_SECONDS
+        try:
+            authorization = await self._client.authorize_user(
+                credential, self._server_id
             )
+            workspace = authorization.workspace
+            if workspace.workspace_id != self._server_id:
+                raise ControlPlaneError(
+                    f"Control plane API authorized workspace {workspace.workspace_id}, "
+                    f"not this server's workspace {self._server_id}."
+                )
+        except ControlPlaneError:
+            # Another request may have approved this key while we awaited a reply.
+            if digest is not None:
+                cache.invalidate(digest)
+            raise
         identity = None
         try:
             identity = workspace.to_identity()
@@ -330,18 +446,51 @@ class ControlPlaneAuthenticator:
                 "Ignoring an invalid control plane workspace identity: %s",
                 [(error["loc"], error["type"]) for error in exc.errors()],
             )
-        if identity is not None:
+        if identity is not None and not cache.matches_workspace(
+            self._server_id, identity
+        ):
             stored = await self._server_settings_repository.get_workspace_identity()
             if stored != identity:
                 await self._server_settings_repository.update_workspace_identity(
                     identity
                 )
         account = await self._mirror_account(authorization.user)
-        if self._analytics is not None and identity is not None:
-            # Buffered like the events, so the process names the workspace only
-            # once the auth session commits, and the first events of a new
-            # account already carry it.
-            self._analytics.set_workspace(identity)
+        if identity is not None:
+            if self._analytics is not None:
+                # The first events of a new account should already name its
+                # workspace when the auth session commits.
+                self._analytics.set_workspace(identity)
+            approval = _AuthorizedAccount(
+                account.id,
+                authorization.user.id,
+                account.is_service_account,
+                expires_at,
+            )
+            publish = partial(
+                cache.remember,
+                generation,
+                (self._server_id, identity),
+                digest,
+                approval,
+            )
+            if self._after_commit is None:
+                publish()
+            else:
+                self._after_commit(publish)
+        return AuthContext(account=account)
+
+    async def _resolve_cached_account(self, cached: _AuthorizedAccount) -> AuthContext:
+        # Never replay a stale profile, reactivate an account, or cache permissions.
+        try:
+            account = await self._account_repository.get(
+                cached.account_id, cached.is_service_account
+            )
+        except AccountNotFound as exc:
+            raise ControlPlaneError("The mirrored account no longer exists.") from exc
+        if not account.active or account.external_id != cached.external_id:
+            raise ControlPlaneError(
+                "The mirrored account is no longer active or linked."
+            )
         return AuthContext(account=account)
 
     async def _mirror_account(self, user: ControlPlaneUser) -> Account:

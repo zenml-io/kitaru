@@ -1,3 +1,4 @@
+import { CredentialExchangeError } from "./auth/exchange.js";
 import {
   bindCredentialProvider,
   type CredentialProvider,
@@ -357,14 +358,16 @@ export class KitaruTransport {
           if (credentialDeadline.signal.aborted) {
             failForAbort(credentialDeadline, error);
           }
+          const status =
+            error instanceof CredentialExchangeError ? error.status : null;
           throw new KitaruApiError(
             request.method,
             request.path,
-            null,
+            status,
             error instanceof KitaruCredentialError
               ? error.message
               : "Credential lookup failed",
-            { cause: error, kind: "transport" },
+            { cause: error, kind: status === null ? "transport" : "api" },
           );
         }
       } finally {
@@ -466,7 +469,7 @@ export class KitaruTransport {
             throw new KitaruApiError(
               request.method,
               request.path,
-              401,
+              error instanceof CredentialExchangeError ? error.status : 401,
               error instanceof KitaruCredentialError
                 ? error.message
                 : "Credential renewal failed",

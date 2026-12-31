@@ -26,18 +26,13 @@ export async function createKitaruClient(
     options.apiUrl ??
     environment.KITARU_API_URL ??
     (await readSelectedServerUrl(configDirectory));
-  const explicitToken =
-    options.apiKey ??
-    (options.credentialProvider === undefined
-      ? (environment.KITARU_API_TOKEN ?? environment.KITARU_API_KEY)
-      : undefined);
-  const timeoutMs = resolveKitaruEnvironment(
-    { apiUrl, timeoutMs: options.timeoutMs },
-    {},
-  ).timeoutMs;
+  const { apiKey, timeoutMs } = resolveKitaruEnvironment(
+    { ...options, apiUrl },
+    environment,
+  );
 
   let credentialProvider = options.credentialProvider;
-  if (explicitToken === undefined && credentialProvider === undefined) {
+  if (apiKey === undefined && credentialProvider === undefined) {
     if (credentialsCacheDisabled(environment)) {
       throw new Error(
         "Stored Kitaru credential cache is disabled and no explicit credential was provided",
@@ -52,7 +47,7 @@ export async function createKitaruClient(
   }
 
   return new KitaruClient({
-    apiKey: explicitToken,
+    apiKey: options.apiKey,
     apiUrl,
     credentialProvider,
     environment,

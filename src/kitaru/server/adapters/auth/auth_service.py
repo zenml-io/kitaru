@@ -225,7 +225,9 @@ class AuthService:
             Issued token, carrying the CSRF token when cookie authentication
             is configured.
         """
-        return self._issue_session(await self._authenticate_control_plane(credential))
+        return self._issue_session(
+            await self._authenticate_control_plane(credential, for_login=True)
+        )
 
     async def login_with_device(
         self, device_id: uuid.UUID, device_code: str
@@ -394,11 +396,15 @@ class AuthService:
             return None
         return await self._resolve_token(token)
 
-    async def _authenticate_control_plane(self, credential: str) -> AuthContext:
+    async def _authenticate_control_plane(
+        self, credential: str, *, for_login: bool = False
+    ) -> AuthContext:
         if self._control_plane is None:
             raise AuthenticationError("Control plane authentication is not configured.")
         try:
-            return await self._control_plane.authenticate(credential)
+            return await self._control_plane.authenticate(
+                credential, for_login=for_login
+            )
         except ControlPlaneError as exc:
             # The caller only learns the credential was rejected, so the reason
             # is only ever visible here.

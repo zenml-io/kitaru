@@ -21,21 +21,23 @@ from typing import Any
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from conftest import (
+    base_asgi_scope,
+    capture_statements,
     control_plane_settings,
     drop_test_database,
-    pg_session,
+    pg_session_with_engine,
     postgres_available,
 )
 from kitaru.analytics.client import AnalyticsClient
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.api_models.v1.auth import CONTROL_PLANE_API_KEY_PREFIX
 from kitaru.server.adapters.auth.control_plane import (
-    ControlPlaneAuthenticator,
+    ControlPlaneError,
     ControlPlaneUser,
 )
 from kitaru.server.adapters.db.analytics import register_analytics_listeners
@@ -45,6 +47,7 @@ from kitaru.server.adapters.db.repositories.account_repository import (
 from kitaru.server.adapters.db.repositories.server_settings_repository import (
     SQLServerSettingsRepository,
 )
+from kitaru.server.adapters.rest.dependencies import get_auth_service
 from kitaru.server.api.app import create_app
 from kitaru.server.api.config import APISettings
 from kitaru.server.application.models.workspace_identity import WorkspaceIdentity
@@ -130,6 +133,58 @@ async def _get_stored(app: FastAPI) -> WorkspaceIdentity | None:
     return stored
 
 
+async def test_direct_key_reuses_authorization_across_request_sessions(
+    settings: APISettings,
+) -> None:
+    """Skip repeat authorization and settings reads, but honor local account changes."""
+    async with _serve(settings, []) as (app, client, control_plane):
+        first = await client.get("/api/v1/accounts/me")
+        assert first.status_code == 200, first.text
+        assert not first.json()["is_admin"]
+        async for session in app.state.database.get_async_session():
+            await session.execute(
+                text("UPDATE account SET is_admin = TRUE WHERE external_id = :id"),
+                {"id": USER.id},
+            )
+            await session.commit()
+
+        with capture_statements(app.state.database.engine) as statements:
+            again = await client.get("/api/v1/accounts/me")
+            assert again.status_code == 200, again.text
+            assert again.json()["is_admin"]
+            assert len(control_plane.received_credentials) == 1
+
+            other = await client.get(
+                "/api/v1/accounts/me",
+                headers={
+                    "Authorization": f"Bearer {CONTROL_PLANE_API_KEY_PREFIX}other"
+                },
+            )
+            assert other.status_code == 200, other.text
+            assert len(control_plane.received_credentials) == 2
+        assert not any("server_settings.organization_id" in sql for sql in statements)
+
+        async for session in app.state.database.get_async_session():
+            await session.execute(
+                text("UPDATE account SET active = FALSE WHERE external_id = :id"),
+                {"id": USER.id},
+            )
+            await session.commit()
+        assert (await client.get("/api/v1/accounts/me")).status_code == 401
+
+
+async def test_login_rechecks_a_cached_key_and_evicts_it_after_rejection(
+    settings: APISettings,
+) -> None:
+    """A direct request must never let a revoked key mint another session."""
+    async with _serve(settings, []) as (_, client, control_plane):
+        assert (await client.get("/api/v1/accounts/me")).status_code == 200
+        control_plane.error = ControlPlaneError("Revoked.")
+        assert (await client.post("/api/v1/login")).status_code == 401
+        assert (await client.get("/api/v1/accounts/me")).status_code == 401
+        assert len(control_plane.received_credentials) == 3
+
+
 async def test_a_sign_in_that_fails_leaves_the_workspace_alone(
     settings: APISettings, contexts: list[dict[str, Any]]
 ) -> None:
@@ -187,15 +242,21 @@ async def test_the_first_event_of_a_new_account_names_the_workspace(
 async def test_a_renamed_workspace_is_stored_and_named(
     settings: APISettings, contexts: list[dict[str, Any]]
 ) -> None:
-    """Store and name a rename and a rename back."""
+    """A rename learned on another key invalidates the first key's approval."""
     renamed = WORKSPACE.model_copy(update={"workspace_name": "renamed"})
     async with _serve(settings, []) as (app, client, control_plane):
-        for identity in (WORKSPACE, renamed, WORKSPACE):
+        for key, identity in (("a", WORKSPACE), ("b", renamed), ("a", WORKSPACE)):
             control_plane.workspace = identity
-            response = await client.get("/api/v1/accounts/me")
+            response = await client.get(
+                "/api/v1/accounts/me",
+                headers={
+                    "Authorization": f"Bearer {CONTROL_PLANE_API_KEY_PREFIX}{key}"
+                },
+            )
             assert response.status_code == 200, response.text
             assert contexts[-1].items() >= identity.model_dump().items()
             assert await _get_stored(app) == identity
+        assert len(control_plane.received_credentials) == 3
 
 
 async def test_a_read_only_route_that_fails_after_sign_in_names_the_workspace(
@@ -231,19 +292,23 @@ async def test_a_sign_in_whose_commit_fails_leaves_the_workspace_alone(
     register_analytics_listeners()
     analytics_client = AnalyticsClient(enabled=True)
     await _collect_analytics(analytics_client, [])
-    async with pg_session() as session:
+    async with pg_session_with_engine() as (session, engine):
         repository = SQLServerSettingsRepository(session)
-        await repository.ensure_server_id(uuid.uuid4())
+        server_id = await repository.ensure_server_id(uuid.uuid4())
         await session.commit()
-        authenticator = ControlPlaneAuthenticator(
-            client=FakeControlPlaneClient(user=USER, workspace=WORKSPACE),
-            account_repository=SQLAccountRepository(session),
-            server_settings_repository=repository,
-            server_id=uuid.uuid4(),
+        app = FastAPI()
+        app.state.settings = control_plane_settings(SERVER_ID=server_id)
+        control_plane = FakeControlPlaneClient(user=USER, workspace=WORKSPACE)
+        app.state.control_plane_client = control_plane
+        service = get_auth_service(
+            request=Request(base_asgi_scope(app=app)),
+            auth_session=session,
+            engine=engine,
             analytics=ServerAnalytics(client=analytics_client, session=session),
         )
 
-        await authenticator.authenticate("credential")
+        key = f"{CONTROL_PLANE_API_KEY_PREFIX}credential"
+        await service.resolve(key)
         # A deferred constraint makes PostgreSQL refuse the COMMIT itself.
         await session.execute(
             text("CREATE TEMP TABLE t (id int UNIQUE DEFERRABLE INITIALLY DEFERRED)")
@@ -255,8 +320,9 @@ async def test_a_sign_in_whose_commit_fails_leaves_the_workspace_alone(
 
         assert await repository.get_workspace_identity() is None
         assert contexts == []
-        await authenticator.authenticate("credential")
+        await service.resolve(key)
         await session.commit()
+        assert control_plane.received_credentials == [key, key]
         assert await repository.get_workspace_identity() == WORKSPACE
         assert contexts[-1].items() >= WORKSPACE.model_dump().items()
     await analytics_client.aclose()

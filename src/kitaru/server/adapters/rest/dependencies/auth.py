@@ -13,11 +13,13 @@
 #  permissions and limitations under the License.
 """Credential, authentication, and authorization providers."""
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from typing import Annotated, NamedTuple
 
 from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.orm import Session
 
 from kitaru.api_models.v1.info import AuthScheme
 from kitaru.server.adapters.auth.auth_service import (
@@ -151,12 +153,27 @@ def get_auth_service(
         # Settings validation requires SERVER_ID under the control plane
         # scheme, the only scheme that constructs the client.
         assert settings.SERVER_ID is not None
+
+        def after_commit(publish: Callable[[], None]) -> None:
+            session = auth_session.sync_session
+            transaction = session.get_transaction()
+
+            @event.listens_for(session, "after_commit", once=True)
+            def publish_approval(committed: Session) -> None:
+                # Ignore savepoints and commits after a failed auth transaction.
+                if (
+                    not committed.in_nested_transaction()
+                    and committed.get_transaction() is transaction
+                ):
+                    publish()
+
         control_plane = ControlPlaneAuthenticator(
             client=client,
             account_repository=account_repository,
             server_settings_repository=SQLServerSettingsRepository(auth_session),
             server_id=settings.SERVER_ID,
             analytics=analytics,
+            after_commit=after_commit,
         )
     return AuthService(
         settings=settings,
