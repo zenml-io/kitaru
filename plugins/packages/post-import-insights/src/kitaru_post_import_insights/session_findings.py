@@ -72,7 +72,8 @@ HOLDS_PROBABILITY = 0.8
 # A passing counterexample must have probability below this bound on the check.
 COUNTEREXAMPLE_MAX_PROBABILITY = 0.5
 DECISIONS_CONCURRENCY = 16
-# The SDK honors Retry-After and otherwise backs off with jitter on 429s.
+# One failed decision aborts the run. The SDK honors Retry-After and
+# otherwise backs off with jitter on 429s, keeping the request in its slot.
 MAX_RETRIES = 2
 REQUEST_TIMEOUT_SECONDS = 300
 # One large tool payload must not crowd the other sessions out of the prompt.
@@ -495,7 +496,7 @@ async def _answer_checks(
 
 
 def _validate_decisions_concurrency(value: int) -> None:
-    """Reject invalid request limits before fetching sessions or calling a model."""
+    """Validate the concurrent Decisions request limit."""
     if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 32:
         raise ValueError("decisions_concurrency must be an integer between 1 and 32")
 

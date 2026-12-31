@@ -86,6 +86,7 @@ class OpenAIInsightGenerator:
         """
         credential = get_openai_credential(api_key)
         module = import_openai()
+        self._timeout = module.Timeout
         self._timeout_errors = (TimeoutError, module.APITimeoutError)
         self._client: Any = module.AsyncOpenAI(api_key=credential, max_retries=2)
 
@@ -189,7 +190,10 @@ class OpenAIInsightGenerator:
                 "text_format": output_type,
                 "max_output_tokens": max_output_tokens,
                 "store": False,
-                "timeout": timeout_seconds,
+                # A stalled connection should leave time for the SDK to retry.
+                "timeout": self._timeout(
+                    timeout_seconds, connect=min(5.0, timeout_seconds)
+                ),
             }
             if config.reasoning_effort is not None:
                 request["reasoning"] = {"effort": config.reasoning_effort}
