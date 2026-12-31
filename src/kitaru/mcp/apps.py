@@ -24,11 +24,9 @@ def _get_logo_data_uri() -> str:
 
 @cache
 def load_failure_matrix_html() -> str:
-    """Read the failure matrix view with the Kitaru wordmark inlined."""
-    return (
-        (files("kitaru.mcp") / "ui" / "failure_matrix.html")
-        .read_text(encoding="utf-8")
-        .replace("{{KITARU_LOGO}}", _get_logo_data_uri())
+    """Read the failure matrix view page."""
+    return (files("kitaru.mcp") / "ui" / "failure_matrix.html").read_text(
+        encoding="utf-8"
     )
 
 
@@ -77,7 +75,7 @@ class ViewSpec:
 
 
 # Every view inlines its scripts and styles, which the default MCP Apps content
-# security policy allows. The experiment view also declares the Google Fonts
+# security policy allows. Views built on mcp-kit also declare the Google Fonts
 # origin for the kit's brand fonts; without it the kit's fallback faces apply.
 # The session viewer mounts custom viewers it reads through a tool call, so they
 # run under the same policy: inline code only, no network.
@@ -88,6 +86,7 @@ _VIEW_SPECS = (
         "Transition failure matrix",
         "Heatmap of where sessions first go wrong.",
         load_failure_matrix_html,
+        ResourceCsp(resource_domains=["https://fonts.gstatic.com"]),
     ),
     ViewSpec(
         SESSION_VIEWER_URI,

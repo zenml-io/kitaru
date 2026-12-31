@@ -1,0 +1,1 @@
+- Rebuilt the `kitaru_failure_matrix` MCP App on the shared `mcp-kit` design system with Hashi tokens, `fonts.gstatic.com` CSP, responsive drawer drill-down, and host-argument forwarding.
