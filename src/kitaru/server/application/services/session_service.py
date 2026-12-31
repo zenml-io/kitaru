@@ -275,13 +275,20 @@ class SessionService:
             raise SessionAgentRequired()
         return agent_id, agent_version_id
 
-    async def get_session(self, session_id: uuid.UUID, actor: AuthContext) -> Session:
+    async def get_session(
+        self,
+        session_id: uuid.UUID,
+        *,
+        include_payloads: bool = True,
+        actor: AuthContext,
+    ) -> Session:
         """Get a session by id.
 
         A task principal reads a session it owns or holds a grant covering.
 
         Args:
             session_id: Id of the session.
+            include_payloads: Whether to read and resolve inputs and outputs.
             actor: Caller context.
 
         Raises:
@@ -292,11 +299,14 @@ class SessionService:
         Returns:
             Stored session.
         """
-        session = await self._repository.get(session_id, include_payloads=True)
-        await check_task_session_read(session, actor, self._repository)
-        await self._payload_store.resolve(
-            [p for p in (session.inputs, session.outputs) if p is not None]
+        session = await self._repository.get(
+            session_id, include_payloads=include_payloads
         )
+        await check_task_session_read(session, actor, self._repository)
+        if include_payloads:
+            await self._payload_store.resolve(
+                [p for p in (session.inputs, session.outputs) if p is not None]
+            )
         return session
 
     async def get_baseline_session(

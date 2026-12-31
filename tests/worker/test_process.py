@@ -264,12 +264,13 @@ def test_build_process_env_layers_and_strips_contract_variables(
     monkeypatch.setenv("KITARU_API_KEY", "worker-key")
     monkeypatch.setenv("SOME_INHERITED_VAR", "inherited")
     monkeypatch.setenv("KITARU_TASK_ID", "leaked-from-parent")
+    monkeypatch.setenv("KITARU_TASK_SESSION_PATH", "inherited-session")
 
     task_id = uuid.uuid4()
     env = build_process_env(
         task_id,
         run_env={"RUN_VAR": "run"},
-        extra_env={"KITARU_SESSION_NAME": "run-1"},
+        extra_env={"KITARU_SESSION_NAME": "run-1", "KITARU_TASK_SPEC_PATH": "other"},
         secret_env={"SECRET_VAR": "secret"},
         token="task-token",
     )
@@ -282,6 +283,8 @@ def test_build_process_env_layers_and_strips_contract_variables(
     assert env["KITARU_API_TOKEN"] == "task-token"
     assert env["KITARU_TASK_ID"] == str(task_id)
     assert "KITARU_API_KEY" not in env
+    assert "KITARU_TASK_SPEC_PATH" not in env
+    assert "KITARU_TASK_SESSION_PATH" not in env
 
 
 def test_build_process_env_drops_unset_inherited_variables(

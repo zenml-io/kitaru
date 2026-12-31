@@ -176,21 +176,25 @@ async def get_session(
     session_id: uuid.UUID,
     service: Annotated[SessionService, Depends(get_session_service)],
     actor: Annotated[AuthContext, Depends(authorize_with_task)],
+    include_payloads: bool = True,
 ) -> SessionDetailResponse:
     """Get a session by id.
 
-    Clients observe HTTP 200 on success and 404 when no session has this
-    id.
+    Clients observe HTTP 200 on success, 403 when a task token cannot read
+    the session, and 404 when no session has this id.
 
     Args:
         session_id: Id of the session.
         service: Session service.
         actor: Caller context.
+        include_payloads: Return inputs and outputs. Both are null when false.
 
     Returns:
         Stored session.
     """
-    session = await service.get_session(session_id, actor=actor)
+    session = await service.get_session(
+        session_id, include_payloads=include_payloads, actor=actor
+    )
     return session_to_detail_response(session)
 
 

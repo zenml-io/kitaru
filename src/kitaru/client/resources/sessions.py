@@ -101,11 +101,14 @@ class SessionsResource:
         )
         return SessionResponse.model_validate(response.json())
 
-    async def get(self, session_id: uuid.UUID) -> SessionDetailResponse:
+    async def get(
+        self, session_id: uuid.UUID, *, include_payloads: bool = True
+    ) -> SessionDetailResponse:
         """Get a session by id.
 
         Args:
             session_id: Id of the session.
+            include_payloads: Return inputs and outputs. Both are null when false.
 
         Raises:
             APIError: The request failed, including 404 for a missing
@@ -114,7 +117,11 @@ class SessionsResource:
         Returns:
             Stored session.
         """
-        response = await self._client.request("GET", f"/api/v1/sessions/{session_id}")
+        response = await self._client.request(
+            "GET",
+            f"/api/v1/sessions/{session_id}",
+            params=None if include_payloads else {"include_payloads": False},
+        )
         return SessionDetailResponse.model_validate(response.json())
 
     async def get_with_nodes(self, session_id: uuid.UUID) -> SessionWithNodesResponse:

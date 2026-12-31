@@ -28304,7 +28304,7 @@
         ]
       },
       "get": {
-        "description": "Get a session by id.\n\nClients observe HTTP 200 on success and 404 when no session has this\nid.\n\nArgs:\n    session_id: Id of the session.\n    service: Session service.\n    actor: Caller context.\n\nReturns:\n    Stored session.",
+        "description": "Get a session by id.\n\nClients observe HTTP 200 on success, 403 when a task token cannot read\nthe session, and 404 when no session has this id.\n\nArgs:\n    session_id: Id of the session.\n    service: Session service.\n    actor: Caller context.\n    include_payloads: Return inputs and outputs. Both are null when false.\n\nReturns:\n    Stored session.",
         "operationId": "get_session_api_v1_sessions__session_id__get",
         "parameters": [
           {
@@ -28315,6 +28315,16 @@
               "format": "uuid",
               "title": "Session Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_payloads",
+            "required": false,
+            "schema": {
+              "default": true,
+              "title": "Include Payloads",
+              "type": "boolean"
             }
           }
         ],

@@ -3243,13 +3243,14 @@ export interface paths {
          * Get Session
          * @description Get a session by id.
          *
-         *     Clients observe HTTP 200 on success and 404 when no session has this
-         *     id.
+         *     Clients observe HTTP 200 on success, 403 when a task token cannot read
+         *     the session, and 404 when no session has this id.
          *
          *     Args:
          *         session_id: Id of the session.
          *         service: Session service.
          *         actor: Caller context.
+         *         include_payloads: Return inputs and outputs. Both are null when false.
          *
          *     Returns:
          *         Stored session.
@@ -21464,7 +21465,9 @@ export interface operations {
     };
     get_session_api_v1_sessions__session_id__get: {
         parameters: {
-            query?: never;
+            query?: {
+                include_payloads?: boolean;
+            };
             header?: never;
             path: {
                 session_id: string;

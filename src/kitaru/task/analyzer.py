@@ -25,7 +25,7 @@ from kitaru.api_models.v1.session import SessionListParams
 from kitaru.api_models.v1.task import AnalysisTaskDetails, ScriptPluginSpec
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.task.plugins import PluginLoadError, load_plugin_entrypoint, load_source_ref
-from kitaru.task.task_io import get_required_env, write_task_result
+from kitaru.task.task_io import get_required_env, read_task_spec, write_task_result
 
 __all__ = [
     "AnalysisError",
@@ -141,7 +141,7 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
         AnalysisError: The task is not an analyzer task, the plugin fails to
             load, or the analyzer invocation fails validation.
     """
-    spec = await client.tasks.get_spec(uuid.UUID(task_id))
+    spec = await read_task_spec(client, task_id)
     details = spec.details
     if not isinstance(details, AnalysisTaskDetails):
         raise AnalysisError(f"Task {task_id} is not an analyzer task")

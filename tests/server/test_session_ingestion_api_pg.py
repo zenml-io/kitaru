@@ -98,6 +98,35 @@ async def test_ingest_retry_preserves_successful_duplicate(
     assert full["nodes"][0]["outputs"] != "replacement"
 
 
+async def test_metadata_read_tracks_node_replacement_without_hydrating_payloads(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A payload-only upsert must invalidate cached sessions even at equal totals."""
+    agent = (await client.post("/api/v1/agents", json={"name": "revisions"})).json()
+    body = _body(agent["id"], 1)
+    created = (await client.post("/api/v1/sessions/ingest", json=body)).json()
+    path = f"/api/v1/sessions/{created['id']}"
+    before = (await client.get(f"{path}/full")).json()["session"]
+    body["nodes"][0]["outputs"] = "new output" * 20
+    response = await client.post(f"{path}/nodes", json={"nodes": body["nodes"]})
+    assert response.status_code == 200
+
+    async def reject_hydration(*args: object) -> None:
+        pytest.fail("A metadata read tried to resolve payloads")
+
+    monkeypatch.setattr(
+        "kitaru.server.application.payload_store.PayloadStore.resolve", reject_hydration
+    )
+    after = (await client.get(path, params={"include_payloads": False})).json()
+    assert after["updated"] != before["updated"]
+    assert after == {
+        **before,
+        "inputs": None,
+        "outputs": None,
+        "updated": after["updated"],
+    }
+
+
 async def test_ingest_late_node_failure_rolls_back_before_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

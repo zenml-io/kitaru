@@ -13,10 +13,11 @@
 #  permissions and limitations under the License.
 """Shared runtime dependencies for task execution."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.worker.blob_cache import BlobCache
+from kitaru.worker.session_cache import SessionCache
 
 
 @dataclass
@@ -26,3 +27,4 @@ class ExecutionContext:
     client: KitaruAPIClient
     blob_cache: BlobCache
     payload_cache: BlobCache
+    session_cache: SessionCache = field(default_factory=SessionCache)

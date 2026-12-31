@@ -60,6 +60,8 @@ _CONTRACT_ENV_VARIABLES = frozenset(
         "KITARU_REPLAY_ID",
         "KITARU_TASK_PLUGIN_PATH",
         "KITARU_TASK_PAYLOAD_PATH",
+        "KITARU_TASK_SPEC_PATH",
+        "KITARU_TASK_SESSION_PATH",
         "KITARU_TASK_RESULT_PATH",
         "KITARU_CREDENTIALS_PATH",
     }
@@ -137,7 +139,7 @@ class TaskProcess(NamedTuple):
     command: str | list[str]
     working_dir: str | None
     env: dict[str, str]
-    timeout_seconds: int
+    timeout_seconds: float
 
 
 class ProcessResult(NamedTuple):

@@ -1,0 +1,1 @@
+- Workers reuse unchanged sessions across evaluators and pass claimed task details to evaluator, analyzer, and importer processes without fetching the task specification again.
