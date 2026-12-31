@@ -307,6 +307,33 @@ async def list_session_nodes(
     )
 
 
+@router.get("/{session_id}/nodes/{node_id}", responses=error_responses(403, 404))
+async def get_session_node(
+    session_id: uuid.UUID,
+    node_id: uuid.UUID,
+    service: Annotated[SessionNodeService, Depends(get_session_node_service)],
+    actor: Annotated[AuthContext, Depends(authorize_with_task)],
+    include_payloads: bool = False,
+) -> SessionNodeResponse:
+    """Get a single node of a session.
+
+    Clients observe HTTP 200 on success, 403 when a task cannot read the
+    session, and 404 when the node does not exist in this session.
+
+    Args:
+        session_id: Id of the owning session.
+        node_id: Id of the node.
+        service: Session node service.
+        actor: Caller context.
+        include_payloads: Whether to include inputs, outputs, and attributes.
+
+    Returns:
+        The requested session node.
+    """
+    node = await service.get_node(session_id, node_id, include_payloads, actor=actor)
+    return session_node_to_response(node, include_payloads=include_payloads)
+
+
 @router.get("/{session_id}/full", responses=error_responses(404))
 async def get_session_with_nodes(
     session_id: uuid.UUID,

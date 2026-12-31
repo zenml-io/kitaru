@@ -17,6 +17,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -677,6 +678,41 @@ def _service_with_threshold(
         payload_store=fakes.store,
     )
     return service, fakes.blob_repository, fakes.blob_data_store
+
+
+async def test_get_node_checks_task_access_before_hydrating_only_that_node(
+    service: SessionNodeService,
+    payload_store: PayloadStore,
+    session_id: uuid.UUID,
+) -> None:
+    """Resolve payloads only after checking the grant for the requested session."""
+    _, target = await service.ingest_nodes(
+        session_id,
+        [
+            _llm_node("other", outputs="unrelated"),
+            _llm_node("target", outputs="chosen"),
+        ],
+        actor=ACTOR,
+    )
+    granted = _task_principal(uuid.uuid4(), granted_session_id=session_id)
+    with patch.object(payload_store, "resolve", wraps=payload_store.resolve) as reads:
+        with pytest.raises(SessionAccessDenied):
+            await service.get_node(
+                session_id,
+                target.id,
+                include_payloads=True,
+                actor=_task_principal(uuid.uuid4()),
+            )
+        lean = await service.get_node(
+            session_id, target.id, include_payloads=False, actor=granted
+        )
+        assert lean.outputs is None
+        reads.assert_not_awaited()
+        full = await service.get_node(
+            session_id, target.id, include_payloads=True, actor=granted
+        )
+        assert full.outputs is not None and full.outputs.value == "chosen"
+        reads.assert_awaited_once_with([full.outputs])
 
 
 async def test_ingest_offloads_over_threshold_payloads(

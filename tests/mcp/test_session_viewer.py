@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import patch
 
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
@@ -44,7 +45,7 @@ from kitaru.api_models.v1.session import (
     SessionStatus,
 )
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType, SessionNodeResponse
-from kitaru.client.exceptions import APIError
+from kitaru.client.exceptions import APIError, NotFoundError
 from kitaru.mcp.apps import SESSION_VIEWER_URI, load_session_viewer_html
 from kitaru.mcp.server import create_server
 from kitaru.mcp.settings import CapabilityMode, MCPSettings
@@ -98,13 +99,29 @@ class _Sessions:
         self, session: SessionDetailResponse, nodes: list[SessionNodeResponse]
     ) -> None:
         self.session, self.nodes = session, nodes
+        self.node_reads: list[tuple[uuid.UUID, uuid.UUID, bool]] = []
+        self.list_calls = 0
 
     async def get(self, session_id: uuid.UUID) -> SessionDetailResponse:
         return self.session
 
+    async def get_node(
+        self,
+        session_id: uuid.UUID,
+        node_id: uuid.UUID,
+        *,
+        include_payloads: bool = False,
+    ) -> SessionNodeResponse:
+        self.node_reads.append((session_id, node_id, include_payloads))
+        for node in self.nodes:
+            if node.id == node_id and node.session_id == session_id:
+                return node
+        raise NotFoundError(404, "Missing node", code="session_node_not_found")
+
     async def list_nodes(
         self, session_id: uuid.UUID, params: Any = None
     ) -> Page[SessionNodeResponse]:
+        self.list_calls += 1
         return Page[SessionNodeResponse](items=self.nodes, next_cursor=None)
 
     async def iter_nodes(
@@ -575,6 +592,47 @@ async def test_a_matching_span_is_saved_as_selected() -> None:
     assert request.selector.span == AnnotationSpan(start=start, end=start + 9)
     assert request.value == "Wrong antibiotic."
     assert client.annotations.keys == ["key-1"]
+    assert client.sessions.node_reads == [(client.session_id, client.node_id, True)]
+    assert client.sessions.list_calls == 0
+
+
+async def test_missing_node_rejects_a_note_without_scanning_pages() -> None:
+    client = _Client()
+    client.sessions.nodes.clear()
+    envelope = await _note(client, (0, 1), "x")
+
+    assert envelope["error"]["code"] == "invalid_arguments"
+    assert client.annotations.created == []
+    assert client.sessions.list_calls == 0
+
+
+async def test_missing_blob_does_not_report_a_missing_node() -> None:
+    client = _Client()
+    server, context = _context(client)
+    with patch.object(
+        client.sessions, "get_node", side_effect=NotFoundError(404, "Missing blob")
+    ):
+        envelope = await _note(client, (0, 1), "x")
+        answer = await _call(
+            server,
+            context,
+            "kitaru_viewer_write",
+            {
+                "operation": "answer",
+                "investigation_id": str(client.investigation_id),
+                "investigation_session_id": str(client.links[0].id),
+                "question_key": "observation",
+                "text": "Wrong strand.",
+                "selector": {
+                    "node_id": str(client.node_id),
+                    "path": "/outputs/content",
+                },
+            },
+        )
+
+    assert envelope["error"]["code"] == "not_found"
+    assert answer["error"]["code"] == "not_found"
+    assert client.annotations.created == []
 
 
 async def test_a_span_counted_in_reformatted_text_moves_to_where_the_quote_is() -> None:
@@ -669,8 +727,13 @@ async def test_an_answer_must_belong_to_the_named_investigation() -> None:
     )
 
 
-async def test_an_answer_whose_highlight_no_longer_resolves_is_still_saved() -> None:
+@pytest.mark.parametrize("missing_node", [True, False])
+async def test_an_answer_whose_highlight_no_longer_resolves_is_still_saved(
+    missing_node: bool,
+) -> None:
     client = _Client()
+    if missing_node:
+        client.sessions.nodes.clear()
     server, context = _context(client)
 
     envelope = await _call(
@@ -690,6 +753,8 @@ async def test_an_answer_whose_highlight_no_longer_resolves_is_still_saved() -> 
     assert envelope["ok"] is True
     assert client.annotations.created[0].selector is None
     assert "saved without one" in envelope["warnings"][0]
+    assert client.sessions.node_reads == [(client.session_id, client.node_id, True)]
+    assert client.sessions.list_calls == 0
 
 
 async def test_a_span_after_an_emoji_counts_utf16_units_like_the_browser() -> None:

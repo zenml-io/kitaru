@@ -25,7 +25,7 @@ from kitaru.server.application.models.session_node import SessionNodeFilter
 from kitaru.server.application.pagination import decode_cursor, encode_cursor
 from kitaru.server.base import ListFilter
 from kitaru.server.domain.session import SessionUsage
-from kitaru.server.domain.session_node import SessionNode
+from kitaru.server.domain.session_node import SessionNode, SessionNodeNotFound
 from kitaru_test_support.common import (
     ListItemT,
     _evaluate_filter_expression,
@@ -182,6 +182,19 @@ class FakeSessionNodeRepository:
         self._nodes: dict[uuid.UUID, SessionNode] = {}
         self._sessions = sessions
         self._cohort_versions = cohort_versions
+
+    async def get(
+        self, session_id: uuid.UUID, node_id: uuid.UUID, include_payloads: bool
+    ) -> SessionNode:
+        """Load one node within its session, optionally with its payloads."""
+        node = self._nodes.get(node_id)
+        if node is None or node.session_id != session_id:
+            raise SessionNodeNotFound(session_id, node_id)
+        if include_payloads:
+            return node.model_copy(deep=True)
+        return node.model_copy(
+            update={"inputs": None, "outputs": None, "attributes": None}
+        )
 
     async def get_usage(self, session_id: uuid.UUID) -> SessionUsage:
         """Sum recorded usage, preserving incomplete LLM measurements.

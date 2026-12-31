@@ -116,6 +116,7 @@ from kitaru.server.domain.base import (
     ValidationError,
 )
 from kitaru.server.domain.session import DuplicateSessionExternalId
+from kitaru.server.domain.session_node import SessionNodeNotFound
 from kitaru.server.ephemeral_worker_settings import EphemeralWorkerBackend
 from kitaru.server.utils import replace_non_finite_floats
 
@@ -131,8 +132,8 @@ def _register_domain_exception_handlers(app: FastAPI) -> None:
     409 for ``ConflictError``, 413 for ``PayloadTooLargeError``, 422 for
     ``ValidationError``, 426 for ``UpgradeRequiredError``, 503 for
     ``QueryTimeoutError``, and 500 for other ``DomainError`` subclasses. Each
-    body contains ``detail``. Duplicate session external IDs also include the
-    ``duplicate_session_external_id`` error code.
+    body contains ``detail``. Duplicate session external IDs and missing
+    session nodes also carry machine-readable error codes.
 
     Args:
         app: FastAPI application that will serve the v1 API.
@@ -146,7 +147,10 @@ def _register_domain_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(NotFoundError)
     async def not_found(request: Request, exc: NotFoundError) -> JSONResponse:
         _ = request
-        return JSONResponse(status_code=404, content={"detail": str(exc)})
+        content = {"detail": str(exc)}
+        if isinstance(exc, SessionNodeNotFound):
+            content["code"] = "session_node_not_found"
+        return JSONResponse(status_code=404, content=content)
 
     @app.exception_handler(ConflictError)
     async def conflict(request: Request, exc: ConflictError) -> JSONResponse:

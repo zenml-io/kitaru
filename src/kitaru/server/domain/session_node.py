@@ -22,10 +22,18 @@ from pydantic import Field
 
 from kitaru.api_models.v1.session import TokenUsage
 from kitaru.api_models.v1.session_node import NodeLink, NodeStatus, NodeType
-from kitaru.server.domain.base import DomainModel
+from kitaru.server.domain.base import DomainModel, NotFoundError
 from kitaru.server.domain.ids import uuid7
 from kitaru.server.domain.payload import Payload
 from kitaru.server.domain.session import SessionRollups
+
+
+class SessionNodeNotFound(NotFoundError):
+    """Raised when a node does not belong to the requested session."""
+
+    def __init__(self, session_id: uuid.UUID, node_id: uuid.UUID) -> None:
+        """Identify the missing node within the requested session."""
+        super().__init__(f"Node {node_id} was not found in session {session_id}")
 
 
 class SessionNode(DomainModel):
