@@ -40,7 +40,6 @@ def load_session_viewer_html() -> str:
     return (
         (ui / "session_viewer.html")
         .read_text(encoding="utf-8")
-        .replace("{{KITARU_LOGO}}", _get_logo_data_uri())
         .replace("/*{{KITARU_VIEWER_RUNTIME}}*/", runtime)
     )
 
@@ -96,6 +95,7 @@ _VIEW_SPECS = (
         "Shows one session in a built-in or custom trace viewer and saves the "
         "reviewer's notes and answers to Kitaru.",
         load_session_viewer_html,
+        ResourceCsp(resource_domains=["https://fonts.gstatic.com"]),
     ),
     ViewSpec(
         EXPERIMENT_VIEW_URI,
