@@ -555,7 +555,8 @@ async def test_the_view_declares_the_font_origin_for_hosts() -> None:
     font_csp = {"ui": {"csp": {"resourceDomains": ["https://fonts.gstatic.com"]}}}
     assert resources[EXPERIMENT_VIEW_URI].meta == font_csp
     assert content.meta == font_csp
-    assert resources[FAILURE_MATRIX_URI].meta is None
+    assert resources[FAILURE_MATRIX_URI].meta == font_csp
+    assert resources[SESSION_VIEWER_URI].meta is None
 
 
 def test_both_tools_are_read_only() -> None:
