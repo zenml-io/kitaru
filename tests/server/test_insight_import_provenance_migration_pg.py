@@ -36,7 +36,6 @@ from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent import Agent
 from kitaru.server.domain.job import Job
 from kitaru.server.domain.plugin import (
-    PackagePluginSource,
     Plugin,
     PluginKind,
 )
@@ -63,21 +62,26 @@ async def test_upgrade_backfills_imports_and_downgrade_preserves_insights() -> N
             agent = await SQLAgentRepository(session).create(
                 Agent(owner_id=owner.id, name="assistant")
             )
-            plugins = SQLPluginRepository(session)
-            plugin = await plugins.create(
-                Plugin(
-                    owner_id=owner.id,
-                    kind=PluginKind.ANALYZER,
-                    name="trends",
-                )
-            )
-            version = await plugins.create_version(
-                plugin.id,
-                PackagePluginSource(
-                    requirement="kitaru-analyzer==1.0.0",
-                    entrypoint="pkg:analyze",
+            # Seed the plugin and version without newer ORM columns such as
+            # current_version and spec, which were added after this migration.
+            plugin = Plugin(owner_id=owner.id, kind=PluginKind.ANALYZER, name="trends")
+            await session.execute(
+                text(
+                    "INSERT INTO plugin (id, owner_id, kind, name, metadata, "
+                    "latest_version, created, updated) VALUES (:id, :owner_id, "
+                    "'analyzer', 'trends', '{}', 1, now(), now())"
                 ),
-                display_version=None,
+                {"id": plugin.id, "owner_id": owner.id},
+            )
+            version_id = uuid.uuid4()
+            await session.execute(
+                text(
+                    "INSERT INTO plugin_version (id, plugin_id, version, type, "
+                    "requirement, entrypoint, created, updated) VALUES "
+                    "(:id, :plugin_id, 1, 'package', 'kitaru-analyzer==1.0.0', "
+                    "'pkg:analyze', now(), now())"
+                ),
+                {"id": version_id, "plugin_id": plugin.id},
             )
             import_id = uuid.uuid4()
             # Seed the historical schema without newer ORM columns such as
@@ -112,7 +116,7 @@ async def test_upgrade_backfills_imports_and_downgrade_preserves_insights() -> N
                     {
                         "id": task_id,
                         "job_id": job.id,
-                        "version_id": version.id,
+                        "version_id": version_id,
                         "import_id": task_import_id,
                         "agent_id": agent.id,
                     },
@@ -133,7 +137,7 @@ async def test_upgrade_backfills_imports_and_downgrade_preserves_insights() -> N
                         "id": insight_id,
                         "owner_id": owner.id,
                         "agent_id": agent.id,
-                        "version_id": version.id if task_id else None,
+                        "version_id": version_id if task_id else None,
                         "task_id": task_id,
                         "data": json.dumps({"type": "text", "content": "Finding"}),
                     },

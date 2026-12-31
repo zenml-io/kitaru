@@ -1,0 +1,1 @@
+- Added `GET /api/v1/ui/evaluators/{evaluator_id}/calibration-sessions`, which lists the finished sessions a person can label for an evaluator, newest first, with each session's set, label status, and the current version's pass or fail verdict, filters for verdict, tag, and labeled, and counts over every matching session.

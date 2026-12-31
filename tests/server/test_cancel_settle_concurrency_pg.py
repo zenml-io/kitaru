@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 
 from conftest import db_settings, lifespan_client
+from kitaru_test_support import OPEN_EVALUATOR_SPEC_JSON
 
 AGENT_SCOPE = {"claims": [{"kind": "agent"}]}
 EVALUATOR_SCOPE = {"claims": [{"kind": "evaluator"}]}
@@ -108,7 +109,8 @@ async def _register_evaluator(client: httpx.AsyncClient) -> str:
     await client.post(
         f"/api/v1/evaluators/{evaluator['id']}/versions",
         json={
-            "source": {"type": "script", "blob_id": blob["id"], "entrypoint": "score"}
+            "spec": OPEN_EVALUATOR_SPEC_JSON,
+            "source": {"type": "script", "blob_id": blob["id"], "entrypoint": "score"},
         },
     )
     return name

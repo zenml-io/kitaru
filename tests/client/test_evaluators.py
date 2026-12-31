@@ -22,6 +22,7 @@ from conftest import asgi_api_client
 from kitaru.api_models.v1.agent import AgentCreateRequest
 from kitaru.api_models.v1.evaluator import (
     EvaluatorCreateRequest,
+    EvaluatorDraftCreateRequest,
     EvaluatorUpdateRequest,
     EvaluatorVersionCreateRequest,
     EvaluatorVersionUpdateRequest,
@@ -42,6 +43,7 @@ from kitaru.server.application.services.plugin_service import PluginService
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.plugin import PluginKind
 from kitaru_test_support import (
+    OPEN_EVALUATOR_SPEC,
     FakeAgentRepository,
     FakeBlobRepository,
     FakePluginRepository,
@@ -162,6 +164,7 @@ async def test_create_and_get_version(api_client: KitaruAPIClient) -> None:
     version = await api_client.evaluators.create_version(
         created.id,
         EvaluatorVersionCreateRequest(
+            spec=OPEN_EVALUATOR_SPEC,
             source=PackagePluginSource(
                 requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"
             ),
@@ -181,9 +184,10 @@ async def test_list_and_iter_versions(api_client: KitaruAPIClient) -> None:
         EvaluatorCreateRequest(name="accuracy")
     )
     request = EvaluatorVersionCreateRequest(
+        spec=OPEN_EVALUATOR_SPEC,
         source=PackagePluginSource(
             requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"
-        )
+        ),
     )
     await api_client.evaluators.create_version(created.id, request)
     await api_client.evaluators.create_version(created.id, request)
@@ -205,6 +209,7 @@ async def test_update_version(api_client: KitaruAPIClient) -> None:
     version = await api_client.evaluators.create_version(
         created.id,
         EvaluatorVersionCreateRequest(
+            spec=OPEN_EVALUATOR_SPEC,
             source=PackagePluginSource(
                 requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"
             ),
@@ -217,3 +222,88 @@ async def test_update_version(api_client: KitaruAPIClient) -> None:
         EvaluatorVersionUpdateRequest(display_version="v1.0.1"),
     )
     assert updated.display_version == "v1.0.1"
+
+
+async def test_create_version_calibrated_from(api_client: KitaruAPIClient) -> None:
+    """Send and read back the version a calibrated version was made from."""
+    created = await api_client.evaluators.create(
+        EvaluatorCreateRequest(name="accuracy")
+    )
+    request = EvaluatorVersionCreateRequest(
+        spec=OPEN_EVALUATOR_SPEC,
+        source=PackagePluginSource(
+            requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"
+        ),
+    )
+    await api_client.evaluators.create_version(created.id, request)
+    calibrated = await api_client.evaluators.create_version(
+        created.id, request.model_copy(update={"calibrated_from": 1})
+    )
+    assert calibrated.calibrated_from == 1
+    loaded = await api_client.evaluators.get_version(created.id, 2)
+    assert loaded.calibrated_from == 1
+
+    with pytest.raises(APIError) as error:
+        await api_client.evaluators.create_version(
+            created.id, request.model_copy(update={"calibrated_from": 7})
+        )
+    assert error.value.status_code == 422
+
+
+async def test_draft_round_trip(api_client: KitaruAPIClient) -> None:
+    """Create, edit, and decide on a draft; @latest stays on the current version."""
+    created = await api_client.evaluators.create(
+        EvaluatorCreateRequest(name="accuracy")
+    )
+    source = PackagePluginSource(
+        requirement="kitaru-scorer==1.0.0", entrypoint="pkg:score"
+    )
+    await api_client.evaluators.create_version(
+        created.id,
+        EvaluatorVersionCreateRequest(spec=OPEN_EVALUATOR_SPEC, source=source),
+    )
+
+    draft = await api_client.evaluators.create_draft(
+        created.id, EvaluatorDraftCreateRequest(calibrated_from=1)
+    )
+    assert (draft.version, draft.state, draft.calibrated_from) == (2, "writing", 1)
+    edited = await api_client.evaluators.update_version(
+        created.id,
+        2,
+        EvaluatorVersionUpdateRequest(
+            source=source.model_copy(update={"requirement": "kitaru-scorer==2.0.0"})
+        ),
+    )
+    assert isinstance(edited.source, PackagePluginSource)
+    assert edited.source.requirement == "kitaru-scorer==2.0.0"
+    ready = await api_client.evaluators.mark_version_ready(created.id, 2)
+    assert ready.state == "draft"
+
+    latest = await api_client.evaluators.resolve_version("accuracy@latest")
+    assert latest.version == 1
+
+    with pytest.raises(APIError) as error:
+        await api_client.evaluators.accept_version(created.id, 2)
+    assert error.value.status_code == 409
+    with pytest.raises(APIError) as error:
+        await api_client.evaluators.reject_version(created.id, 2)
+    assert error.value.status_code == 409
+    discarded = await api_client.evaluators.discard_version(created.id, 2)
+    assert discarded.state == "discarded"
+
+    accepted = await api_client.evaluators.accept_version(created.id, 1)
+    assert accepted.state == "accepted"
+
+    await api_client.evaluators.create_version(
+        created.id,
+        EvaluatorVersionCreateRequest(spec=OPEN_EVALUATOR_SPEC, source=source),
+    )
+    with pytest.raises(APIError) as error:
+        await api_client.evaluators.accept_version(created.id, 1)
+    assert error.value.status_code == 409
+    assert "rollback=true" in str(error.value)
+    rolled_back = await api_client.evaluators.accept_version(
+        created.id, 1, rollback=True
+    )
+    assert rolled_back.state == "accepted"
+    assert (await api_client.evaluators.get(created.id)).current_version == 1

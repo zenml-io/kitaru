@@ -67,6 +67,11 @@ class MCPSettings(BaseModel):
     # copy, which the restart that rotates the key has already dropped.
     previous_label_keys: tuple[Annotated[SecretStr, Field(min_length=32)], ...] = ()
 
+    @property
+    def can_write(self) -> bool:
+        """Whether the server offers tools that change Kitaru."""
+        return self.mode.rank >= CapabilityMode.STANDARD.rank
+
     @field_validator("server_url")
     @classmethod
     def _reject_blank_target(cls, value: str | None) -> str | None:

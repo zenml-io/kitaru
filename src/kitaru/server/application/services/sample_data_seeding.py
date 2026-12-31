@@ -376,6 +376,7 @@ class SampleDataSeeder:
             ScriptPluginSource(blob_id=blob.id, entrypoint=EVALUATOR_ENTRYPOINT),
             data.evaluator.display_version,
             actor,
+            spec=data.evaluator.spec,
         )
         await self._experiments.create_experiment(
             ExperimentCreate(

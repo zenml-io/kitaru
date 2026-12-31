@@ -269,6 +269,7 @@ def test_client_registers_every_resource() -> None:
         "info",
         "jobs",
         "replays",
+        "root_causes",
         "secrets",
         "session_runs",
         "sessions",

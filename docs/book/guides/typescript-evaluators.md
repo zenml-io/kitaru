@@ -135,7 +135,21 @@ The worker must have the Python Kitaru package, Node executable, artifact, and r
 
 ## Register and run
 
-Register the Python wrapper using the ordinary evaluator CLI:
+Register the Python wrapper using the ordinary evaluator CLI. Declare the results the TypeScript code returns in a top-level `SPEC` literal in the wrapper, as described in [Declare the results](write-an-evaluator.md). A native Mastra scorer becomes a float result named after its key in the `scorers` record:
+
+```python
+SPEC = {
+    "results": [
+        {
+            "name": "conversation_evidence",
+            "types": ["float"],
+            "verdict": "never",
+            "method": "code",
+            "description": "1 when the final answer follows the evidence chain.",
+        }
+    ]
+}
+```
 
 ```bash
 kitaru evaluator register conversation-quality \

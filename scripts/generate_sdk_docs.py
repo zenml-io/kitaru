@@ -219,7 +219,7 @@ PUBLIC_API: dict[str, ModuleSpec] = {
         ),
     ),
     "kitaru.api_models.v1.plugin": ModuleSpec(
-        symbols=frozenset({"EvaluatorConfig", "AnalyzerConfig"}),
+        symbols=frozenset({"EvaluatorConfig", "AnalyzerConfig", "PluginVersionState"}),
     ),
     "kitaru.api_models.v1.job": ModuleSpec(
         symbols=frozenset(
@@ -290,6 +290,44 @@ PUBLIC_API: dict[str, ModuleSpec] = {
             }
         ),
     ),
+    "kitaru.api_models.v1.evaluator_expectation": ModuleSpec(
+        symbols=frozenset(
+            {
+                "ExpectationAgreement",
+                "ExpectationStatus",
+                "ExpectationSource",
+                "ExpectationSplit",
+                "ExpectationChange",
+                "EvaluatorExpectationConfirmRequest",
+                "EvaluatorExpectationCreateRequest",
+                "EvaluatorExpectationUpdateRequest",
+                "EvaluatorExpectationListParams",
+                "EvaluatorExpectationResponse",
+                "EvaluatorCalibrationCreateRequest",
+                "EvaluatorCalibrationChanges",
+                "EvaluatorCalibrationLabelCount",
+                "EvaluatorCalibrationLabelMetric",
+                "EvaluatorCalibrationResponse",
+                "EvaluatorCalibrationRow",
+                "EvaluatorCalibrationRunResponse",
+                "EvaluatorCalibrationSplitSummary",
+                "EvaluatorCalibrationSummary",
+                "EvaluatorCalibrationVersionSplitSummary",
+                "EvaluatorCalibrationVersionSummary",
+                "CalibrationDifference",
+                "CalibrationExpectedResult",
+                "CalibrationLabelChangeCounts",
+                "CalibrationLabelChangeKind",
+                "CalibrationLabelChangeResponse",
+                "CalibrationLabelChangesResponse",
+                "CalibrationRunListParams",
+                "CalibrationRunResponse",
+                "CalibrationRunStatus",
+                "EvaluatorCalibrationRootCauseRef",
+                "EvaluatorCalibrationRootCauseSummary",
+            }
+        ),
+    ),
     "kitaru.api_models.v1.evaluator": ModuleSpec(
         symbols=frozenset(
             {
@@ -300,6 +338,10 @@ PUBLIC_API: dict[str, ModuleSpec] = {
                 "EvaluatorVersionCreateRequest",
                 "EvaluatorVersionUpdateRequest",
                 "EvaluatorVersionResponse",
+                "EvaluatorChangeRequest",
+                "EvaluatorDraftCreateRequest",
+                "EvaluatorVersionAcceptRequest",
+                "EvaluatorVersionDecisionRequest",
             }
         ),
     ),

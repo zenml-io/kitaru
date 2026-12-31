@@ -18,9 +18,11 @@ import uuid
 
 from pydantic import BaseModel, Field, SecretStr
 
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec, EvaluatorSpecOrigin
 from kitaru.base import FrozenModel
 from kitaru.server.adapters.auth.passwords import BcryptPasswordHasher
 from kitaru.server.adapters.permissions.admin_flag import AdminFlagPermissionProvider
+from kitaru.server.api.default_evaluator_specs import DEFAULT_EVALUATOR_SPECS
 from kitaru.server.application.interfaces.account_repository import AccountRepository
 from kitaru.server.application.interfaces.plugin_repository import PluginRepository
 from kitaru.server.application.interfaces.server_settings_repository import (
@@ -37,6 +39,7 @@ from kitaru.server.domain.plugin import (
     Plugin,
     PluginKind,
     PluginNotFound,
+    PluginVersion,
 )
 
 logger = logging.getLogger(__name__)
@@ -457,9 +460,11 @@ async def register_default_plugins(repository: PluginRepository) -> None:
             requirement=definition.requirement,
             entrypoint=definition.entrypoint,
         )
+        spec = DEFAULT_EVALUATOR_SPECS.get(definition.name)
         if plugin.latest_version:
             latest = await repository.get_version(plugin.id, plugin.latest_version)
             if latest.source == source:
+                await _sync_default_spec(repository, latest, spec)
                 logger.debug("Default plugin %s is already current.", definition.name)
                 continue
         try:
@@ -467,7 +472,31 @@ async def register_default_plugins(repository: PluginRepository) -> None:
                 plugin.id,
                 source,
                 definition.display_version,
+                spec=spec,
             )
             logger.info("Created a new version for default plugin %s.", definition.name)
         except DuplicatePluginVersion:
             continue
+
+
+async def _sync_default_spec(
+    repository: PluginRepository, version: PluginVersion, spec: EvaluatorSpec | None
+) -> None:
+    """Replace the spec of a current default version when it has changed.
+
+    A built-in version created before specs existed carries an inferred spec
+    from the migration; its declared spec replaces it in place because the
+    package and therefore the results are unchanged.
+
+    Args:
+        repository: Plugin repository.
+        version: Latest version of the default plugin.
+        spec: Declared spec of the default plugin, None for non-evaluators.
+    """
+    if spec is None:
+        return
+    if version.spec == spec and version.spec_origin is EvaluatorSpecOrigin.DECLARED:
+        return
+    version.update_spec(spec)
+    await repository.update_version(version)
+    logger.info("Updated the spec of default plugin version %s.", version.id)

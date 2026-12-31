@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 
 from conftest import db_settings, lifespan_client
+from kitaru_test_support import OPEN_EVALUATOR_SPEC_JSON
 
 WORKER_RUNTIME = {"platform": "bare"}
 WORKER_SCOPE = {"claims": [{"kind": "agent"}]}
@@ -82,7 +83,8 @@ async def _evaluator(client: httpx.AsyncClient) -> None:
     response = await client.post(
         f"/api/v1/evaluators/{evaluator['id']}/versions",
         json={
-            "source": {"type": "script", "blob_id": blob["id"], "entrypoint": "score"}
+            "spec": OPEN_EVALUATOR_SPEC_JSON,
+            "source": {"type": "script", "blob_id": blob["id"], "entrypoint": "score"},
         },
     )
     assert response.status_code == 201, response.text

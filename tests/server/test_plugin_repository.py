@@ -250,6 +250,27 @@ async def test_create_version_numbers_sequentially_and_bumps_latest(
     assert reloaded.latest_version == 2
 
 
+async def test_create_version_round_trips_calibrated_from(setup: Setup) -> None:
+    """Store and reload the version a calibrated version was made from."""
+    repository, owner_id = setup
+    plugin = await repository.create(_plugin(owner_id))
+    first = await repository.create_version(plugin.id, SOURCE_V1, display_version=None)
+    second = await repository.create_version(
+        plugin.id, SOURCE_V2, display_version=None, calibrated_from=1
+    )
+    assert first.calibrated_from is None
+    assert second.calibrated_from == 1
+    loaded = await repository.get_version(plugin.id, 2)
+    assert loaded == second
+    versions, _ = await repository.query_versions(
+        PluginVersionFilter(plugin_id=plugin.id)
+    )
+    assert {version.version: version.calibrated_from for version in versions} == {
+        1: None,
+        2: 1,
+    }
+
+
 async def test_create_version_plugin_not_found(setup: Setup) -> None:
     """Raise for an unknown plugin id."""
     repository, _ = setup

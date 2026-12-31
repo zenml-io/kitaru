@@ -1,0 +1,1 @@
+- Added an optional Markdown `description` to evaluator, importer, and analyzer versions, saying what changed in that version. Set it when registering with `--version-description`, and change or clear it later with `kitaru evaluator|importer|analyzer version update PARENT@VERSION --description TEXT` or `--clear-description`, or by patching the version.

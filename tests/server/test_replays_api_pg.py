@@ -22,6 +22,7 @@ import pytest
 
 from conftest import db_settings, lifespan_client
 from kitaru.cache_keys import compute_tool_cache_key
+from kitaru_test_support import OPEN_EVALUATOR_SPEC_JSON
 
 RUNTIME = {"platform": "bare"}
 SCOPE = {"claims": [{"kind": "agent"}, {"kind": "evaluator"}, {"kind": "importer"}]}
@@ -77,7 +78,8 @@ async def _register_evaluator(
     await client.post(
         f"/api/v1/evaluators/{evaluator['id']}/versions",
         json={
-            "source": {"type": "script", "blob_id": blob["id"], "entrypoint": "score"}
+            "spec": OPEN_EVALUATOR_SPEC_JSON,
+            "source": {"type": "script", "blob_id": blob["id"], "entrypoint": "score"},
         },
     )
 

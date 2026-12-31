@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Ship `spec.json`, the evaluator spec to pass with `--spec` when registering the judge. It declares one model-computed result per question under the name pattern `{question}`.
+
 ## 0.2.0 - 2026-11-30
 
 - Support TypeSafe SDK 0.7.6. A Box answer to a yes/no, choice, or score question is reported as a type mismatch.

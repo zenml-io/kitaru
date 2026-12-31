@@ -197,6 +197,7 @@ async def create_analyzer_version(
         body.display_version,
         AnalyzerVersionResponse,
         actor=actor,
+        description=body.description,
     )
 
 

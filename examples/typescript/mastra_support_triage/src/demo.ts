@@ -24,6 +24,10 @@ import {
 } from "@zenml-io/kitaru/node";
 
 import {
+  buildScorerVersionRequest,
+  getEvaluatorVersionById,
+} from "./evaluator-spec.js";
+import {
   runOwnedJob,
   verifyOwnedJob,
   verifyReplaceableJob,
@@ -403,19 +407,6 @@ function normalizeAgentVersion(
   };
 }
 
-async function getEvaluatorVersionById(
-  client: KitaruClient,
-  evaluatorId: string,
-  versionId: string,
-): Promise<EvaluatorVersionResponse> {
-  for await (const version of client.evaluators.iterVersions(evaluatorId)) {
-    if (version.id === versionId) return version;
-  }
-  throw new Error(
-    `Evaluator ${evaluatorId} does not contain version ${versionId}`,
-  );
-}
-
 export async function runDemo(
   options: RunDemoOptions = {},
   dependencies: DemoDependencies = {},
@@ -627,14 +618,9 @@ async function runLockedDemo(
   manifest = await store.read();
   const evaluatorId = requireResource(manifest, "evaluator_id");
   if (manifest.resources.evaluator_version_id === undefined) {
-    const request = {
-      display_version: "v1",
-      source: {
-        blob_id: requireResource(manifest, "evaluator_blob_id"),
-        entrypoint: "evaluate",
-        type: "script" as const,
-      },
-    };
+    const request = buildScorerVersionRequest(
+      requireResource(manifest, "evaluator_blob_id"),
+    );
     await store.createRemote(
       "create_evaluator_version",
       operationFingerprint({ evaluatorId, request }),

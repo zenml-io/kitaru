@@ -8,6 +8,7 @@
 import asyncio
 from typing import Any
 
+from kitaru.api_models.v1.evaluator_expectation import EvaluatorExpectationListParams
 from kitaru.cli.output import CommandResult
 
 _REFRESH_TIMEOUT_SECONDS = 5.0
@@ -64,4 +65,41 @@ async def build_registration_result(
             "phases": phases,
         },
         warnings=warnings,
+    )
+
+
+async def suggest_calibrated_from(
+    client: Any, evaluator: Any, version: Any
+) -> str | None:
+    """Return a hint to record calibration provenance on future registrations.
+
+    Args:
+        client: Async SDK client.
+        evaluator: Evaluator the version was registered under.
+        version: Newly created evaluator version.
+
+    Returns:
+        The hint when the evaluator already has calibration labels and an
+        earlier version exists, otherwise None.
+    """
+    previous = version.version - 1
+    if previous < 1:
+        return None
+    # Registration already succeeded, so a failed or slow label lookup only
+    # drops the hint.
+    try:
+        async with asyncio.timeout(_REFRESH_TIMEOUT_SECONDS):
+            page = await client.evaluators.list_expectations(
+                evaluator.id, EvaluatorExpectationListParams(size=1)
+            )
+    except Exception:
+        return None
+    if not page.items:
+        return None
+    return (
+        f"v{version.version} does not record which version it was calibrated "
+        "from, and versions are immutable. Next time a version comes from "
+        "calibrating an earlier one, pass `--calibrated-from N` (for "
+        f"v{version.version} that would have been `--calibrated-from "
+        f"{previous}`)."
     )

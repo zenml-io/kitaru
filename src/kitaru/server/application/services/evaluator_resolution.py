@@ -66,7 +66,7 @@ async def resolve_evaluator_config(
 ) -> EvaluatorConfig:
     """Resolve an evaluator config to a concrete plugin version.
 
-    An omitted version resolves to the evaluator's latest version.
+    An omitted version resolves to the evaluator's current version.
 
     Args:
         config: Evaluator config awaiting resolution.

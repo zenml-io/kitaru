@@ -15,6 +15,42 @@ from kitaru.task.evaluator import SessionView
 # five groups, so keep both in step when a spelling variant is added.
 DECISION_THRESHOLD = 0.8
 
+# Results evaluate returns, declared when the demo registers it.
+SPEC = {
+    "results": [
+        {
+            "name": "decision_structure",
+            "types": ["float"],
+            "min_score": 0.0,
+            "max_score": 1.0,
+            "verdict": "always",
+            "method": "code",
+            "required": True,
+            "description": "Share of required decision fields; passes at 0.8.",
+        },
+        {
+            "name": "trace_completeness",
+            "types": ["float"],
+            "min_score": 0.0,
+            "max_score": 1.0,
+            "verdict": "always",
+            "method": "code",
+            "required": True,
+            "description": "Share of expected trace evidence that was recorded.",
+        },
+        {
+            "name": "side_effect_safety",
+            "types": ["float"],
+            "min_score": 0.0,
+            "max_score": 1.0,
+            "verdict": "always",
+            "method": "code",
+            "required": True,
+            "description": "1 when one refund review was queued, mocked on replay.",
+        },
+    ]
+}
+
 
 def _decision_structure(session: SessionView) -> float:
     text = json.dumps(session.session.outputs, sort_keys=True).lower()

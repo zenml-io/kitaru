@@ -251,6 +251,7 @@ def get_task_service(
         session_repository=session_repository,
         job_repository=SQLJobRepository(session),
         replay_repository=replay_repository,
+        plugin_repository=SQLPluginRepository(session),
         spec_builder=spec_builder,
         transitions=_build_task_transitions(session, engine, analytics),
         policy=policy,

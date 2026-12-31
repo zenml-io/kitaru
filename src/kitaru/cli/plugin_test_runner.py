@@ -22,7 +22,7 @@ from kitaru.task.plugins import load_plugin_entrypoint
 _CAPTURE_LIMIT = 32 * 1024
 
 
-class _BoundedText(io.TextIOBase):
+class BoundedText(io.TextIOBase):
     """Text sink retaining only a bounded tail."""
 
     def __init__(self, limit: int = _CAPTURE_LIMIT) -> None:
@@ -68,8 +68,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--result", type=Path, required=True)
     args = parser.parse_args(argv)
 
-    plugin_stdout = _BoundedText()
-    plugin_stderr = _BoundedText()
+    plugin_stdout = BoundedText()
+    plugin_stderr = BoundedText()
     result: dict[str, Any] = {"loaded": False, "invoked": False}
     with (
         contextlib.redirect_stdout(plugin_stdout),

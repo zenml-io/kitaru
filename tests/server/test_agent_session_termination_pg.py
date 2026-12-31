@@ -28,6 +28,7 @@ from kitaru.server.adapters.rest.dependencies import (
     get_task_service,
 )
 from kitaru.server.database.service import DatabaseService
+from kitaru_test_support import OPEN_EVALUATOR_SPEC_JSON
 
 
 @pytest.fixture
@@ -70,7 +71,8 @@ async def _start_replay(
     registered = await client.post(
         f"/api/v1/evaluators/{evaluator['id']}/versions",
         json={
-            "source": {"type": "script", "blob_id": blob["id"], "entrypoint": "score"}
+            "spec": OPEN_EVALUATOR_SPEC_JSON,
+            "source": {"type": "script", "blob_id": blob["id"], "entrypoint": "score"},
         },
     )
     assert registered.status_code == 201, registered.text

@@ -27,6 +27,8 @@ from kitaru_test_support.accounts import (
 from kitaru_test_support.blobs_plugins import (
     DEFAULT_MAX_BLOB_SIZE_BYTES,
     DEFAULT_PAYLOAD_OFFLOAD_THRESHOLD_BYTES,
+    OPEN_EVALUATOR_SPEC,
+    OPEN_EVALUATOR_SPEC_JSON,
     BlobServiceFakes,
     FakeBlobDataStore,
     FakeBlobRepository,
@@ -38,6 +40,16 @@ from kitaru_test_support.blobs_plugins import (
     create_blob,
     create_plugin,
 )
+from kitaru_test_support.calibration_auto_runs import (
+    AUTO_RUN_ACCOUNT,
+    AUTO_RUN_ACTOR,
+    CalibrationAutoRunHarness,
+    FakeCalibrationAutoRunRepository,
+)
+from kitaru_test_support.calibration_root_causes import (
+    FakeCalibrationRootCauseRepository,
+)
+from kitaru_test_support.calibration_runs import FakeCalibrationRunRepository
 from kitaru_test_support.cohorts_workers import (
     FakeCohortRepository,
     FakeCohortVersionRepository,
@@ -54,6 +66,7 @@ from kitaru_test_support.common import (
 )
 from kitaru_test_support.evaluations import (
     FakeEvaluationRepository,
+    FakeEvaluatorExpectationRepository,
     FakeExperimentRunRepository,
     create_evaluation,
     create_experiment_run,
@@ -79,6 +92,10 @@ from kitaru_test_support.jobs_tasks import (
     create_evaluation_task,
     create_import_task,
     create_job,
+)
+from kitaru_test_support.labeling_rounds import (
+    FakeCalibrationLabelingRoundRepository,
+    LabelingRoundHarness,
 )
 from kitaru_test_support.secrets_agents import (
     FakeAgentRepository,
@@ -114,10 +131,15 @@ from kitaru_test_support.sessions import (
 )
 
 __all__ = [
+    "AUTO_RUN_ACCOUNT",
+    "AUTO_RUN_ACTOR",
     "DEFAULT_MAX_BLOB_SIZE_BYTES",
     "DEFAULT_PAYLOAD_OFFLOAD_THRESHOLD_BYTES",
+    "OPEN_EVALUATOR_SPEC",
+    "OPEN_EVALUATOR_SPEC_JSON",
     "UNSCOPED_WORKER_SCOPE",
     "BlobServiceFakes",
+    "CalibrationAutoRunHarness",
     "FakeAccountRepository",
     "FakeAgentRepository",
     "FakeAgentVersionRepository",
@@ -125,6 +147,10 @@ __all__ = [
     "FakeApiKeyRepository",
     "FakeBlobDataStore",
     "FakeBlobRepository",
+    "FakeCalibrationAutoRunRepository",
+    "FakeCalibrationLabelingRoundRepository",
+    "FakeCalibrationRootCauseRepository",
+    "FakeCalibrationRunRepository",
     "FakeCohortRepository",
     "FakeCohortVersionRepository",
     "FakeConnectionRepository",
@@ -132,6 +158,7 @@ __all__ = [
     "FakeDeviceRepository",
     "FakeEphemeralWorkers",
     "FakeEvaluationRepository",
+    "FakeEvaluatorExpectationRepository",
     "FakeExperimentRepository",
     "FakeExperimentRunRepository",
     "FakeIdempotencyKeyRepository",
@@ -150,6 +177,7 @@ __all__ = [
     "FakeTaskRepository",
     "FakeWorkerRepository",
     "JobAndTaskServices",
+    "LabelingRoundHarness",
     "ListItemT",
     "PayloadStoreFakes",
     "ReplayServices",

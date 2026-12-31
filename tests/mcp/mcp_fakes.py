@@ -16,6 +16,7 @@
 import uuid
 from collections.abc import Callable, Generator
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any, cast
 
 from mcp.server import MCPServer, ServerRequestContext
@@ -50,7 +51,7 @@ def build_server_context(
     state = MCPServerState(settings or MCPSettings(), cast(Any, client))
     server = create_server(settings or MCPSettings(mode=mode))
     request_context = ServerRequestContext(
-        session=cast(Any, None),
+        session=cast(Any, SimpleNamespace(client_capabilities=None)),
         lifespan_context=state,
         protocol_version="2026-07-28",
         method="tools/call",

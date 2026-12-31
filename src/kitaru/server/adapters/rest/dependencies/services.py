@@ -39,6 +39,18 @@ from kitaru.server.adapters.db.repositories.api_key_repository import (
     SQLApiKeyRepository,
 )
 from kitaru.server.adapters.db.repositories.blob_repository import SQLBlobRepository
+from kitaru.server.adapters.db.repositories.calibration_auto_run_repository import (
+    SQLCalibrationAutoRunRepository,
+)
+from kitaru.server.adapters.db.repositories.calibration_root_cause_repository import (
+    SQLCalibrationRootCauseRepository,
+)
+from kitaru.server.adapters.db.repositories.calibration_run_repository import (
+    SQLCalibrationRunRepository,
+)
+from kitaru.server.adapters.db.repositories.calibration_session_repository import (
+    SQLCalibrationSessionRepository,
+)
 from kitaru.server.adapters.db.repositories.cohort_repository import (
     SQLCohortRepository,
 )
@@ -50,6 +62,9 @@ from kitaru.server.adapters.db.repositories.connection_repository import (
 )
 from kitaru.server.adapters.db.repositories.evaluation_repository import (
     SQLEvaluationRepository,
+)
+from kitaru.server.adapters.db.repositories.evaluator_expectation_repository import (
+    SQLEvaluatorExpectationRepository,
 )
 from kitaru.server.adapters.db.repositories.experiment_repository import (
     SQLExperimentRepository,
@@ -68,6 +83,9 @@ from kitaru.server.adapters.db.repositories.insight_repository import (
 )
 from kitaru.server.adapters.db.repositories.investigation_repository import (
     SQLInvestigationRepository,
+)
+from kitaru.server.adapters.db.repositories.labeling_round_repository import (
+    SQLCalibrationLabelingRoundRepository,
 )
 from kitaru.server.adapters.db.repositories.plugin_repository import (
     SQLPluginRepository,
@@ -119,6 +137,24 @@ from kitaru.server.application.services.agent_version_service import (
 from kitaru.server.application.services.annotation_service import AnnotationService
 from kitaru.server.application.services.api_key_service import ApiKeyService
 from kitaru.server.application.services.blob_service import BlobService
+from kitaru.server.application.services.calibration_activity_service import (
+    CalibrationActivityService,
+)
+from kitaru.server.application.services.calibration_auto_run_service import (
+    CalibrationAutoRunService,
+)
+from kitaru.server.application.services.calibration_labeling_round_service import (
+    CalibrationLabelingRoundService,
+)
+from kitaru.server.application.services.calibration_root_cause_service import (
+    CalibrationRootCauseService,
+)
+from kitaru.server.application.services.calibration_run_service import (
+    CalibrationRunService,
+)
+from kitaru.server.application.services.calibration_session_service import (
+    CalibrationSessionService,
+)
 from kitaru.server.application.services.cohort_service import CohortService
 from kitaru.server.application.services.cohort_version_service import (
     CohortVersionService,
@@ -127,6 +163,9 @@ from kitaru.server.application.services.connection_service import (
     ConnectionService,
 )
 from kitaru.server.application.services.evaluation_service import EvaluationService
+from kitaru.server.application.services.evaluator_expectation_service import (
+    EvaluatorExpectationService,
+)
 from kitaru.server.application.services.experiment_run_evaluation_service import (
     ExperimentRunEvaluationService,
 )
@@ -593,6 +632,124 @@ def get_evaluation_service(
     )
 
 
+def get_evaluator_expectation_service(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    engine: Annotated[AsyncEngine, Depends(get_engine)],
+) -> EvaluatorExpectationService:
+    """Return an evaluator expectation service for the current request.
+
+    Args:
+        session: Request-scoped database session.
+        engine: Application database engine.
+
+    Returns:
+        Evaluator expectation service bound to the SQL repositories.
+    """
+    return EvaluatorExpectationService(
+        repository=SQLEvaluatorExpectationRepository(session),
+        plugin_repository=SQLPluginRepository(session),
+        session_repository=SQLSessionRepository(session, engine),
+        root_cause_repository=SQLCalibrationRootCauseRepository(session),
+    )
+
+
+def get_calibration_session_service(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> CalibrationSessionService:
+    """Return a calibration session service for the current request.
+
+    Args:
+        session: Request-scoped database session.
+
+    Returns:
+        Calibration session service bound to the SQL repositories.
+    """
+    return CalibrationSessionService(
+        repository=SQLCalibrationSessionRepository(session),
+        plugin_repository=SQLPluginRepository(session),
+    )
+
+
+def get_calibration_run_service(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> CalibrationRunService:
+    """Return a calibration run service for the current request.
+
+    Args:
+        session: Request-scoped database session.
+
+    Returns:
+        Calibration run service bound to the SQL repositories.
+    """
+    return CalibrationRunService(
+        repository=SQLCalibrationRunRepository(session),
+        plugin_repository=SQLPluginRepository(session),
+        root_cause_repository=SQLCalibrationRootCauseRepository(session),
+    )
+
+
+def get_calibration_root_cause_service(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> CalibrationRootCauseService:
+    """Return a calibration root cause service for the current request.
+
+    Args:
+        session: Request-scoped database session.
+
+    Returns:
+        Calibration root cause service bound to the SQL repositories.
+    """
+    return CalibrationRootCauseService(
+        repository=SQLCalibrationRootCauseRepository(session),
+        run_repository=SQLCalibrationRunRepository(session),
+        plugin_repository=SQLPluginRepository(session),
+    )
+
+
+def get_calibration_activity_service(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> CalibrationActivityService:
+    """Return a calibration activity service for the current request.
+
+    Args:
+        session: Request-scoped database session.
+
+    Returns:
+        Calibration activity service bound to the SQL repositories.
+    """
+    return CalibrationActivityService(
+        plugin_repository=SQLPluginRepository(session),
+        calibration_run_repository=SQLCalibrationRunRepository(session),
+        auto_run_repository=SQLCalibrationAutoRunRepository(session),
+        labeling_round_repository=SQLCalibrationLabelingRoundRepository(session),
+    )
+
+
+def get_calibration_auto_run_service(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> CalibrationAutoRunService:
+    """Return a calibration auto run service for the current request.
+
+    Args:
+        session: Request-scoped database session.
+
+    Returns:
+        Calibration auto run service bound to the SQL repositories.
+    """
+    runs = SQLCalibrationRunRepository(session)
+    plugins = SQLPluginRepository(session)
+    return CalibrationAutoRunService(
+        repository=SQLCalibrationAutoRunRepository(session),
+        calibration_run_repository=runs,
+        calibration_run_service=CalibrationRunService(
+            repository=runs,
+            plugin_repository=plugins,
+            root_cause_repository=SQLCalibrationRootCauseRepository(session),
+        ),
+        plugin_repository=plugins,
+    )
+
+
 def get_experiment_run_evaluation_service(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> ExperimentRunEvaluationService:
@@ -731,4 +888,22 @@ def get_idempotency_key_repository(
     """
     return SQLIdempotencyKeyRepository(
         session, AesGcmCipher(settings.SECRET_ENCRYPTION_KEY)
+    )
+
+
+def get_calibration_labeling_round_service(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> CalibrationLabelingRoundService:
+    """Return a calibration labeling round service for the current request.
+
+    Args:
+        session: Request-scoped database session.
+
+    Returns:
+        Calibration labeling round service bound to the SQL repositories.
+    """
+    return CalibrationLabelingRoundService(
+        repository=SQLCalibrationLabelingRoundRepository(session),
+        plugin_repository=SQLPluginRepository(session),
+        session_repository=SQLCalibrationSessionRepository(session),
     )

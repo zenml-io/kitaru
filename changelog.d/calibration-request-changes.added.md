@@ -1,0 +1,1 @@
+- Added `POST /api/v1/evaluators/{evaluator_id}/versions/{version}/request-changes`, which sends a draft back to writing with the requested changes in its new `change_request` field. A draft being rewritten cannot be calibrated, and marking it ready clears the request.

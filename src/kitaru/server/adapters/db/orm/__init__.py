@@ -21,6 +21,23 @@ from kitaru.server.adapters.db.orm.annotation import AnnotationORM
 from kitaru.server.adapters.db.orm.api_key import ApiKeyORM
 from kitaru.server.adapters.db.orm.blob import BlobORM
 from kitaru.server.adapters.db.orm.blob_content import BlobContentORM
+from kitaru.server.adapters.db.orm.calibration_auto_run import (
+    CalibrationAutoRunORM,
+    CalibrationAutoRunRoundORM,
+)
+from kitaru.server.adapters.db.orm.calibration_labeling_round import (
+    CalibrationLabelingRoundORM,
+)
+from kitaru.server.adapters.db.orm.calibration_root_cause import (
+    CalibrationRootCauseAssignmentORM,
+    CalibrationRootCauseORM,
+    EvaluatorVersionChangeORM,
+)
+from kitaru.server.adapters.db.orm.calibration_run import (
+    CalibrationRunJobORM,
+    CalibrationRunLabelORM,
+    CalibrationRunORM,
+)
 from kitaru.server.adapters.db.orm.cohort import CohortORM
 from kitaru.server.adapters.db.orm.cohort_version import CohortVersionORM
 from kitaru.server.adapters.db.orm.cohort_version_session import (
@@ -29,6 +46,9 @@ from kitaru.server.adapters.db.orm.cohort_version_session import (
 from kitaru.server.adapters.db.orm.connection import ConnectionORM
 from kitaru.server.adapters.db.orm.device import DeviceORM
 from kitaru.server.adapters.db.orm.evaluation import EvaluationORM
+from kitaru.server.adapters.db.orm.evaluator_expectation import (
+    EvaluatorExpectationORM,
+)
 from kitaru.server.adapters.db.orm.experiment import ExperimentORM, ReplayConfigORM
 from kitaru.server.adapters.db.orm.experiment_run import ExperimentRunORM
 from kitaru.server.adapters.db.orm.idempotency_key import IdempotencyKeyORM
@@ -63,12 +83,22 @@ __all__ = [
     "ApiKeyORM",
     "BlobContentORM",
     "BlobORM",
+    "CalibrationAutoRunORM",
+    "CalibrationAutoRunRoundORM",
+    "CalibrationLabelingRoundORM",
+    "CalibrationRootCauseAssignmentORM",
+    "CalibrationRootCauseORM",
+    "CalibrationRunJobORM",
+    "CalibrationRunLabelORM",
+    "CalibrationRunORM",
     "CohortORM",
     "CohortVersionORM",
     "CohortVersionSessionORM",
     "ConnectionORM",
     "DeviceORM",
     "EvaluationORM",
+    "EvaluatorExpectationORM",
+    "EvaluatorVersionChangeORM",
     "ExperimentORM",
     "ExperimentRunORM",
     "IdempotencyKeyORM",

@@ -1,0 +1,1 @@
+- `POST /api/v1/evaluators/{evaluator_id}/versions/{version}/accept` takes an optional `expected_current_version` and answers 409 when another decision changed the current version since the caller read it.

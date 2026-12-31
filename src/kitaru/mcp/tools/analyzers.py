@@ -9,8 +9,6 @@ from kitaru.api_models.v1.analyzer import (
     AnalyzerVersionCreateRequest,
     AnalyzerVersionUpdateRequest,
 )
-from kitaru.api_models.v1.plugin import ScriptPluginSource
-from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.models.analyzers import (
     AnalyzerCreate,
@@ -18,6 +16,7 @@ from kitaru.mcp.models.analyzers import (
     AnalyzerUpdate,
     AnalyzerVersionCreate,
 )
+from kitaru.mcp.tools.sources import check_script_blob
 
 
 async def handle_analyzers_manage(
@@ -49,12 +48,7 @@ async def handle_analyzers_manage(
         )
     if isinstance(request, AnalyzerVersionCreate):
         source = request.source
-        if isinstance(source, ScriptPluginSource):
-            blob = await state.client.blobs.get(source.blob_id)
-            if blob.id != source.blob_id:
-                raise MCPToolError(
-                    "conflict", "Script source resolved to a different blob."
-                )
+        await check_script_blob(state, source)
         return await state.client.analyzers.create_version(
             request.analyzer_id,
             AnalyzerVersionCreateRequest(

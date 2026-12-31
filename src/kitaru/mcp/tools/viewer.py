@@ -50,7 +50,6 @@ from kitaru.mcp.models.viewer import (
     ViewerViewRead,
     ViewerWriteRequest,
 )
-from kitaru.mcp.settings import CapabilityMode
 from kitaru.mcp.tools.paging import read_up_to
 from kitaru.mcp.viewers import ensure_viewer_exists, read_viewer_source
 
@@ -87,7 +86,7 @@ async def handle_session_view(
             ViewerQuestion(key=item.key, question=item.question)
             for item in (link.questions if link else [])
         ],
-        can_write=_can_write(state),
+        can_write=state.settings.can_write,
     )
     return ToolSuccessPayload(data=opened, text=describe_view(opened))
 
@@ -139,15 +138,11 @@ async def _read_view(
         annotations_truncated=annotations_truncated,
         investigation=investigation,
         capabilities=ViewerCapabilities(
-            mode=state.settings.mode.value, can_write=_can_write(state)
+            mode=state.settings.mode.value, can_write=state.settings.can_write
         ),
         links={"session": get_session_url(dashboard, session_id)} if dashboard else {},
     )
     return ToolSuccessPayload(data=data, warnings=warnings)
-
-
-def _can_write(state: MCPServerState) -> bool:
-    return state.settings.mode.rank >= CapabilityMode.STANDARD.rank
 
 
 async def _resolve_target(

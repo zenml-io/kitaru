@@ -18,6 +18,7 @@ from kitaru.api_models.v1.cohort_version import CohortVersionResponse
 from kitaru.api_models.v1.connection import ConnectionResponse
 from kitaru.api_models.v1.evaluation import EvaluationResponse
 from kitaru.api_models.v1.evaluator import EvaluatorResponse, EvaluatorVersionResponse
+from kitaru.api_models.v1.evaluator_expectation import EvaluatorCalibrationRunResponse
 from kitaru.api_models.v1.experiment import ExperimentResponse
 from kitaru.api_models.v1.experiment_run import ExperimentRunResponse
 from kitaru.api_models.v1.importer import ImporterResponse, ImporterVersionResponse
@@ -132,10 +133,75 @@ RegistryItem = (
 )
 
 
+class CalibrationRead(MCPModel):
+    """Calibration of one set."""
+
+    calibration: dict[str, JsonValue]
+
+
+class ExpectationPage(MCPModel):
+    """One page of expected results."""
+
+    expectations: list[dict[str, JsonValue]]
+    page: PageMetadata
+
+
+class CalibrationRunPage(MCPModel):
+    """One page of calibration runs."""
+
+    runs: list[dict[str, JsonValue]]
+    page: PageMetadata
+
+
+class CalibrationRunRead(MCPModel):
+    """Calibration run with its results against the labels it copied."""
+
+    run: dict[str, JsonValue]
+    calibration: dict[str, JsonValue]
+    label_changes: dict[str, JsonValue]
+
+
+class RootCausePage(MCPModel):
+    """One page of an evaluator's root causes."""
+
+    root_causes: list[dict[str, JsonValue]]
+    page: PageMetadata
+
+
+class VersionChangesRead(MCPModel):
+    """An evaluator version's change line per root cause."""
+
+    changes: dict[str, JsonValue]
+
+
+class LabelingRoundRead(MCPModel):
+    """Labeling round."""
+
+    labeling_round: dict[str, JsonValue]
+
+
+class VersionScriptRead(MCPModel):
+    """An evaluator version's script."""
+
+    script: str
+    entrypoint: str
+
+
 class RegistryReadResult(ToolResult):
     """Registry read result with domain-typed data."""
 
-    data: RegistryItem | PageData[RegistryItem] | None = None
+    data: (
+        RegistryItem
+        | PageData[RegistryItem]
+        | CalibrationRead
+        | ExpectationPage
+        | CalibrationRunPage
+        | CalibrationRunRead
+        | RootCausePage
+        | VersionChangesRead
+        | VersionScriptRead
+        | None
+    ) = None
 
 
 # Keep job activity output fully typed without repeating the API model's verbose
@@ -224,10 +290,29 @@ class ExperimentsManageResult(ToolResult):
     data: ExperimentResponse | None = None
 
 
+class ExpectationWrite(MCPModel):
+    """Created expectation."""
+
+    expectation: dict[str, JsonValue]
+
+
+class RootCauseWrite(MCPModel):
+    """Root causes, assignments, or change lines after a write."""
+
+    result: dict[str, JsonValue]
+
+
 class EvaluatorsManageResult(ToolResult):
     """Evaluator parent or version management result."""
 
-    data: EvaluatorResponse | EvaluatorVersionResponse | None = None
+    data: (
+        EvaluatorResponse
+        | EvaluatorVersionResponse
+        | ExpectationWrite
+        | RootCauseWrite
+        | LabelingRoundRead
+        | None
+    ) = None
 
 
 class AnalyzersManageResult(ToolResult):
@@ -301,11 +386,22 @@ class ExperimentRunStartReceipt(MCPModel):
     result: ExperimentRunResponse
 
 
+class CalibrationStartReceipt(MCPModel):
+    """Queued calibration jobs."""
+
+    operation: Literal["calibration"]
+    result: EvaluatorCalibrationRunResponse
+
+
 class WorkflowStartResult(ToolResult):
     """Workflow start result with an authoritative typed receipt."""
 
     data: (
-        EvaluationStartReceipt | AnalysisStartReceipt | ExperimentRunStartReceipt | None
+        EvaluationStartReceipt
+        | AnalysisStartReceipt
+        | ExperimentRunStartReceipt
+        | CalibrationStartReceipt
+        | None
     ) = None
 
 

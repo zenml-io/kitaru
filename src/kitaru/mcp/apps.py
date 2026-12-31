@@ -12,8 +12,11 @@ from typing import Any
 
 from mcp.server.apps import Apps, Visibility
 
+from kitaru.mcp.calibration_page import load_calibration_page_html
+
 FAILURE_MATRIX_URI = "ui://kitaru/failure-matrix.html"
 SESSION_VIEWER_URI = "ui://kitaru/session-viewer.html"
+CALIBRATION_WINDOW_URI = "ui://kitaru/calibration-window.html"
 
 
 def _get_logo_data_uri() -> str:
@@ -69,6 +72,13 @@ _VIEWS = {
         "Session viewer",
         "Shows one session in a built-in or custom trace viewer and saves the "
         "reviewer's notes and answers to Kitaru.",
+    ),
+    CALIBRATION_WINDOW_URI: _View(
+        load_calibration_page_html,
+        "calibration_window_view",
+        "Evaluator calibration",
+        "The dashboard's evaluator page and calibration steps: label sessions, read "
+        "disagreements, and decide on versions.",
     ),
 }
 

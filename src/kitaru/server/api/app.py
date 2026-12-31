@@ -34,6 +34,7 @@ from kitaru.analytics.source import (
     current_event_context,
 )
 from kitaru.api_models.v1.base import ValidationErrorBody
+from kitaru.api_models.v1.evaluator_spec import EVALUATOR_SPEC_VIOLATION_CODE
 from kitaru.api_models.v1.info import AuthScheme
 from kitaru.headers import CLIENT_HEADER, SKILL_HEADER
 from kitaru.server.adapters.auth.control_plane import ControlPlaneClient
@@ -62,11 +63,14 @@ from kitaru.server.adapters.rest.routers import (
     api_keys,
     auth,
     blobs,
+    calibration_auto_runs,
+    calibration_runs,
     cohort_versions,
     cohorts,
     connections,
     devices,
     evaluations,
+    evaluator_expectations,
     evaluators,
     experiment_runs,
     experiments,
@@ -76,7 +80,9 @@ from kitaru.server.adapters.rest.routers import (
     insights,
     investigations,
     jobs,
+    labeling_rounds,
     replays,
+    root_causes,
     secrets,
     service_accounts,
     session_runs,
@@ -116,6 +122,7 @@ from kitaru.server.domain.base import (
     ValidationError,
 )
 from kitaru.server.domain.session import DuplicateSessionExternalId
+from kitaru.server.domain.task import EvaluationResultsBreakSpec
 from kitaru.server.ephemeral_worker_settings import EphemeralWorkerBackend
 from kitaru.server.utils import replace_non_finite_floats
 
@@ -154,6 +161,8 @@ def _register_domain_exception_handlers(app: FastAPI) -> None:
         content = {"detail": str(exc)}
         if isinstance(exc, DuplicateSessionExternalId):
             content["code"] = "duplicate_session_external_id"
+        elif isinstance(exc, EvaluationResultsBreakSpec):
+            content["code"] = EVALUATOR_SPEC_VIOLATION_CODE
         return JSONResponse(status_code=409, content=content)
 
     @app.exception_handler(UpgradeRequiredError)
@@ -506,6 +515,36 @@ def create_app(settings: APISettings) -> FastAPI:
         evaluations.router,
         prefix="/api/v1/evaluations",
         tags=["evaluations"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        calibration_auto_runs.router,
+        prefix="/api/v1/evaluators",
+        tags=["evaluators"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        calibration_runs.router,
+        prefix="/api/v1/evaluators",
+        tags=["evaluators"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        labeling_rounds.router,
+        prefix="/api/v1/evaluators",
+        tags=["evaluators"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        root_causes.router,
+        prefix="/api/v1/evaluators",
+        tags=["evaluators"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        evaluator_expectations.router,
+        prefix="/api/v1/evaluators",
+        tags=["evaluators"],
         responses=_COMMON_ERROR_RESPONSES,
     )
     app.include_router(

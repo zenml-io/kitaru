@@ -504,7 +504,7 @@ async def wait_for_terminal_tasks(
         if error.kind != "timeout":
             raise
         details = error.details if isinstance(error.details, dict) else {}
-        raise _get_wait_timeout(
+        raise get_wait_timeout(
             job_id,
             last_status=details.get("last_status"),
             message=error.message,
@@ -513,16 +513,16 @@ async def wait_for_terminal_tasks(
 
     remaining = timeout - (clock() - started_at)
     if remaining <= 0:
-        raise _get_wait_timeout(job_id, last_status=job.status.value)
+        raise get_wait_timeout(job_id, last_status=job.status.value)
     try:
         async with asyncio.timeout(remaining):
             tasks = [task async for task in client.jobs.iter_tasks(job_id)]
     except TimeoutError as error:
-        raise _get_wait_timeout(job_id, last_status=job.status.value) from error
+        raise get_wait_timeout(job_id, last_status=job.status.value) from error
     return job, tasks
 
 
-def _get_wait_timeout(
+def get_wait_timeout(
     job_id: uuid.UUID,
     *,
     last_status: str | None,

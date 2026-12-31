@@ -26,6 +26,7 @@ from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.experiment_run_service import (
     ExperimentRunService,
 )
+from kitaru_test_support import OPEN_EVALUATOR_SPEC_JSON
 
 
 @pytest.fixture
@@ -62,7 +63,8 @@ async def _setup_run(client: httpx.AsyncClient) -> dict[str, str]:
     await client.post(
         f"/api/v1/evaluators/{evaluator['id']}/versions",
         json={
-            "source": {"type": "script", "blob_id": blob["id"], "entrypoint": "score"}
+            "spec": OPEN_EVALUATOR_SPEC_JSON,
+            "source": {"type": "script", "blob_id": blob["id"], "entrypoint": "score"},
         },
     )
     session_ids = []

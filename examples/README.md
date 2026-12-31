@@ -4,6 +4,10 @@
 
 Use [`python/pydantic_ai_ticket_resolver/`](python/pydantic_ai_ticket_resolver/) for the maintained product walkthrough. It provides a ready PydanticAI returns agent and checked-in Langfuse traces. Its README owns setup and import; the [complete tutorial](../docs/book/tutorials/returns-agent/README.md) continues through deterministic diagnostics, evidence-linked human review, an immutable cohort version, and bounded replay.
 
+## Evaluator calibration
+
+Use [`python/evaluator_calibration/`](python/evaluator_calibration/) to calibrate an evaluator that is wrong on purpose. It holds recorded sessions, the evaluator and the right labels, and its README lists the commands.
+
 ## Python adapter examples
 
 The Python adapter examples use packages from the independent plugin workspace:

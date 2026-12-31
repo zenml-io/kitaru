@@ -45,6 +45,7 @@ from kitaru.client.resources.annotations import AnnotationsResource
 from kitaru.client.resources.api_keys import ApiKeysResource
 from kitaru.client.resources.auth import AuthResource
 from kitaru.client.resources.blobs import BlobsResource
+from kitaru.client.resources.calibration_auto_runs import CalibrationAutoRunsResource
 from kitaru.client.resources.cohort_versions import CohortVersionsResource
 from kitaru.client.resources.cohorts import CohortsResource
 from kitaru.client.resources.connections import ConnectionsResource
@@ -59,7 +60,9 @@ from kitaru.client.resources.info import InfoResource
 from kitaru.client.resources.insights import InsightsResource
 from kitaru.client.resources.investigations import InvestigationsResource
 from kitaru.client.resources.jobs import JobsResource
+from kitaru.client.resources.labeling_rounds import LabelingRoundsResource
 from kitaru.client.resources.replays import ReplaysResource
+from kitaru.client.resources.root_causes import RootCausesResource
 from kitaru.client.resources.secrets import SecretsResource
 from kitaru.client.resources.service_accounts import ServiceAccountsResource
 from kitaru.client.resources.session_runs import SessionRunsResource
@@ -194,6 +197,8 @@ class KitaruAPIClient:
         self.api_keys = ApiKeysResource(self)
         self.auth = AuthResource(self)
         self.blobs = BlobsResource(self)
+        self.calibration_auto_runs = CalibrationAutoRunsResource(self)
+        self.labeling_rounds = LabelingRoundsResource(self)
         self.cohorts = CohortsResource(self)
         self.cohort_versions = CohortVersionsResource(self)
         self.connections = ConnectionsResource(self)
@@ -209,6 +214,7 @@ class KitaruAPIClient:
         self.investigations = InvestigationsResource(self)
         self.jobs = JobsResource(self)
         self.replays = ReplaysResource(self)
+        self.root_causes = RootCausesResource(self)
         self.secrets = SecretsResource(self)
         self.service_accounts = ServiceAccountsResource(self)
         self.session_runs = SessionRunsResource(self)

@@ -1,0 +1,2 @@
+- Added the `kitaru_calibration_window` MCP tool, which opens an evaluator's page and calibration steps from the Kitaru UI inside chat hosts that support MCP Apps.
+- Added `get_version_script` to `kitaru_registry_read` and `script` to `create_draft` and `update_draft` in `kitaru_evaluators_manage`, so an agent can read and write an evaluator's script without handling blobs.

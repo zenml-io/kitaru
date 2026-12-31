@@ -38,6 +38,7 @@ from kitaru.api_models.v1.evaluator import (
     EvaluatorResponse,
     EvaluatorVersionResponse,
 )
+from kitaru.api_models.v1.evaluator_spec import EvaluatorMethod, EvaluatorSpecOrigin
 from kitaru.api_models.v1.experiment import ExperimentResponse
 from kitaru.api_models.v1.importer import (
     ImporterResponse,
@@ -77,6 +78,7 @@ from kitaru.server.application.services.cohort_version_service import (
 from kitaru.server.application.services.session_service import SessionService
 from kitaru.server.domain.account import Account
 from kitaru_test_support import (
+    OPEN_EVALUATOR_SPEC,
     FakeAgentRepository,
     FakeAgentVersionRepository,
     FakeCohortRepository,
@@ -363,6 +365,9 @@ async def test_resolve_supports_experiments_connections_and_plugins() -> None:
         version=2,
         display_version="v2",
         source=source,
+        spec=OPEN_EVALUATOR_SPEC,
+        spec_origin=EvaluatorSpecOrigin.DECLARED,
+        method=EvaluatorMethod.DETERMINISTIC,
     )
     analyzer = AnalyzerResponse(
         id=uuid.uuid4(),

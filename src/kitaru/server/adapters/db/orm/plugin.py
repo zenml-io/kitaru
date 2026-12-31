@@ -23,10 +23,13 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from kitaru.api_models.v1.evaluator_spec import EvaluatorSpec, EvaluatorSpecOrigin
+from kitaru.api_models.v1.plugin import PluginVersionState
 from kitaru.server.adapters.db.orm.base import (
     Base,
     TimestampMixin,
@@ -88,6 +91,9 @@ class PluginORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         JSONB(none_as_null=True)
     )
     latest_version: Mapped[int]
+    # Servers from before the version lifecycle still insert plugins during
+    # a rolling upgrade, so the database fills in the pointer for them.
+    current_version: Mapped[int] = mapped_column(server_default=text("0"))
     agent_id: Mapped[uuid.UUID | None]
 
     @classmethod
@@ -111,6 +117,7 @@ class PluginORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             metadata_=plugin.metadata,
             connection_schema=plugin.connection_schema,
             latest_version=plugin.latest_version,
+            current_version=plugin.current_version,
             agent_id=plugin.agent_id,
         )
 
@@ -131,6 +138,7 @@ class PluginORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             metadata=self.metadata_,
             connection_schema=self.connection_schema,
             latest_version=self.latest_version,
+            current_version=self.current_version,
             agent_id=self.agent_id,
             created=self.created,
             updated=self.updated,
@@ -144,6 +152,16 @@ PLUGIN_VERSION_PLUGIN_ID_FOREIGN_KEY = foreign_key_name("plugin_version", ["plug
 PLUGIN_VERSION_BLOB_ID_FOREIGN_KEY = foreign_key_name("plugin_version", ["blob_id"])
 PLUGIN_VERSION_SOURCE_CHECK_CONSTRAINT = check_constraint_name(
     "plugin_version", ["type", "blob_id", "requirement"]
+)
+PLUGIN_VERSION_SPEC_CHECK_CONSTRAINT = check_constraint_name(
+    "plugin_version", ["spec", "spec_origin"]
+)
+PLUGIN_VERSION_STATE_CHECK_CONSTRAINT = check_constraint_name(
+    "plugin_version", ["state"]
+)
+_PLUGIN_VERSION_SPEC_CHECK_SQL = "(spec IS NULL) = (spec_origin IS NULL)"
+_PLUGIN_VERSION_STATE_CHECK_SQL = "state IN ({})".format(
+    ", ".join(f"'{state.value}'" for state in PluginVersionState)
 )
 _PLUGIN_VERSION_SOURCE_CHECK_SQL = (
     "(type = 'script' AND blob_id IS NOT NULL AND requirement IS NULL) "
@@ -174,17 +192,38 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             _PLUGIN_VERSION_SOURCE_CHECK_SQL,
             name=PLUGIN_VERSION_SOURCE_CHECK_CONSTRAINT,
         ),
+        CheckConstraint(
+            _PLUGIN_VERSION_SPEC_CHECK_SQL,
+            name=PLUGIN_VERSION_SPEC_CHECK_CONSTRAINT,
+        ),
+        CheckConstraint(
+            _PLUGIN_VERSION_STATE_CHECK_SQL,
+            name=PLUGIN_VERSION_STATE_CHECK_CONSTRAINT,
+        ),
     )
 
     plugin_id: Mapped[uuid.UUID]
     version: Mapped[int]
     display_version: Mapped[str | None] = mapped_column(String(255))
+    description: Mapped[str | None] = mapped_column(Text)
     # Discriminates the flattened source union: "script" populates blob_id,
     # "package" populates requirement, exactly one of the two is set.
     type: Mapped[str] = mapped_column(String(16))
     blob_id: Mapped[uuid.UUID | None]
     requirement: Mapped[str | None] = mapped_column(String(MAX_REQUIREMENT_LENGTH))
     entrypoint: Mapped[str] = mapped_column(Text)
+    # Only evaluator versions carry a spec, the check constraint keeps the
+    # origin set exactly when the spec is.
+    spec: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    spec_origin: Mapped[str | None] = mapped_column(String(16))
+    calibrated_from: Mapped[int | None]
+    # Servers from before the version lifecycle still insert versions during
+    # a rolling upgrade, and every version they register is accepted.
+    state: Mapped[str] = mapped_column(
+        String(16), server_default=text(f"'{PluginVersionState.ACCEPTED.value}'")
+    )
+    change_request: Mapped[str | None] = mapped_column(Text)
+    decision_note: Mapped[str | None] = mapped_column(Text)
 
     @classmethod
     def from_domain(
@@ -193,37 +232,68 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         version: int,
         display_version: str | None,
         source: PluginSource,
+        spec: EvaluatorSpec | None,
+        description: str | None = None,
+        calibrated_from: int | None = None,
+        state: PluginVersionState = PluginVersionState.ACCEPTED,
+        spec_origin: EvaluatorSpecOrigin = EvaluatorSpecOrigin.DECLARED,
     ) -> "PluginVersionORM":
-        """Build a row from a plugin id, version number, and code source.
+        """Build a row from a plugin id, version number, code source, and spec.
 
         Args:
             plugin_id: Id of the owning plugin.
             version: Server-assigned version number.
             display_version: Human-readable designator.
             source: Plugin code source.
+            spec: Evaluator spec, None for other plugin kinds.
+            description: What changed in this version.
+            calibrated_from: Version number of the same evaluator this
+                version was calibrated from.
+            state: Lifecycle state.
+            spec_origin: Where the spec came from, ignored without a spec.
 
         Returns:
             Row without timestamps set.
         """
-        if isinstance(source, ScriptPluginSource):
-            return cls(
-                plugin_id=plugin_id,
-                version=version,
-                display_version=display_version,
-                type="script",
-                blob_id=source.blob_id,
-                requirement=None,
-                entrypoint=source.entrypoint,
-            )
-        return cls(
+        row = cls(
             plugin_id=plugin_id,
             version=version,
             display_version=display_version,
-            type="package",
-            blob_id=None,
-            requirement=source.requirement,
-            entrypoint=source.entrypoint,
+            description=description,
+            calibrated_from=calibrated_from,
+            state=state.value,
         )
+        row.set_source(source)
+        row.set_spec(spec, spec_origin if spec else None)
+        return row
+
+    def set_source(self, source: PluginSource) -> None:
+        """Store a code source in the flattened source columns.
+
+        Args:
+            source: Plugin code source.
+        """
+        self.entrypoint = source.entrypoint
+        if isinstance(source, ScriptPluginSource):
+            self.type = "script"
+            self.blob_id = source.blob_id
+            self.requirement = None
+        else:
+            self.type = "package"
+            self.blob_id = None
+            self.requirement = source.requirement
+
+    def set_spec(
+        self, spec: EvaluatorSpec | None, origin: EvaluatorSpecOrigin | None
+    ) -> None:
+        """Store a spec and its origin.
+
+        Args:
+            spec: Spec to store, None to clear it.
+            origin: Where the spec came from.
+        """
+        self.spec = spec.model_dump(mode="json") if spec is not None else None
+        self.spec_origin = origin.value if origin is not None else None
 
     def to_domain(self) -> PluginVersion:
         """Build a domain plugin version from this row.
@@ -249,7 +319,18 @@ class PluginVersionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             plugin_id=self.plugin_id,
             version=self.version,
             display_version=self.display_version,
+            description=self.description,
             source=source,
+            spec=EvaluatorSpec.model_validate(self.spec)
+            if self.spec is not None
+            else None,
+            spec_origin=EvaluatorSpecOrigin(self.spec_origin)
+            if self.spec_origin is not None
+            else None,
+            calibrated_from=self.calibrated_from,
+            state=PluginVersionState(self.state),
+            change_request=self.change_request,
+            decision_note=self.decision_note,
             created=self.created,
             updated=self.updated,
         )

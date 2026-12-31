@@ -5,11 +5,16 @@
 
 from kitaru.api_models.v1.analysis import AnalysisCreateRequest
 from kitaru.api_models.v1.evaluation import EvaluationBatchCreateRequest
+from kitaru.api_models.v1.evaluator_expectation import (
+    EvaluatorCalibrationCreateRequest,
+    ExpectationSplit,
+)
 from kitaru.api_models.v1.experiment_run import ExperimentRunCreateRequest
 from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.models.workflows import (
     AnalysisStart,
+    CalibrationStart,
     EvaluationStart,
     WorkflowStartRequest,
 )
@@ -46,6 +51,8 @@ async def handle_workflow_start(
         }
     if isinstance(request, AnalysisStart):
         return await _start_analysis(state, request)
+    if isinstance(request, CalibrationStart):
+        return await _start_calibration(state, request)
     dto = ExperimentRunCreateRequest(
         cohort_version_id=request.cohort_version_id,
         agent_version_id=request.agent_version_id,
@@ -93,4 +100,30 @@ async def _start_analysis(state: MCPServerState, request: AnalysisStart) -> obje
             for config in request.analyzers
         ],
         "result": job.model_dump(mode="json"),
+    }
+
+
+async def _start_calibration(
+    state: MCPServerState, request: CalibrationStart
+) -> object:
+    """Queue calibration jobs for the train or validation set."""
+    # An agent that scores versions on the held-out test set can pick the
+    # one that fits it, which voids the test agreement. People score test
+    # from the UI, CLI, or REST.
+    if request.split == ExpectationSplit.TEST:
+        raise MCPToolError(
+            "permission_denied",
+            "Agents cannot score the test set. Calibrate on train or "
+            "validation; a person scores test from the Kitaru UI or CLI.",
+            recovery="Use split train or validation.",
+        )
+    run = await state.client.evaluators.calibrate_version(
+        request.evaluator_id,
+        request.version,
+        EvaluatorCalibrationCreateRequest(split=ExpectationSplit(request.split)),
+        idempotency_key=request.idempotency_key,
+    )
+    return {
+        "operation": "calibration",
+        "result": run.model_dump(mode="json"),
     }

@@ -136,6 +136,19 @@ _ASSET_SECTIONS = (
     HumanSection("Timing", (_CREATED, _UPDATED)),
     HumanSection("Metadata", (_METADATA,)),
 )
+_CURRENT_VERSION = HumanField("current_version", "Current")
+_EVALUATOR_FIELDS = (_NAME, _CURRENT_VERSION, *_ASSET_FIELDS[1:])
+_EVALUATOR_SECTIONS = (
+    _ASSET_SECTIONS[0],
+    HumanSection(
+        "Versions",
+        (
+            HumanField("current_version", "Current version"),
+            HumanField("latest_version", "Latest version"),
+        ),
+    ),
+    *_ASSET_SECTIONS[2:],
+)
 _VERSION_FIELDS = (
     HumanField("version", "Version"),
     HumanField("display_version", "Display"),
@@ -161,6 +174,30 @@ _VERSION_SECTIONS = (
             HumanField("source", "Source"),
         ),
     ),
+)
+_CALIBRATED_FROM = HumanField("calibrated_from", "Calibrated from")
+_VERSION_STATE = HumanField("state", "State")
+_CHANGE_REQUEST = HumanField("change_request", "Change request")
+_DECISION_NOTE = HumanField("decision_note", "Why not used")
+_EVALUATOR_VERSION_FIELDS = (
+    *_VERSION_FIELDS[:2],
+    _VERSION_STATE,
+    _CALIBRATED_FROM,
+    *_VERSION_FIELDS[2:],
+)
+_EVALUATOR_VERSION_SECTIONS = (
+    HumanSection(
+        _VERSION_SECTIONS[0].title,
+        (
+            *_VERSION_SECTIONS[0].fields[:2],
+            _VERSION_STATE,
+            _CALIBRATED_FROM,
+            _CHANGE_REQUEST,
+            _DECISION_NOTE,
+            *_VERSION_SECTIONS[0].fields[2:],
+        ),
+    ),
+    *_VERSION_SECTIONS[1:],
 )
 _JOB_SECTIONS = (
     HumanSection(
@@ -226,6 +263,7 @@ _REGISTRATION_SECTIONS = (
             ),
             HumanField("version.version", "Version"),
             HumanField("version.display_version", "Display version"),
+            HumanField("version.calibrated_from", "Calibrated from"),
             HumanField("version.id", "Version ID", no_wrap=True),
         ),
     ),
@@ -409,20 +447,23 @@ _VIEWS: dict[str, HumanView] = {
         (
             _NAME,
             HumanField("provider", "Provider"),
+            _CURRENT_VERSION,
             HumanField("latest_version", "Latest"),
             _ID,
             _CREATED,
         ),
-        _ASSET_SECTIONS,
+        _EVALUATOR_SECTIONS,
     ),
-    "evaluator.get": _build_view("Evaluator", _ASSET_FIELDS, _ASSET_SECTIONS),
+    "evaluator.get": _build_view("Evaluator", _EVALUATOR_FIELDS, _EVALUATOR_SECTIONS),
     "evaluator.register": _build_view("Evaluator", (), _REGISTRATION_SECTIONS),
-    "evaluator.update": _build_view("Evaluator", _ASSET_FIELDS, _ASSET_SECTIONS),
+    "evaluator.update": _build_view(
+        "Evaluator", _EVALUATOR_FIELDS, _EVALUATOR_SECTIONS
+    ),
     "evaluator.version.list": _build_view(
-        "Evaluator versions", _VERSION_FIELDS, _VERSION_SECTIONS
+        "Evaluator versions", _EVALUATOR_VERSION_FIELDS, _EVALUATOR_VERSION_SECTIONS
     ),
     "evaluator.version.get": _build_view(
-        "Evaluator version", _VERSION_FIELDS, _VERSION_SECTIONS
+        "Evaluator version", _EVALUATOR_VERSION_FIELDS, _EVALUATOR_VERSION_SECTIONS
     ),
     "evaluator.version.register": _build_view(
         "Evaluator version", (), _REGISTRATION_SECTIONS

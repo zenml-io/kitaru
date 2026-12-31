@@ -95,6 +95,20 @@ ACTION_BY_TOOL = {
     "escalate_to_human": "escalate",
 }
 
+SPEC = {
+    "results": [
+        {
+            "name": "terminal_action_consistency",
+            "types": ["str"],
+            "labels": ["pass", "fail", "unknown"],
+            "verdict": "sometimes",
+            "method": "code",
+            "required": True,
+            "description": "One accepted terminal tool matches the reported action.",
+        }
+    ]
+}
+
 
 def _get_outputs(value: Any) -> dict[str, Any] | None:
     """Return final outputs from a native or imported session."""
@@ -169,7 +183,7 @@ uv run kitaru evaluator register \
   --display-version initial-review
 ```
 
-`kitaru evaluator test` checks imports and the callable signature without calling `evaluate` (`invoked: false`). The calibration step below is what executes `evaluate` against your recorded sessions. Kitaru assigns the first version the reference `returns-behavior@1`. The version pins the evaluator code and parameters used by later comparisons.
+Registration reads the `SPEC` literal as the version's spec: the one result the evaluator returns, its labels, and that it is computed by code. The server rejects a run whose results do not fit it, so update `SPEC` whenever you change what `evaluate` returns. `kitaru evaluator test` checks imports and the callable signature without calling `evaluate` (`invoked: false`). The calibration step below is what executes `evaluate` against your recorded sessions. Kitaru assigns the first version the reference `returns-behavior@1`. The version pins the evaluator code and parameters used by later comparisons.
 
 Save that reference:
 

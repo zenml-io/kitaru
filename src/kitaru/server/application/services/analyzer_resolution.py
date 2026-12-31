@@ -34,7 +34,7 @@ async def resolve_analyzer_config(
 ) -> AnalyzerConfig:
     """Resolve an analyzer config to a concrete plugin version.
 
-    An omitted version resolves to the analyzer's latest version.
+    An omitted version resolves to the analyzer's current version.
 
     Args:
         config: Analyzer config awaiting resolution.
