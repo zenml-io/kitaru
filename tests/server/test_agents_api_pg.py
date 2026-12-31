@@ -11,560 +11,684 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
 #  or implied. See the License for the specific language governing
 #  permissions and limitations under the License.
-"""End-to-end agent tests against PostgreSQL."""
+"""End-to-end PostgreSQL tests for agents and agent versions API."""
 
 import asyncio
 import uuid
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
 import pytest
+import pytest_asyncio
+from fastapi import FastAPI
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
 
-from conftest import db_settings, lifespan_client
-from kitaru.server.database.service import DatabaseService
+from conftest import db_settings, lifespan_app
 
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
-@pytest.fixture
-async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
-    """Provide an HTTP client for the app running its full lifespan."""
-    # Under the none auth scheme every request runs as the account
-    # bootstrapped at startup, which owns all created agents.
-    async with lifespan_client(db_settings()) as client:
-        yield client
+_EVALUATOR_SCRIPT = b"def score(session):\n    return [{'name': 'ok', 'score': 1.0}]\n"
+_IMPORTER_SCRIPT = b"def parse(payload):\n    return []\n"
 
 
-async def test_agents_persist_across_requests(client: httpx.AsyncClient) -> None:
-    """Prove the per-request commit through separate requests."""
+@dataclass(frozen=True)
+class ServerContext:
+    """Running FastAPI app and HTTP client backed by one PostgreSQL database."""
+
+    client: httpx.AsyncClient
+    app: FastAPI
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def server() -> AsyncGenerator[ServerContext, None]:
+    """Boot the FastAPI lifespan once on a dedicated PostgreSQL database."""
+    settings = db_settings(
+        DB_POOL_SIZE=16,
+        DB_MAX_OVERFLOW=16,
+        TASK_SWEEP_INTERVAL_SECONDS=0,
+    )
+    async with lifespan_app(settings) as (app, client):
+        yield ServerContext(client=client, app=app)
+
+
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:10]}"
+
+
+async def _upload_blob(
+    client: httpx.AsyncClient, content: bytes, filename: str = "blob.bin"
+) -> str:
     response = await client.post(
-        "/api/v1/agents", json={"name": "assistant", "description": "Helps"}
+        "/api/v1/blobs",
+        files={"file": (filename, content, "application/octet-stream")},
     )
-    assert response.status_code == 201
-    created = response.json()
-
-    response = await client.get(f"/api/v1/agents/{created['id']}")
-    assert response.status_code == 200
-    assert response.json() == created
-
-    response = await client.get("/api/v1/agents")
-    assert response.status_code == 200
-    body = response.json()
-    assert body["next_cursor"] is None
-    assert body["items"][0] == created
-
-
-async def test_duplicate_name_conflict(client: httpx.AsyncClient) -> None:
-    """Translate the database constraint into HTTP 409."""
-    response = await client.post("/api/v1/agents", json={"name": "assistant"})
-    assert response.status_code == 201
-    response = await client.post("/api/v1/agents", json={"name": "assistant"})
-    assert response.status_code == 409
-    assert response.json() == {"detail": "Agent name 'assistant' is already registered"}
-
-
-async def test_deleted_agent_name_reuse(client: httpx.AsyncClient) -> None:
-    """Accept the name of a deleted agent for a new agent."""
-    created = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
-    response = await client.delete(f"/api/v1/agents/{created['id']}")
-    assert response.status_code == 204
-    response = await client.post("/api/v1/agents", json={"name": "assistant"})
-    assert response.status_code == 201
-
-
-async def test_update_persists_across_requests(client: httpx.AsyncClient) -> None:
-    """Persist an update across requests."""
-    created = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
-    response = await client.patch(
-        f"/api/v1/agents/{created['id']}", json={"description": "Reviews"}
-    )
-    assert response.status_code == 200
-
-    response = await client.get(f"/api/v1/agents/{created['id']}")
-    assert response.status_code == 200
-    body = response.json()
-    assert body["description"] == "Reviews"
-    assert body["updated"] > created["updated"]
-
-
-async def test_delete_persists_across_requests(client: httpx.AsyncClient) -> None:
-    """Persist a deletion across requests."""
-    created = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
-    response = await client.delete(f"/api/v1/agents/{created['id']}")
-    assert response.status_code == 204
-
-    response = await client.get(f"/api/v1/agents/{created['id']}")
-    assert response.status_code == 404
-
-
-async def test_create_version_persists_across_requests(
-    client: httpx.AsyncClient,
-) -> None:
-    """Prove a created version is visible from a separate request."""
-    agent = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
-    response = await client.post(
-        f"/api/v1/agents/{agent['id']}/versions",
-        json={"display_version": "v1", "description": "First cut"},
-    )
-    assert response.status_code == 201
-    created = response.json()
-    assert created["version"] == 1
-
-    response = await client.get(f"/api/v1/agent-versions/{created['id']}")
-    assert response.status_code == 200
-    assert response.json() == created
-
-    response = await client.get(f"/api/v1/agents/{agent['id']}")
-    assert response.status_code == 200
-    assert response.json()["latest_version"] == 1
-
-
-async def test_version_numbering_sequence(client: httpx.AsyncClient) -> None:
-    """Assign consecutive version numbers per agent across requests."""
-    agent = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
-    first = (
-        await client.post(f"/api/v1/agents/{agent['id']}/versions", json={})
-    ).json()
-    second = (
-        await client.post(f"/api/v1/agents/{agent['id']}/versions", json={})
-    ).json()
-    assert first["version"] == 1
-    assert second["version"] == 2
-
-
-async def test_create_version_with_secrets_round_trips(
-    client: httpx.AsyncClient,
-) -> None:
-    """Round-trip a run spec whose secret ids reference real secrets."""
-    agent = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
-    secret_a = (
-        await client.post(
-            "/api/v1/secrets", json={"name": "secret-a", "values": {"k": "v"}}
-        )
-    ).json()
-    secret_b = (
-        await client.post(
-            "/api/v1/secrets", json={"name": "secret-b", "values": {"k": "v"}}
-        )
-    ).json()
-
-    response = await client.post(
-        f"/api/v1/agents/{agent['id']}/versions",
-        json={
-            "run_spec": {
-                "command": "run.sh",
-                "secret_ids": [secret_a["id"], secret_b["id"]],
-            }
-        },
-    )
-    assert response.status_code == 201
-    created = response.json()
-
-    response = await client.get(f"/api/v1/agent-versions/{created['id']}")
-    assert response.status_code == 200
-    assert response.json()["run_spec"]["secret_ids"] == [
-        secret_a["id"],
-        secret_b["id"],
-    ]
-
-
-async def test_delete_retains_versions(client: httpx.AsyncClient) -> None:
-    """Keep an agent's versions readable after the agent is deleted."""
-    agent = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
-    version = (
-        await client.post(f"/api/v1/agents/{agent['id']}/versions", json={})
-    ).json()
-
-    response = await client.delete(f"/api/v1/agents/{agent['id']}")
-    assert response.status_code == 204
-
-    response = await client.get(f"/api/v1/agent-versions/{version['id']}")
-    assert response.status_code == 200
-    assert response.json() == version
-
-
-async def test_delete_missing_agent(client: httpx.AsyncClient) -> None:
-    """Observe HTTP 404 when deleting an agent that does not exist."""
-    response = await client.delete(f"/api/v1/agents/{uuid.uuid4()}")
-    assert response.status_code == 404
-
-
-async def _upload_blob(client: httpx.AsyncClient, name: str, content: bytes) -> str:
-    """Store a blob, returning its id."""
-    response = await client.post(
-        "/api/v1/blobs", files={"file": (name, content, "text/plain")}
-    )
+    assert response.status_code in {200, 201}, response.text
     return response.json()["id"]
 
 
+async def _create_agent(
+    client: httpx.AsyncClient,
+    *,
+    name: str | None = None,
+    description: str | None = None,
+) -> dict[str, Any]:
+    body: dict[str, Any] = {"name": name or _unique("agent")}
+    if description is not None:
+        body["description"] = description
+    response = await client.post("/api/v1/agents", json=body)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def _create_script_evaluator(
+    client: httpx.AsyncClient, agent_id: str | None = None
+) -> tuple[str, str]:
+    blob_id = await _upload_blob(client, _EVALUATOR_SCRIPT, filename="eval.py")
+    name = _unique("eval")
+    payload: dict[str, Any] = {"name": name}
+    if agent_id is not None:
+        payload["agent_id"] = agent_id
+    eval_resp = await client.post("/api/v1/evaluators", json=payload)
+    assert eval_resp.status_code == 201, eval_resp.text
+    evaluator_id = eval_resp.json()["id"]
+
+    version_resp = await client.post(
+        f"/api/v1/evaluators/{evaluator_id}/versions",
+        json={
+            "source": {
+                "type": "script",
+                "blob_id": blob_id,
+                "entrypoint": "score",
+            }
+        },
+    )
+    assert version_resp.status_code == 201, version_resp.text
+    return evaluator_id, name
+
+
+async def test_agents_persist_across_requests(server: ServerContext) -> None:
+    """Prove per-request commit makes a created agent readable in later requests."""
+    client = server.client
+    created = await _create_agent(client, description="initial")
+
+    fetched_resp = await client.get(f"/api/v1/agents/{created['id']}")
+    assert fetched_resp.status_code == 200, fetched_resp.text
+    assert fetched_resp.json() == created
+
+    list_resp = await client.get("/api/v1/agents", params={"size": "100"})
+    assert list_resp.status_code == 200, list_resp.text
+    page = list_resp.json()
+    assert page["next_cursor"] is None
+    assert created in page["items"]
+
+
+async def test_duplicate_active_agent_name_returns_409(server: ServerContext) -> None:
+    """Prove the unique active agent name constraint translates into HTTP 409."""
+    client = server.client
+    name = _unique("dup-agent")
+    await _create_agent(client, name=name)
+
+    duplicate = await client.post("/api/v1/agents", json={"name": name})
+    assert duplicate.status_code == 409, duplicate.text
+    assert duplicate.json() == {"detail": f"Agent name '{name}' is already registered"}
+
+
+async def test_deleted_agent_name_can_be_reused(server: ServerContext) -> None:
+    """Prove soft-deleting an agent frees its name for a new active agent."""
+    client = server.client
+    name = _unique("reusable-agent")
+    first = await _create_agent(client, name=name)
+
+    delete_resp = await client.delete(f"/api/v1/agents/{first['id']}")
+    assert delete_resp.status_code == 204, delete_resp.text
+
+    second = await client.post("/api/v1/agents", json={"name": name})
+    assert second.status_code == 201, second.text
+    assert second.json()["name"] == name
+    assert second.json()["id"] != first["id"]
+
+
+async def test_agent_update_persists_across_requests(server: ServerContext) -> None:
+    """Prove agent updates commit and advance the updated timestamp across requests."""
+    client = server.client
+    created = await _create_agent(client, description="before")
+
+    patch_resp = await client.patch(
+        f"/api/v1/agents/{created['id']}",
+        json={"description": "after"},
+    )
+    assert patch_resp.status_code == 200, patch_resp.text
+    updated = patch_resp.json()
+    assert updated["description"] == "after"
+    assert updated["updated"] > created["updated"]
+
+    get_resp = await client.get(f"/api/v1/agents/{created['id']}")
+    assert get_resp.status_code == 200, get_resp.text
+    assert get_resp.json() == updated
+
+
+async def test_agent_delete_persists_across_requests(server: ServerContext) -> None:
+    """Prove deleting an agent commits and hides it from subsequent reads."""
+    client = server.client
+    created = await _create_agent(client)
+
+    delete_resp = await client.delete(f"/api/v1/agents/{created['id']}")
+    assert delete_resp.status_code == 204, delete_resp.text
+
+    get_resp = await client.get(f"/api/v1/agents/{created['id']}")
+    assert get_resp.status_code == 404
+
+
+async def test_create_version_persists_and_updates_latest_version(
+    server: ServerContext,
+) -> None:
+    """Prove creating a version persists it and advances latest_version."""
+    client = server.client
+    agent = await _create_agent(client)
+
+    version_resp = await client.post(
+        f"/api/v1/agents/{agent['id']}/versions",
+        json={"display_version": "v1", "description": "first release"},
+    )
+    assert version_resp.status_code == 201, version_resp.text
+    version = version_resp.json()
+    assert version["version"] == 1
+
+    get_version = await client.get(f"/api/v1/agent-versions/{version['id']}")
+    assert get_version.status_code == 200, get_version.text
+    assert get_version.json() == version
+
+    get_agent = await client.get(f"/api/v1/agents/{agent['id']}")
+    assert get_agent.status_code == 200, get_agent.text
+    assert get_agent.json()["latest_version"] == 1
+
+
+async def test_sequential_version_numbering(server: ServerContext) -> None:
+    """Prove versions created across requests receive consecutive numbers per agent."""
+    client = server.client
+    agent = await _create_agent(client)
+
+    first = await client.post(f"/api/v1/agents/{agent['id']}/versions", json={})
+    second = await client.post(f"/api/v1/agents/{agent['id']}/versions", json={})
+    assert first.status_code == 201, first.text
+    assert second.status_code == 201, second.text
+    assert first.json()["version"] == 1
+    assert second.json()["version"] == 2
+
+
+async def test_version_run_spec_secret_ids_round_trip(server: ServerContext) -> None:
+    """Prove run_spec secret_ids referencing real secrets round-trip intact."""
+    client = server.client
+    agent = await _create_agent(client)
+
+    secret_one = await client.post(
+        "/api/v1/secrets",
+        json={"name": _unique("sec-a"), "values": {"A": "1"}},
+    )
+    secret_two = await client.post(
+        "/api/v1/secrets",
+        json={"name": _unique("sec-b"), "values": {"B": "2"}},
+    )
+    assert secret_one.status_code == 201, secret_one.text
+    assert secret_two.status_code == 201, secret_two.text
+    secret_ids = [secret_one.json()["id"], secret_two.json()["id"]]
+
+    version_resp = await client.post(
+        f"/api/v1/agents/{agent['id']}/versions",
+        json={
+            "run_spec": {
+                "command": "python run.py",
+                "secret_ids": secret_ids,
+            }
+        },
+    )
+    assert version_resp.status_code == 201, version_resp.text
+    version_id = version_resp.json()["id"]
+
+    fetched = await client.get(f"/api/v1/agent-versions/{version_id}")
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["run_spec"]["secret_ids"] == secret_ids
+
+
+async def test_deleting_agent_retains_its_versions(server: ServerContext) -> None:
+    """Prove soft-deleting an agent leaves its versions readable by id."""
+    client = server.client
+    agent = await _create_agent(client)
+    version_resp = await client.post(
+        f"/api/v1/agents/{agent['id']}/versions",
+        json={"description": "retained"},
+    )
+    assert version_resp.status_code == 201, version_resp.text
+    version = version_resp.json()
+
+    delete_resp = await client.delete(f"/api/v1/agents/{agent['id']}")
+    assert delete_resp.status_code == 204, delete_resp.text
+
+    fetched = await client.get(f"/api/v1/agent-versions/{version['id']}")
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json() == version
+
+
+async def test_deleting_missing_agent_returns_404(server: ServerContext) -> None:
+    """Prove deleting a nonexistent agent id returns HTTP 404."""
+    response = await server.client.delete(f"/api/v1/agents/{uuid.uuid4()}")
+    assert response.status_code == 404
+
+
 async def _setup_agent_subtree(client: httpx.AsyncClient) -> dict[str, Any]:
-    """Build an agent with a version, a subtree, and an import task.
+    """Create an agent with a full dependent subtree and a global evaluator.
 
     Returns:
-        Ids needed to drive the deletion and assert its aftermath.
+        Resource ids and names needed to drive deletion and aftermath checks.
     """
-    agent = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
+    agent = await _create_agent(client, description="full subtree")
+    agent_id = agent["id"]
 
-    secret = (
-        await client.post(
-            "/api/v1/secrets", json={"name": "run-secret", "values": {"k": "v"}}
-        )
-    ).json()
-    version = (
-        await client.post(
-            f"/api/v1/agents/{agent['id']}/versions",
-            json={
-                "run_spec": {
-                    "command": "run.sh",
-                    "timeout_seconds": 60,
-                    "secret_ids": [secret["id"]],
-                }
-            },
-        )
-    ).json()
-    other_version = (
-        await client.post(f"/api/v1/agents/{agent['id']}/versions", json={})
-    ).json()
+    secret_resp = await client.post(
+        "/api/v1/secrets",
+        json={"name": _unique("subtree-sec"), "values": {"TOKEN": "abc"}},
+    )
+    assert secret_resp.status_code == 201, secret_resp.text
+    secret_id = secret_resp.json()["id"]
 
-    session_ids = []
-    for _ in range(5):
-        session = (
-            await client.post(
-                "/api/v1/sessions",
-                json={
-                    "agent_id": agent["id"],
-                    "agent_version_id": version["id"],
-                    "origin": "recorded",
-                    "inputs": {"q": "hi"},
-                    "outputs": None,
-                },
-            )
-        ).json()
-        session_ids.append(session["id"])
+    v1_resp = await client.post(
+        f"/api/v1/agents/{agent_id}/versions",
+        json={"run_spec": {"command": "echo v1", "secret_ids": [secret_id]}},
+    )
+    v2_resp = await client.post(
+        f"/api/v1/agents/{agent_id}/versions",
+        json={"description": "v2"},
+    )
+    assert v1_resp.status_code == 201, v1_resp.text
+    assert v2_resp.status_code == 201, v2_resp.text
+    v1_id = v1_resp.json()["id"]
+    v2_id = v2_resp.json()["id"]
 
-    await client.post(
-        f"/api/v1/sessions/{session_ids[0]}/nodes",
+    first_sess_resp = await client.post(
+        "/api/v1/sessions",
+        json={
+            "agent_id": agent_id,
+            "agent_version_id": v1_id,
+            "origin": "recorded",
+            "status": "in_progress",
+            "inputs": {"prompt": "p0"},
+            "outputs": None,
+        },
+    )
+    assert first_sess_resp.status_code == 201, first_sess_resp.text
+    first_session_id = first_sess_resp.json()["id"]
+
+    node_resp = await client.post(
+        f"/api/v1/sessions/{first_session_id}/nodes",
         json={
             "nodes": [
                 {
-                    "external_id": "n0",
+                    "external_id": _unique("node"),
                     "node_type": "llm_call",
-                    "name": "call",
+                    "name": "llm",
                     "status": "completed",
-                    "inputs": {"q": "hi"},
-                    "outputs": None,
-                    "attributes": None,
-                    "metadata": {},
+                    "inputs": {"text": "p0"},
+                    "outputs": {"text": "a0"},
+                    "attributes": {},
                 }
             ]
         },
     )
+    assert node_resp.status_code == 200, node_resp.text
 
-    session_tag = (await client.post("/api/v1/tags", json={"name": "flagged"})).json()
-    await client.post(
-        f"/api/v1/tags/{session_tag['id']}/links",
+    complete_resp = await client.patch(
+        f"/api/v1/sessions/{first_session_id}",
+        json={"status": "completed", "outputs": {"answer": "a0"}},
+    )
+    assert complete_resp.status_code == 200, complete_resp.text
+    session_ids = [first_session_id]
+
+    for idx in range(1, 5):
+        sess_resp = await client.post(
+            "/api/v1/sessions",
+            json={
+                "agent_id": agent_id,
+                "agent_version_id": v1_id,
+                "origin": "recorded",
+                "status": "completed",
+                "inputs": {"prompt": f"p{idx}"},
+                "outputs": {"answer": f"a{idx}"},
+            },
+        )
+        assert sess_resp.status_code == 201, sess_resp.text
+        session_ids.append(sess_resp.json()["id"])
+
+    session_tag_resp = await client.post(
+        "/api/v1/tags", json={"name": _unique("sess-tag")}
+    )
+    version_tag_resp = await client.post(
+        "/api/v1/tags", json={"name": _unique("ver-tag")}
+    )
+    assert session_tag_resp.status_code == 201, session_tag_resp.text
+    assert version_tag_resp.status_code == 201, version_tag_resp.text
+    session_tag_id = session_tag_resp.json()["id"]
+    version_tag_id = version_tag_resp.json()["id"]
+
+    sess_link = await client.post(
+        f"/api/v1/tags/{session_tag_id}/links",
         json={"resource_type": "session", "resource_id": session_ids[0]},
     )
-    version_tag = (await client.post("/api/v1/tags", json={"name": "stable"})).json()
-    await client.post(
-        f"/api/v1/tags/{version_tag['id']}/links",
-        json={"resource_type": "agent_version", "resource_id": version["id"]},
+    ver_link = await client.post(
+        f"/api/v1/tags/{version_tag_id}/links",
+        json={"resource_type": "agent_version", "resource_id": v1_id},
     )
+    assert sess_link.status_code == 201, sess_link.text
+    assert ver_link.status_code == 201, ver_link.text
 
-    cohort = (
-        await client.post(
-            "/api/v1/cohorts", json={"name": "cohort-1", "agent_id": agent["id"]}
-        )
-    ).json()
-    cohort_version = (
-        await client.post(
-            f"/api/v1/cohorts/{cohort['id']}/versions",
-            json={"add_session_ids": [session_ids[0]]},
-        )
-    ).json()
+    cohort_resp = await client.post(
+        "/api/v1/cohorts",
+        json={"name": _unique("cohort"), "agent_id": agent_id},
+    )
+    assert cohort_resp.status_code == 201, cohort_resp.text
+    cohort_id = cohort_resp.json()["id"]
 
-    investigation = (
-        await client.post(
-            "/api/v1/investigations",
-            json={
-                "agent_id": agent["id"],
-                "name": "payment-failures",
-                "sessions": [
-                    {
-                        "session_id": session_ids[1],
-                        "questions": [{"key": "cause", "question": "What happened?"}],
-                    }
-                ],
-            },
-        )
-    ).json()
+    cohort_version_resp = await client.post(
+        f"/api/v1/cohorts/{cohort_id}/versions",
+        json={"add_session_ids": [session_ids[0]]},
+    )
+    assert cohort_version_resp.status_code == 201, cohort_version_resp.text
+    cohort_version_id = cohort_version_resp.json()["id"]
 
-    blob = (
-        await client.post(
-            "/api/v1/blobs",
-            files={"file": ("score.py", b"def score(): pass", "text/plain")},
-        )
-    ).json()
-    evaluator = (
-        await client.post(
-            "/api/v1/evaluators", json={"name": "accuracy", "metadata": {}}
-        )
-    ).json()
-    await client.post(
-        f"/api/v1/evaluators/{evaluator['id']}/versions",
+    inv_resp = await client.post(
+        "/api/v1/investigations",
         json={
-            "source": {"type": "script", "blob_id": blob["id"], "entrypoint": "score"}
+            "agent_id": agent_id,
+            "name": _unique("inv"),
+            "sessions": [
+                {
+                    "session_id": session_ids[1],
+                    "questions": [{"key": "q1", "question": "OK?"}],
+                }
+            ],
         },
     )
-    experiment = (
-        await client.post(
-            "/api/v1/experiments",
-            json={
-                "name": "exp1",
-                "agent_id": agent["id"],
-                "evaluators": [{"evaluator": "accuracy"}],
-            },
-        )
-    ).json()
-    await client.post(
-        f"/api/v1/experiments/{experiment['id']}/runs",
+    assert inv_resp.status_code == 201, inv_resp.text
+    investigation_id = inv_resp.json()["id"]
+
+    # Keep the evaluator global (agent_id=None) so post-delete child creation
+    # tests fail because the agent is deleted, not because the evaluator went away.
+    _, evaluator_name = await _create_script_evaluator(client, agent_id=None)
+    exp_resp = await client.post(
+        "/api/v1/experiments",
         json={
-            "cohort_version_id": cohort_version["id"],
-            "agent_version_id": version["id"],
+            "name": _unique("exp"),
+            "agent_id": agent_id,
+            "evaluators": [{"evaluator": evaluator_name}],
+        },
+    )
+    assert exp_resp.status_code == 201, exp_resp.text
+    experiment_id = exp_resp.json()["id"]
+
+    run_resp = await client.post(
+        f"/api/v1/experiments/{experiment_id}/runs",
+        json={
+            "cohort_version_id": cohort_version_id,
+            "agent_version_id": v1_id,
             "baseline_evaluation_mode": "none",
         },
     )
+    assert run_resp.status_code == 201, run_resp.text
 
-    payload_blob_id = await _upload_blob(client, "payload.json", b"[]")
-    importer_script_blob_id = await _upload_blob(
-        client, "importer.py", b"def run(): pass"
+    importer_script_blob = await _upload_blob(
+        client, _IMPORTER_SCRIPT, filename="imp.py"
     )
-    importer = (
-        await client.post("/api/v1/importers", json={"name": "importer-1"})
-    ).json()
-    await client.post(
-        f"/api/v1/importers/{importer['id']}/versions",
+    importer_name = _unique("importer")
+    imp_plugin_resp = await client.post(
+        "/api/v1/importers", json={"name": importer_name}
+    )
+    assert imp_plugin_resp.status_code == 201, imp_plugin_resp.text
+    importer_id = imp_plugin_resp.json()["id"]
+
+    imp_ver_resp = await client.post(
+        f"/api/v1/importers/{importer_id}/versions",
         json={
             "source": {
                 "type": "script",
-                "blob_id": importer_script_blob_id,
-                "entrypoint": "run",
+                "blob_id": importer_script_blob,
+                "entrypoint": "parse",
             }
         },
     )
-    import_ = (
-        await client.post(
-            "/api/v1/imports",
-            json={
-                "importer": "importer-1",
-                "agent_id": agent["id"],
-                "payload_blob_id": payload_blob_id,
-            },
-        )
-    ).json()
-    assert import_["agent_id"] == agent["id"]
-    tasks = (await client.get(f"/api/v1/jobs/{import_['job_id']}/tasks")).json()[
-        "items"
-    ]
+    assert imp_ver_resp.status_code == 201, imp_ver_resp.text
+
+    payload_blob = await _upload_blob(
+        client, f"payload-{uuid.uuid4().hex}".encode(), filename="traces.jsonl"
+    )
+    import_resp = await client.post(
+        "/api/v1/imports",
+        json={
+            "importer": importer_name,
+            "agent_id": agent_id,
+            "source": {"type": "blob", "blob_id": payload_blob},
+        },
+    )
+    assert import_resp.status_code == 201, import_resp.text
+    import_ = import_resp.json()
+    assert import_["agent_id"] == agent_id
+
+    tasks_resp = await client.get(f"/api/v1/jobs/{import_['job_id']}/tasks")
+    assert tasks_resp.status_code == 200, tasks_resp.text
+    tasks = tasks_resp.json()["items"]
+    assert tasks
     assert tasks[0]["import_id"] == import_["id"]
 
     return {
-        "agent_id": agent["id"],
-        "version_ids": [version["id"], other_version["id"]],
+        "agent_id": agent_id,
+        "version_ids": [v1_id, v2_id],
         "session_ids": session_ids,
-        "secret_id": secret["id"],
-        "session_tag_id": session_tag["id"],
-        "version_tag_id": version_tag["id"],
-        "cohort_id": cohort["id"],
-        "investigation_id": investigation["id"],
-        "experiment_id": experiment["id"],
+        "secret_id": secret_id,
+        "session_tag_id": session_tag_id,
+        "version_tag_id": version_tag_id,
+        "cohort_id": cohort_id,
+        "investigation_id": investigation_id,
+        "experiment_id": experiment_id,
+        "evaluator_name": evaluator_name,
         "task_id": tasks[0]["id"],
     }
 
 
-async def test_delete_agent_retains_its_full_subtree() -> None:
-    """Hide only the agent, keeping its full subtree readable."""
-    settings = db_settings()
-    async with lifespan_client(settings) as client:
-        setup = await _setup_agent_subtree(client)
-
-        response = await client.delete(f"/api/v1/agents/{setup['agent_id']}")
-        assert response.status_code == 204
-
-        assert (
-            await client.get(f"/api/v1/agents/{setup['agent_id']}")
-        ).status_code == 404
-        for session_id in setup["session_ids"]:
-            assert (
-                await client.get(f"/api/v1/sessions/{session_id}")
-            ).status_code == 200
-        for version_id in setup["version_ids"]:
-            assert (
-                await client.get(f"/api/v1/agent-versions/{version_id}")
-            ).status_code == 200
-        assert (
-            await client.get(f"/api/v1/cohorts/{setup['cohort_id']}")
-        ).status_code == 200
-        assert (
-            await client.get(f"/api/v1/investigations/{setup['investigation_id']}")
-        ).status_code == 200
-        assert (
-            await client.get(f"/api/v1/experiments/{setup['experiment_id']}")
-        ).status_code == 200
-        assert (
-            await client.get(f"/api/v1/secrets/{setup['secret_id']}")
-        ).status_code == 200
-
-        tags = (await client.get("/api/v1/tags")).json()["items"]
-        tag_ids = {tag["id"] for tag in tags}
-        assert setup["session_tag_id"] in tag_ids
-        assert setup["version_tag_id"] in tag_ids
-        assert (
-            await client.delete(
-                f"/api/v1/tags/{setup['session_tag_id']}/links/session/"
-                f"{setup['session_ids'][0]}"
-            )
-        ).status_code == 204
-        assert (
-            await client.delete(
-                f"/api/v1/tags/{setup['version_tag_id']}/links/agent_version/"
-                f"{setup['version_ids'][0]}"
-            )
-        ).status_code == 204
-
-        engine = create_async_engine(DatabaseService.generate_database_uri(settings))
-        try:
-            async with engine.connect() as connection:
-                agent_row = (
-                    await connection.execute(
-                        text("SELECT deleted_at FROM agent WHERE id = :id"),
-                        {"id": setup["agent_id"]},
-                    )
-                ).one_or_none()
-                assert agent_row is not None
-                assert agent_row.deleted_at is not None
-                task_row = (
-                    await connection.execute(
-                        text("SELECT id FROM task WHERE id = :id"),
-                        {"id": setup["task_id"]},
-                    )
-                ).one_or_none()
-                assert task_row is not None
-        finally:
-            await engine.dispose()
-
-
-async def test_create_children_of_deleted_agent_not_found(
-    client: httpx.AsyncClient,
+async def test_soft_deleting_agent_retains_full_subtree_and_db_rows(
+    server: ServerContext,
 ) -> None:
-    """Observe HTTP 404 for every create under a deleted agent."""
+    """Hide only the agent on soft delete while keeping its subtree and DB rows."""
+    client = server.client
     setup = await _setup_agent_subtree(client)
+    agent_id = setup["agent_id"]
 
-    response = await client.delete(f"/api/v1/agents/{setup['agent_id']}")
-    assert response.status_code == 204
+    delete_resp = await client.delete(f"/api/v1/agents/{agent_id}")
+    assert delete_resp.status_code == 204, delete_resp.text
 
-    response = await client.post(
+    assert (await client.get(f"/api/v1/agents/{agent_id}")).status_code == 404
+    for session_id in setup["session_ids"]:
+        assert (await client.get(f"/api/v1/sessions/{session_id}")).status_code == 200
+    for version_id in setup["version_ids"]:
+        assert (
+            await client.get(f"/api/v1/agent-versions/{version_id}")
+        ).status_code == 200
+    assert (
+        await client.get(f"/api/v1/cohorts/{setup['cohort_id']}")
+    ).status_code == 200
+    assert (
+        await client.get(f"/api/v1/investigations/{setup['investigation_id']}")
+    ).status_code == 200
+    assert (
+        await client.get(f"/api/v1/experiments/{setup['experiment_id']}")
+    ).status_code == 200
+    assert (
+        await client.get(f"/api/v1/secrets/{setup['secret_id']}")
+    ).status_code == 200
+
+    tags_resp = await client.get("/api/v1/tags", params={"size": 100})
+    assert tags_resp.status_code == 200, tags_resp.text
+    tag_ids = {item["id"] for item in tags_resp.json()["items"]}
+    assert {setup["session_tag_id"], setup["version_tag_id"]} <= tag_ids
+
+    unlink_sess = await client.delete(
+        f"/api/v1/tags/{setup['session_tag_id']}/links/session/{setup['session_ids'][0]}"
+    )
+    unlink_ver = await client.delete(
+        f"/api/v1/tags/{setup['version_tag_id']}/links/agent_version/"
+        f"{setup['version_ids'][0]}"
+    )
+    assert unlink_sess.status_code == 204, unlink_sess.text
+    assert unlink_ver.status_code == 204, unlink_ver.text
+
+    async for db_session in server.app.state.database.get_async_session():
+        agent_row = (
+            await db_session.execute(
+                text("SELECT deleted_at FROM agent WHERE id = :agent_id"),
+                {"agent_id": uuid.UUID(agent_id)},
+            )
+        ).one_or_none()
+        assert agent_row is not None
+        assert agent_row.deleted_at is not None
+
+        task_row = (
+            await db_session.execute(
+                text("SELECT id FROM task WHERE id = :task_id"),
+                {"task_id": uuid.UUID(setup["task_id"])},
+            )
+        ).one_or_none()
+        assert task_row is not None
+
+
+async def test_creating_child_resources_under_deleted_agent_returns_404(
+    server: ServerContext,
+) -> None:
+    """Prove creating any child resource under a soft-deleted agent returns HTTP 404."""
+    client = server.client
+    setup = await _setup_agent_subtree(client)
+    agent_id = setup["agent_id"]
+
+    delete_resp = await client.delete(f"/api/v1/agents/{agent_id}")
+    assert delete_resp.status_code == 204, delete_resp.text
+
+    session_resp = await client.post(
         "/api/v1/sessions",
         json={
-            "agent_id": setup["agent_id"],
+            "agent_id": agent_id,
             "origin": "recorded",
-            "inputs": {"q": "hi"},
-            "outputs": None,
+            "status": "completed",
+            "inputs": {},
+            "outputs": {},
         },
     )
-    assert response.status_code == 404
-    response = await client.post(
-        f"/api/v1/agents/{setup['agent_id']}/versions", json={}
+    assert session_resp.status_code == 404
+
+    version_resp = await client.post(f"/api/v1/agents/{agent_id}/versions", json={})
+    assert version_resp.status_code == 404
+
+    cohort_resp = await client.post(
+        "/api/v1/cohorts",
+        json={"name": _unique("cohort"), "agent_id": agent_id},
     )
-    assert response.status_code == 404
-    response = await client.post(
-        "/api/v1/cohorts", json={"name": "cohort-2", "agent_id": setup["agent_id"]}
-    )
-    assert response.status_code == 404
-    response = await client.post(
+    assert cohort_resp.status_code == 404
+
+    experiment_resp = await client.post(
         "/api/v1/experiments",
         json={
-            "name": "exp2",
-            "agent_id": setup["agent_id"],
-            "evaluators": [{"evaluator": "accuracy"}],
+            "name": _unique("exp"),
+            "agent_id": agent_id,
+            "evaluators": [{"evaluator": setup["evaluator_name"]}],
         },
     )
-    assert response.status_code == 404
-    response = await client.post(
+    assert experiment_resp.status_code == 404
+
+    investigation_resp = await client.post(
         "/api/v1/investigations",
-        json={
-            "agent_id": setup["agent_id"],
-            "name": "other-failures",
-            "sessions": [],
-        },
+        json={"agent_id": agent_id, "name": _unique("inv"), "sessions": []},
     )
-    assert response.status_code == 404
+    assert investigation_resp.status_code == 404
 
 
-async def test_concurrent_deletes_of_one_agent_hide_it() -> None:
-    """Race two deletes of the same agent, each observing 204 or 404."""
-    settings = db_settings(DB_POOL_SIZE=2, DB_MAX_OVERFLOW=0)
-    async with lifespan_client(settings) as client:
-        agent = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
-
-        first, second = await asyncio.gather(
-            client.delete(f"/api/v1/agents/{agent['id']}"),
-            client.delete(f"/api/v1/agents/{agent['id']}"),
-        )
-        statuses = {first.status_code, second.status_code}
-        assert statuses <= {204, 404}, (first.text, second.text)
-        assert 204 in statuses
-        assert (await client.get(f"/api/v1/agents/{agent['id']}")).status_code == 404
-
-
-async def test_concurrent_session_creates_racing_agent_delete() -> None:
-    """Race session creates against the agent delete without server errors."""
-    # Each session create holds a request connection plus a counter-bump
-    # connection, so the pool must fit every racer at once.
-    settings = db_settings(DB_POOL_SIZE=10, DB_MAX_OVERFLOW=0)
-    async with lifespan_client(settings) as client:
-        agent = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
-
-        async def create_session() -> httpx.Response:
-            return await client.post(
-                "/api/v1/sessions",
-                json={
-                    "agent_id": agent["id"],
-                    "origin": "recorded",
-                    "inputs": {"q": "hi"},
-                    "outputs": None,
-                },
-            )
-
-        delete_response, *create_responses = await asyncio.gather(
-            client.delete(f"/api/v1/agents/{agent['id']}"),
-            *(create_session() for _ in range(4)),
-        )
-        assert delete_response.status_code == 204, delete_response.text
-        for response in create_responses:
-            assert response.status_code in (201, 404), response.text
-
-
-async def test_delete_agent_retains_standalone_replays(
-    client: httpx.AsyncClient,
+async def test_concurrent_deletes_of_one_agent_hide_it_cleanly(
+    server: ServerContext,
 ) -> None:
-    """Delete an agent whose session is the baseline of a standalone replay."""
+    """Prove racing two deletes of one agent returns 204/404 and hides the agent."""
+    client = server.client
+    agent = await _create_agent(client)
+    agent_id = agent["id"]
+
+    async with asyncio.TaskGroup() as group:
+        tasks = [
+            group.create_task(client.delete(f"/api/v1/agents/{agent_id}")),
+            group.create_task(client.delete(f"/api/v1/agents/{agent_id}")),
+        ]
+    statuses = [task.result().status_code for task in tasks]
+    assert all(status in {204, 404} for status in statuses), statuses
+    assert 204 in statuses
+
+    assert (await client.get(f"/api/v1/agents/{agent_id}")).status_code == 404
+
+
+async def test_concurrent_session_creates_racing_agent_delete_never_5xx(
+    server: ServerContext,
+) -> None:
+    """Race session creates against an agent delete without server errors."""
+    client = server.client
+    agent = await _create_agent(client)
+    agent_id = agent["id"]
+
+    async with asyncio.TaskGroup() as group:
+        delete_task = group.create_task(client.delete(f"/api/v1/agents/{agent_id}"))
+        create_tasks = [
+            group.create_task(
+                client.post(
+                    "/api/v1/sessions",
+                    json={
+                        "agent_id": agent_id,
+                        "origin": "recorded",
+                        "status": "completed",
+                        "inputs": {"i": idx},
+                        "outputs": {"ok": True},
+                    },
+                )
+            )
+            for idx in range(4)
+        ]
+
+    delete_resp = delete_task.result()
+    assert delete_resp.status_code == 204, delete_resp.text
+    for task in create_tasks:
+        response = task.result()
+        assert response.status_code < 500, response.text
+        assert response.status_code in {201, 404}
+
+
+async def test_deleting_agent_retains_standalone_replays(
+    server: ServerContext,
+) -> None:
+    """Keep a standalone replay and its job readable after deleting the agent."""
+    client = server.client
     setup = await _setup_agent_subtree(client)
-    response = await client.post(
+    agent_id = setup["agent_id"]
+
+    replay_resp = await client.post(
         "/api/v1/replays",
         json={
             "baseline_session_id": setup["session_ids"][2],
-            "evaluators": [{"evaluator": "accuracy"}],
+            "evaluators": [{"evaluator": setup["evaluator_name"]}],
             "baseline_evaluation_mode": "none",
         },
     )
-    assert response.status_code == 201, response.text
-    job_id = response.json()["job_id"]
+    assert replay_resp.status_code == 201, replay_resp.text
+    job_id = replay_resp.json()["job_id"]
+    assert job_id is not None
 
-    response = await client.delete(f"/api/v1/agents/{setup['agent_id']}")
-    assert response.status_code == 204, response.text
-    assert (await client.get(f"/api/v1/agents/{setup['agent_id']}")).status_code == 404
+    delete_resp = await client.delete(f"/api/v1/agents/{agent_id}")
+    assert delete_resp.status_code == 204, delete_resp.text
+
+    assert (await client.get(f"/api/v1/agents/{agent_id}")).status_code == 404
     assert (await client.get(f"/api/v1/jobs/{job_id}")).status_code == 200
-    replays = (await client.get("/api/v1/replays")).json()["items"]
-    assert job_id in {replay["job_id"] for replay in replays}
+
+    replays_resp = await client.get("/api/v1/replays", params={"size": "100"})
+    assert replays_resp.status_code == 200, replays_resp.text
+    replay_job_ids = {item["job_id"] for item in replays_resp.json()["items"]}
+    assert job_id in replay_job_ids

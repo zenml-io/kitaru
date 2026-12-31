@@ -13,12 +13,15 @@
 #  permissions and limitations under the License.
 """End-to-end auth tests against PostgreSQL."""
 
+import uuid
 from collections.abc import AsyncGenerator
-from typing import Annotated
+from dataclasses import dataclass
+from typing import Annotated, Any
 
 import httpx
 import pytest
-from fastapi import APIRouter, Depends, FastAPI
+import pytest_asyncio
+from fastapi import APIRouter, Depends
 
 from conftest import (
     drop_test_database,
@@ -36,25 +39,66 @@ from kitaru.server.api.config import APISettings
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.database.service import DatabaseService
 
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
-def pg_settings() -> APISettings:
+_probe_router = APIRouter(route_class=KitaruAPIRoute)
+
+
+@_probe_router.get("/api/v1/__test__/boom")
+async def _boom(actor: Annotated[AuthContext, Depends(authorize)]) -> None:
+    """Raise after authentication to verify side-effect persistence."""
+    _ = actor
+    raise RuntimeError("handler failure after authentication")
+
+
+@dataclass(frozen=True)
+class AuthServer:
+    """Running FastAPI client and cached default-account auth headers."""
+
+    client: httpx.AsyncClient
+    user_headers: dict[str, str]
+
+
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:10]}"
+
+
+def pg_settings(**overrides: Any) -> APISettings:
     """Build API settings for the local auth scheme on the test database.
+
+    Args:
+        **overrides: Additional settings overrides.
 
     Returns:
         Settings for local authentication.
     """
-    return local_settings(use_db=True, DEFAULT_ACCOUNT_PASSWORD="secret")
+    return local_settings(
+        use_db=True,
+        DEFAULT_ACCOUNT_PASSWORD="secret",
+        TASK_SWEEP_INTERVAL_SECONDS=0,
+        **overrides,
+    )
 
 
-@pytest.fixture
-async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
-    """Provide an HTTP client for the app running its full lifespan."""
-    async with lifespan_client(pg_settings()) as client:
-        yield client
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def auth_server() -> AsyncGenerator[AuthServer, None]:
+    """Boot one app lifespan and cache a JWT header."""
+    async with lifespan_client(
+        pg_settings(),
+        mutate_app=lambda app: app.include_router(_probe_router),
+    ) as client:
+        response = await client.post(
+            "/api/v1/login",
+            data={"username": "default", "password": "secret"},
+        )
+        assert response.status_code == 200, response.text
+        user_headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
+        yield AuthServer(client=client, user_headers=user_headers)
 
 
-async def test_login_and_api_key_flow(client: httpx.AsyncClient) -> None:
+async def test_login_and_api_key_flow(auth_server: AuthServer) -> None:
     """Log in as the default account and authenticate with an API key."""
+    client = auth_server.client
     response = await client.get("/api/v1/api-keys")
     assert response.status_code == 401
 
@@ -65,7 +109,7 @@ async def test_login_and_api_key_flow(client: httpx.AsyncClient) -> None:
     user_headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
 
     response = await client.post(
-        "/api/v1/api-keys", json={"name": "ci"}, headers=user_headers
+        "/api/v1/api-keys", json={"name": _unique("ci")}, headers=user_headers
     )
     assert response.status_code == 201
     created = response.json()
@@ -75,7 +119,10 @@ async def test_login_and_api_key_flow(client: httpx.AsyncClient) -> None:
     key_headers = {"Authorization": f"Bearer {key}"}
     response = await client.get("/api/v1/api-keys", headers=key_headers)
     assert response.status_code == 200
-    assert response.json()["items"][0]["last_used"] is not None
+    listed = next(
+        item for item in response.json()["items"] if item["id"] == created["id"]
+    )
+    assert listed["last_used"] is not None
 
     # Revoking the key invalidates it immediately.
     response = await client.patch(
@@ -89,9 +136,9 @@ async def test_login_and_api_key_flow(client: httpx.AsyncClient) -> None:
     assert response.status_code == 401
 
 
-async def test_login_wrong_password(client: httpx.AsyncClient) -> None:
+async def test_login_wrong_password(auth_server: AuthServer) -> None:
     """Observe HTTP 401 for a wrong default account password."""
-    response = await client.post(
+    response = await auth_server.client.post(
         "/api/v1/login", data={"username": "default", "password": "wrong"}
     )
     assert response.status_code == 401
@@ -99,7 +146,7 @@ async def test_login_wrong_password(client: httpx.AsyncClient) -> None:
 
 
 async def test_default_account_bootstrap_idempotent() -> None:
-    """Bootstrap the same default account across two lifespans."""
+    """Bootstrap the same default account across two migration-enabled lifespans."""
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
     settings = pg_settings()
@@ -122,35 +169,24 @@ async def test_default_account_bootstrap_idempotent() -> None:
     assert account_ids[0] == account_ids[1]
 
 
-async def test_failed_request_still_records_api_key_last_used() -> None:
+async def test_failed_request_still_records_api_key_last_used(
+    auth_server: AuthServer,
+) -> None:
     """A handler failure after authentication keeps the last_used update."""
-    probe_router = APIRouter(route_class=KitaruAPIRoute)
+    client = auth_server.client
+    user_headers = auth_server.user_headers
 
-    @probe_router.get("/api/v1/__test__/boom")
-    async def boom(actor: Annotated[AuthContext, Depends(authorize)]) -> None:
-        raise RuntimeError("handler failure after authentication")
-
-    def mount(app: FastAPI) -> None:
-        app.include_router(probe_router)
-
-    async with lifespan_client(pg_settings(), mutate_app=mount) as client:
-        response = await client.post(
-            "/api/v1/login", data={"username": "default", "password": "secret"}
+    created = (
+        await client.post(
+            "/api/v1/api-keys", json={"name": _unique("boom")}, headers=user_headers
         )
-        assert response.status_code == 200
-        user_headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
+    ).json()
+    key_headers = {"Authorization": f"Bearer {created['key']}"}
 
-        created = (
-            await client.post(
-                "/api/v1/api-keys", json={"name": "boom"}, headers=user_headers
-            )
-        ).json()
-        key_headers = {"Authorization": f"Bearer {created['key']}"}
+    with pytest.raises(RuntimeError, match="handler failure"):
+        await client.get("/api/v1/__test__/boom", headers=key_headers)
 
-        with pytest.raises(RuntimeError, match="handler failure"):
-            await client.get("/api/v1/__test__/boom", headers=key_headers)
-
-        response = await client.get(
-            f"/api/v1/api-keys/{created['id']}", headers=user_headers
-        )
-        assert response.json()["last_used"] is not None
+    response = await client.get(
+        f"/api/v1/api-keys/{created['id']}", headers=user_headers
+    )
+    assert response.json()["last_used"] is not None

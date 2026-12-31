@@ -21,13 +21,15 @@ from typing import Any
 
 import httpx
 import pytest
+import pytest_asyncio
 from fastapi import FastAPI
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from conftest import (
+    cloned_database,
     control_plane_settings,
-    drop_test_database,
+    migrated_database_template,
     pg_session,
     postgres_available,
 )
@@ -49,9 +51,10 @@ from kitaru.server.api.app import create_app
 from kitaru.server.api.config import APISettings
 from kitaru.server.application.models.workspace_identity import WorkspaceIdentity
 from kitaru.server.application.services.server_analytics import ServerAnalytics
-from kitaru.server.database.service import DatabaseService
 from kitaru.server.domain.account import AccountNotFound
 from kitaru_test_support import FakeControlPlaneClient
+
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 WORKSPACE = WorkspaceIdentity(
     organization_id=uuid.uuid4(), organization_name="acme", workspace_name="ml"
@@ -59,17 +62,23 @@ WORKSPACE = WorkspaceIdentity(
 USER = ControlPlaneUser(id=uuid.uuid4(), username="alice")
 
 
-@pytest.fixture
-async def settings() -> AsyncGenerator[APISettings, None]:
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def migrated_template_db() -> AsyncGenerator[str, None]:
+    """Create and migrate one empty PostgreSQL template database for the module."""
+    async with migrated_database_template() as template_name:
+        yield template_name
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def settings(migrated_template_db: str) -> AsyncGenerator[APISettings, None]:
     """Provide settings with analytics on for a fresh database servers share."""
-    if not await postgres_available():
-        pytest.skip("PostgreSQL is not reachable")
-    values = control_plane_settings(use_db=True, ANALYTICS_OPT_IN=True)
-    await DatabaseService.create_db(values)
-    try:
-        yield values
-    finally:
-        await drop_test_database(values)
+    values = control_plane_settings(
+        use_db=True,
+        ANALYTICS_OPT_IN=True,
+        TASK_SWEEP_INTERVAL_SECONDS=0,
+    )
+    async with cloned_database(migrated_template_db, values) as cloned_settings:
+        yield cloned_settings
 
 
 @pytest.fixture

@@ -11,121 +11,144 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
 #  or implied. See the License for the specific language governing
 #  permissions and limitations under the License.
-"""Adversarial concurrency tests for request_jobs_cancel settling jobs inline."""
+"""PostgreSQL concurrency tests for inline job cancellation and settlement."""
 
 import asyncio
 import uuid
+from collections.abc import AsyncGenerator
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
+import pytest
+import pytest_asyncio
+from fastapi import FastAPI
 
-from conftest import db_settings, lifespan_client
+from conftest import db_settings, lifespan_app
+from kitaru.server.api import task_sweeper
+from kitaru.server.api.config import APISettings
 
-AGENT_SCOPE = {"claims": [{"kind": "agent"}]}
-EVALUATOR_SCOPE = {"claims": [{"kind": "evaluator"}]}
-RUNTIME = {"platform": "bare"}
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
-
-def assert_no_server_error(responses: list[httpx.Response]) -> None:
-    """Fail with the response bodies when any racer got a server error.
-
-    Args:
-        responses: Responses collected from a race.
-    """
-    failures = [
-        (
-            response.request.method,
-            str(response.request.url),
-            response.status_code,
-            response.text,
-        )
-        for response in responses
-        if response.status_code >= 500
-    ]
-    assert not failures, failures
+_TERMINAL_TASK_STATUSES = frozenset({"completed", "failed", "canceled"})
+_EVALUATOR_SCRIPT = b"def score(session):\n    return [{'name': 'ok', 'score': 1.0}]\n"
 
 
-async def _agent_version(client: httpx.AsyncClient) -> tuple[str, str]:
-    """Create an agent and a runnable version.
+@dataclass(frozen=True)
+class ServerContext:
+    """Running FastAPI app and HTTP client backed by one PostgreSQL database."""
 
-    Returns:
-        Agent id and agent version id.
-    """
-    agent = (
-        await client.post(
-            "/api/v1/agents", json={"name": f"assistant-{uuid.uuid4().hex[:8]}"}
-        )
-    ).json()
-    version = (
-        await client.post(
-            f"/api/v1/agents/{agent['id']}/versions",
-            json={"run_spec": {"command": "run.sh", "timeout_seconds": 60}},
-        )
-    ).json()
-    return agent["id"], version["id"]
+    client: httpx.AsyncClient
+    app: FastAPI
+    settings: APISettings
 
 
-async def _baseline_session(
-    client: httpx.AsyncClient, agent_id: str, version_id: str, status: str = "completed"
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def server() -> AsyncGenerator[ServerContext, None]:
+    """Boot the FastAPI lifespan once on a dedicated PostgreSQL database."""
+    settings = db_settings(
+        DB_POOL_SIZE=32,
+        DB_MAX_OVERFLOW=24,
+        TASK_SWEEP_INTERVAL_SECONDS=0,
+    )
+    async with lifespan_app(settings) as (app, client):
+        yield ServerContext(client=client, app=app, settings=settings)
+
+
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:10]}"
+
+
+async def _sweep(ctx: ServerContext) -> None:
+    await task_sweeper.sweep_once(
+        ctx.app.state.database,
+        ctx.settings,
+        ctx.app.state.analytics,
+    )
+
+
+async def _upload_blob(
+    client: httpx.AsyncClient, content: bytes, filename: str = "eval.py"
 ) -> str:
-    """Create a recorded session to replay.
-
-    Returns:
-        Session id.
-    """
-    session = (
-        await client.post(
-            "/api/v1/sessions",
-            json={
-                "agent_id": agent_id,
-                "agent_version_id": version_id,
-                "origin": "recorded",
-                "status": status,
-                "inputs": {"q": "hi"},
-                "outputs": None,
-            },
-        )
-    ).json()
-    return session["id"]
+    response = await client.post(
+        "/api/v1/blobs",
+        files={"file": (filename, content, "text/x-python")},
+    )
+    assert response.status_code in {200, 201}, response.text
+    return response.json()["id"]
 
 
-async def _register_evaluator(client: httpx.AsyncClient) -> str:
-    """Register an evaluator with a runnable version.
+async def _create_agent_and_version(client: httpx.AsyncClient) -> tuple[str, str]:
+    agent_resp = await client.post(
+        "/api/v1/agents",
+        json={"name": _unique("agent"), "description": "cancel concurrency"},
+    )
+    assert agent_resp.status_code == 201, agent_resp.text
+    agent_id = agent_resp.json()["id"]
 
-    Returns:
-        Evaluator name.
-    """
-    name = f"accuracy-{uuid.uuid4().hex[:8]}"
-    blob = (
-        await client.post(
-            "/api/v1/blobs",
-            files={"file": ("score.py", b"def score(): pass", "text/plain")},
-        )
-    ).json()
-    evaluator = (
-        await client.post("/api/v1/evaluators", json={"name": name, "metadata": {}})
-    ).json()
-    await client.post(
-        f"/api/v1/evaluators/{evaluator['id']}/versions",
+    version_resp = await client.post(
+        f"/api/v1/agents/{agent_id}/versions",
+        json={"run_spec": {"command": "echo ok"}},
+    )
+    assert version_resp.status_code == 201, version_resp.text
+    return agent_id, version_resp.json()["id"]
+
+
+async def _create_recorded_session(
+    client: httpx.AsyncClient, agent_id: str, agent_version_id: str
+) -> str:
+    response = await client.post(
+        "/api/v1/sessions",
         json={
-            "source": {"type": "script", "blob_id": blob["id"], "entrypoint": "score"}
+            "agent_id": agent_id,
+            "agent_version_id": agent_version_id,
+            "origin": "recorded",
+            "status": "completed",
+            "inputs": {"prompt": "hello"},
+            "outputs": {"answer": "world"},
         },
     )
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+async def _create_script_evaluator(
+    client: httpx.AsyncClient, agent_id: str | None = None
+) -> str:
+    blob_id = await _upload_blob(client, _EVALUATOR_SCRIPT)
+    name = _unique("eval")
+    payload: dict[str, Any] = {"name": name}
+    if agent_id is not None:
+        payload["agent_id"] = agent_id
+    eval_resp = await client.post("/api/v1/evaluators", json=payload)
+    assert eval_resp.status_code == 201, eval_resp.text
+    evaluator_id = eval_resp.json()["id"]
+
+    version_resp = await client.post(
+        f"/api/v1/evaluators/{evaluator_id}/versions",
+        json={
+            "source": {
+                "type": "script",
+                "blob_id": blob_id,
+                "entrypoint": "score",
+            }
+        },
+    )
+    assert version_resp.status_code == 201, version_resp.text
     return name
 
 
-async def _standalone_replay(
-    client: httpx.AsyncClient, baseline_id: str, evaluator_name: str
+async def _create_standalone_replay(
+    client: httpx.AsyncClient,
+    baseline_session_id: str,
+    agent_version_id: str,
+    evaluator_name: str,
 ) -> dict[str, Any]:
-    """Create a standalone replay of a baseline session.
-
-    Returns:
-        Created replay.
-    """
     response = await client.post(
         "/api/v1/replays",
         json={
-            "baseline_session_id": baseline_id,
+            "baseline_session_id": baseline_session_id,
+            "agent_version_id": agent_version_id,
             "evaluators": [{"evaluator": evaluator_name}],
         },
     )
@@ -133,474 +156,483 @@ async def _standalone_replay(
     return response.json()
 
 
-async def _register_worker(
-    client: httpx.AsyncClient, scope: dict[str, Any]
-) -> dict[str, str]:
-    """Register a worker able to claim tasks of the given scope.
-
-    Returns:
-        Authorization header for the worker.
-    """
-    registration = (
-        await client.post(
-            "/api/v1/workers",
-            json={
-                "name": f"worker-{uuid.uuid4().hex[:8]}",
-                "scope": scope,
-                "runtime": RUNTIME,
-                "metadata": {},
-            },
-        )
-    ).json()
-    return {"Authorization": f"Bearer {registration['token']}"}
+async def _list_job_tasks(
+    client: httpx.AsyncClient, job_id: str
+) -> list[dict[str, Any]]:
+    response = await client.get(f"/api/v1/jobs/{job_id}/tasks", params={"size": 100})
+    assert response.status_code == 200, response.text
+    return response.json()["items"]
 
 
-async def _claim_one(
-    client: httpx.AsyncClient, worker_headers: dict[str, str]
-) -> tuple[dict[str, Any], dict[str, str]] | None:
-    """Claim one pending task matching the worker's scope.
-
-    Returns:
-        Claimed task and its task token header, or None when nothing is
-        pending yet.
-    """
-    claimed = (
-        await client.post(
-            "/api/v1/tasks/claim", json={"max_tasks": 1}, headers=worker_headers
-        )
-    ).json()
-    tasks = claimed["tasks"]
-    if not tasks:
-        return None
-    entry = tasks[0]
-    return entry["task"], {"Authorization": f"Bearer {entry['token']}"}
-
-
-async def _claim_one_retrying(
-    client: httpx.AsyncClient, worker_headers: dict[str, str], attempts: int = 50
-) -> tuple[dict[str, Any], dict[str, str]]:
-    """Claim one pending task, retrying briefly while it has not been created yet.
-
-    Returns:
-        Claimed task and its task token header.
-    """
-    for _ in range(attempts):
-        claimed = await _claim_one(client, worker_headers)
-        if claimed is not None:
-            return claimed
-        await asyncio.sleep(0.05)
-    raise AssertionError("No task became claimable in time")
-
-
-async def _experiment_with_evaluator(
-    client: httpx.AsyncClient, agent_id: str, evaluator_name: str
-) -> dict[str, Any]:
-    """Create an experiment scoring with one evaluator.
-
-    Returns:
-        Created experiment.
-    """
+async def _register_agent_worker(
+    client: httpx.AsyncClient, agent_version_id: str, job_id: str
+) -> tuple[str, str]:
     response = await client.post(
+        "/api/v1/workers",
+        json={
+            "name": _unique("worker"),
+            "scope": {
+                "claims": [{"kind": "agent", "agent_version_id": agent_version_id}],
+                "job_id": job_id,
+            },
+            "runtime": {"platform": "bare"},
+        },
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    return data["worker"]["id"], data["token"]
+
+
+async def test_concurrent_cancels_on_pending_replay_job_settle_once(
+    server: ServerContext,
+) -> None:
+    """Settle a pending replay job once under 24 concurrent cancels and sweeps."""
+    client = server.client
+    agent_id, version_id = await _create_agent_and_version(client)
+    session_id = await _create_recorded_session(client, agent_id, version_id)
+    evaluator_name = await _create_script_evaluator(client, agent_id=agent_id)
+    replay = await _create_standalone_replay(
+        client, session_id, version_id, evaluator_name
+    )
+    job_id = replay["job_id"]
+    assert job_id is not None
+
+    initial_tasks = await _list_job_tasks(client, job_id)
+    assert {task["kind"] for task in initial_tasks} == {"agent", "evaluator"}
+
+    async with asyncio.TaskGroup() as group:
+        cancel_tasks = [
+            group.create_task(client.post(f"/api/v1/jobs/{job_id}/cancel"))
+            for _ in range(24)
+        ]
+        for _ in range(3):
+            group.create_task(_sweep(server))
+    responses = [task.result() for task in cancel_tasks]
+
+    assert len(responses) == 24
+    for response in responses:
+        assert response.status_code < 500, response.text
+        assert response.status_code in {200, 404, 409}
+
+    await _sweep(server)
+    job_resp = await client.get(f"/api/v1/jobs/{job_id}")
+    assert job_resp.status_code == 200, job_resp.text
+    job = job_resp.json()
+    assert job["status"] == "canceled"
+    assert job["ended_at"] is not None
+    settled_ended_at = job["ended_at"]
+
+    final_tasks = await _list_job_tasks(client, job_id)
+    assert final_tasks
+    assert all(task["status"] in _TERMINAL_TASK_STATUSES for task in final_tasks)
+
+    await _sweep(server)
+    async with asyncio.TaskGroup() as group:
+        followup_tasks = [
+            group.create_task(client.post(f"/api/v1/jobs/{job_id}/cancel"))
+            for _ in range(10)
+        ]
+        group.create_task(_sweep(server))
+    followup_responses = [task.result() for task in followup_tasks]
+    assert len(followup_responses) == 10
+    for response in followup_responses:
+        assert response.status_code < 500, response.text
+        assert response.status_code in {200, 404, 409}
+
+    after_resp = await client.get(f"/api/v1/jobs/{job_id}")
+    assert after_resp.status_code == 200, after_resp.text
+    after_job = after_resp.json()
+    assert after_job["status"] == "canceled"
+    assert after_job["ended_at"] == settled_ended_at
+
+
+async def test_many_jobs_canceled_concurrently_by_multiple_racers(
+    server: ServerContext,
+) -> None:
+    """Settle 24 replay jobs canceled concurrently by multiple racers."""
+    client = server.client
+    agent_id, version_id = await _create_agent_and_version(client)
+    evaluator_name = await _create_script_evaluator(client, agent_id=agent_id)
+
+    async with asyncio.TaskGroup() as group:
+        session_tasks = [
+            group.create_task(_create_recorded_session(client, agent_id, version_id))
+            for _ in range(24)
+        ]
+    session_ids = [task.result() for task in session_tasks]
+
+    async with asyncio.TaskGroup() as group:
+        replay_tasks = [
+            group.create_task(
+                _create_standalone_replay(
+                    client, session_id, version_id, evaluator_name
+                )
+            )
+            for session_id in session_ids
+        ]
+    job_ids = [task.result()["job_id"] for task in replay_tasks]
+    assert all(job_id is not None for job_id in job_ids)
+
+    async with asyncio.TaskGroup() as group:
+        initial_task_lists = [
+            group.create_task(_list_job_tasks(client, job_id)) for job_id in job_ids
+        ]
+    for task_list in initial_task_lists:
+        assert {task["kind"] for task in task_list.result()} == {"agent", "evaluator"}
+
+    async with asyncio.TaskGroup() as group:
+        cancel_tasks = [
+            group.create_task(client.post(f"/api/v1/jobs/{job_id}/cancel"))
+            for job_id in job_ids
+            for _ in range(3)
+        ]
+    for cancel_task in cancel_tasks:
+        response = cancel_task.result()
+        assert response.status_code < 500, response.text
+        assert response.status_code in {200, 404, 409}
+
+    async with asyncio.TaskGroup() as group:
+        job_tasks = [
+            group.create_task(client.get(f"/api/v1/jobs/{job_id}"))
+            for job_id in job_ids
+        ]
+        final_task_lists = [
+            group.create_task(_list_job_tasks(client, job_id)) for job_id in job_ids
+        ]
+    for job_task, final_tasks_task in zip(job_tasks, final_task_lists, strict=True):
+        response = job_task.result()
+        assert response.status_code == 200, response.text
+        job = response.json()
+        assert job["status"] == "canceled"
+        assert job["ended_at"] is not None
+        tasks = final_tasks_task.result()
+        assert tasks
+        assert all(task["status"] in _TERMINAL_TASK_STATUSES for task in tasks)
+
+
+async def test_experiment_and_run_deletes_race_cancel_and_sweeper(
+    server: ServerContext,
+) -> None:
+    """Race experiment/run deletes against job cancels and sweeps without 5xx.
+
+    Every job that belonged to the run must settle canceled with all tasks
+    in terminal states.
+    """
+    client = server.client
+    agent_id, version_id = await _create_agent_and_version(client)
+    evaluator_name = await _create_script_evaluator(client, agent_id=agent_id)
+    session_ids = [
+        await _create_recorded_session(client, agent_id, version_id) for _ in range(6)
+    ]
+
+    cohort_resp = await client.post(
+        "/api/v1/cohorts",
+        json={"name": _unique("cohort"), "agent_id": agent_id},
+    )
+    assert cohort_resp.status_code == 201, cohort_resp.text
+    cohort_id = cohort_resp.json()["id"]
+
+    cohort_version_resp = await client.post(
+        f"/api/v1/cohorts/{cohort_id}/versions",
+        json={"add_session_ids": session_ids},
+    )
+    assert cohort_version_resp.status_code == 201, cohort_version_resp.text
+    cohort_version_id = cohort_version_resp.json()["id"]
+
+    experiment_resp = await client.post(
         "/api/v1/experiments",
         json={
-            "name": f"exp-{uuid.uuid4().hex[:8]}",
+            "name": _unique("exp"),
             "agent_id": agent_id,
             "evaluators": [{"evaluator": evaluator_name}],
         },
     )
-    assert response.status_code == 201, response.text
-    return response.json()
+    assert experiment_resp.status_code == 201, experiment_resp.text
+    experiment_id = experiment_resp.json()["id"]
 
-
-async def _cohort_version(
-    client: httpx.AsyncClient, agent_id: str, session_ids: list[str]
-) -> str:
-    """Create a cohort version holding the given sessions.
-
-    Returns:
-        Cohort version id.
-    """
-    cohort = (
-        await client.post(
-            "/api/v1/cohorts",
-            json={"name": f"cohort-{uuid.uuid4().hex[:8]}", "agent_id": agent_id},
-        )
-    ).json()
-    cohort_version = (
-        await client.post(
-            f"/api/v1/cohorts/{cohort['id']}/versions",
-            json={"add_session_ids": session_ids},
-        )
-    ).json()
-    return cohort_version["id"]
-
-
-async def _start_run(
-    client: httpx.AsyncClient,
-    experiment_id: str,
-    cohort_version_id: str,
-    agent_version_id: str,
-    evaluate_baselines: bool = False,
-) -> dict[str, Any]:
-    """Start an experiment run.
-
-    Returns:
-        Created run.
-    """
-    response = await client.post(
+    run_resp = await client.post(
         f"/api/v1/experiments/{experiment_id}/runs",
         json={
             "cohort_version_id": cohort_version_id,
-            "agent_version_id": agent_version_id,
-            "evaluate_baselines": evaluate_baselines,
+            "agent_version_id": version_id,
+            "baseline_evaluation_mode": "none",
         },
     )
-    assert response.status_code == 201, response.text
-    return response.json()
+    assert run_resp.status_code == 201, run_resp.text
+    run_id = run_resp.json()["id"]
 
+    jobs_resp = await client.get(
+        f"/api/v1/experiment-runs/{run_id}/jobs", params={"size": 100}
+    )
+    assert jobs_resp.status_code == 200, jobs_resp.text
+    job_ids = [item["id"] for item in jobs_resp.json()["items"]]
+    assert len(job_ids) == 6
 
-async def _run_job_ids(client: httpx.AsyncClient, run_id: str) -> list[str]:
-    """List the job ids backing an experiment run's replays.
-
-    Returns:
-        Job ids of the run.
-    """
-    response = await client.get(f"/api/v1/experiment-runs/{run_id}/jobs")
-    assert response.status_code == 200, response.text
-    return [job["id"] for job in response.json()["items"]]
-
-
-async def _poll_job_settled(
-    client: httpx.AsyncClient, job_id: str, timeout: float = 20.0
-) -> dict[str, Any]:
-    """Poll a job until it settles, failing if it never does.
-
-    Returns:
-        Settled job.
-    """
-    deadline = asyncio.get_event_loop().time() + timeout
-    while asyncio.get_event_loop().time() < deadline:
-        response = await client.get(f"/api/v1/jobs/{job_id}")
-        assert response.status_code == 200, response.text
-        job = response.json()
-        if job["status"] in ("completed", "failed", "canceled"):
-            return job
-        await asyncio.sleep(0.1)
-    raise AssertionError(f"Job {job_id} never settled: last status unknown")
-
-
-def _fast_sweep_settings(**overrides: Any) -> Any:
-    """Build settings with a fast sweeper, tuned for a wide connection pool.
-
-    Returns:
-        API settings for the test database.
-    """
-    values: dict[str, Any] = {
-        "DB_POOL_SIZE": 15,
-        "DB_MAX_OVERFLOW": 10,
-        "TASK_SWEEP_INTERVAL_SECONDS": 1,
-        "TASK_HEARTBEAT_TIMEOUT_SECONDS": 1,
-        **overrides,
-    }
-    return db_settings(**values)
-
-
-# --- 1. Many racers cancelling the same job, sweeper active ---------------
-
-
-async def test_many_racers_cancel_same_job_with_sweeper() -> None:
-    """20+ concurrent cancels of one pending-task job settle it exactly once."""
-    settings = _fast_sweep_settings()
-    async with lifespan_client(settings) as client:
-        agent_id, version_id = await _agent_version(client)
-        baseline_id = await _baseline_session(client, agent_id, version_id)
-        evaluator_name = await _register_evaluator(client)
-        replay = await _standalone_replay(client, baseline_id, evaluator_name)
-        job_id = replay["job_id"]
-
-        # Let the sweeper tick at least once before the racers pile on.
-        await asyncio.sleep(1.2)
-
-        responses = await asyncio.gather(
-            *(client.post(f"/api/v1/jobs/{job_id}/cancel") for _ in range(24))
-        )
-        assert_no_server_error(list(responses))
-        statuses = {response.status_code for response in responses}
-        assert statuses <= {200, 404, 409}, statuses
-
-        job = await _poll_job_settled(client, job_id)
-        assert job["status"] == "canceled", job
-        assert job["ended_at"] is not None, job
-        ended_at = job["ended_at"]
-
-        # Idempotency: further racing cancels and reads must not perturb the
-        # already-settled job, and must not 5xx.
-        await asyncio.sleep(1.2)
-        more_responses = await asyncio.gather(
-            *(client.post(f"/api/v1/jobs/{job_id}/cancel") for _ in range(10))
-        )
-        assert_no_server_error(list(more_responses))
-        final = (await client.get(f"/api/v1/jobs/{job_id}")).json()
-        assert final["status"] == "canceled"
-        assert final["ended_at"] == ended_at, (
-            "job settled a second time",
-            ended_at,
-            final["ended_at"],
-        )
-
-
-# --- 2. Many jobs, many racers each, all at once ---------------------------
-
-
-async def test_many_jobs_concurrent_cancel_racers() -> None:
-    """20+ jobs, each raced by several cancel calls at once, all settle cleanly."""
-    settings = _fast_sweep_settings()
-    async with lifespan_client(settings) as client:
-        agent_id, version_id = await _agent_version(client)
-        evaluator_name = await _register_evaluator(client)
-        job_ids: list[str] = []
-        for _ in range(24):
-            baseline_id = await _baseline_session(client, agent_id, version_id)
-            replay = await _standalone_replay(client, baseline_id, evaluator_name)
-            job_ids.append(replay["job_id"])
-
-        requests = [
-            client.post(f"/api/v1/jobs/{job_id}/cancel")
-            for job_id in job_ids
-            for _ in range(3)
+    async with asyncio.TaskGroup() as group:
+        http_tasks = [
+            group.create_task(client.delete(f"/api/v1/experiment-runs/{run_id}")),
+            group.create_task(client.delete(f"/api/v1/experiments/{experiment_id}")),
+            group.create_task(client.post(f"/api/v1/experiment-runs/{run_id}/cancel")),
+            *(
+                group.create_task(client.post(f"/api/v1/jobs/{job_id}/cancel"))
+                for job_id in job_ids
+                for _ in range(2)
+            ),
         ]
-        responses = await asyncio.gather(*requests)
-        assert_no_server_error(list(responses))
+        for _ in range(3):
+            group.create_task(_sweep(server))
 
-        jobs = await asyncio.gather(
-            *(_poll_job_settled(client, job_id) for job_id in job_ids)
-        )
-        for job in jobs:
-            assert job["status"] == "canceled", job
-            assert job["ended_at"] is not None, job
+    for task in http_tasks:
+        response = task.result()
+        assert response.status_code < 500, response.text
+        assert response.status_code in {200, 204, 404, 409}
+
+    await _sweep(server)
+
+    for job_id in job_ids:
+        job_resp = await client.get(f"/api/v1/jobs/{job_id}")
+        assert job_resp.status_code == 200, job_resp.text
+        job = job_resp.json()
+        assert job["status"] == "canceled"
+        assert job["ended_at"] is not None
+
+        tasks = await _list_job_tasks(client, job_id)
+        assert tasks
+        for task in tasks:
+            assert task["status"] in _TERMINAL_TASK_STATUSES
 
 
-# --- 3. Experiment/run delete racing job cancel racing the sweeper --------
+async def test_mixed_pending_and_running_task_cancel_races_worker_completion(
+    server: ServerContext,
+) -> None:
+    """Cancel a mixed running/pending job while the worker completes a task.
 
-
-async def test_delete_experiment_races_run_delete_job_cancel_and_sweeper() -> None:
-    """Deleting an experiment and its run race job cancels and the sweeper.
-
-    Exactly one of the two deletes should win (the other observes 404), no
-    request observes a 5xx, and every job that belonged to the run ends up
-    settled canceled with no task left non-terminal.
+    The job must settle once to a terminal status consistent with its tasks'
+    final statuses, with no non-terminal task remaining.
     """
-    settings = _fast_sweep_settings()
-    async with lifespan_client(settings) as client:
-        agent_id, version_id = await _agent_version(client)
-        evaluator_name = await _register_evaluator(client)
-        experiment = await _experiment_with_evaluator(client, agent_id, evaluator_name)
-        session_ids = [
-            await _baseline_session(client, agent_id, version_id) for _ in range(6)
-        ]
-        cohort_version_id = await _cohort_version(client, agent_id, session_ids)
-        run = await _start_run(client, experiment["id"], cohort_version_id, version_id)
-        job_ids = await _run_job_ids(client, run["id"])
-        assert len(job_ids) == 6
+    client = server.client
+    agent_id, version_id = await _create_agent_and_version(client)
+    evaluator_name = await _create_script_evaluator(client, agent_id=agent_id)
+    baseline_session_id = await _create_recorded_session(client, agent_id, version_id)
 
-        await asyncio.sleep(1.2)
+    cohort_resp = await client.post(
+        "/api/v1/cohorts",
+        json={"name": _unique("cohort"), "agent_id": agent_id},
+    )
+    assert cohort_resp.status_code == 201, cohort_resp.text
+    cohort_id = cohort_resp.json()["id"]
 
-        racers = [
-            client.delete(f"/api/v1/experiment-runs/{run['id']}"),
-            client.delete(f"/api/v1/experiments/{experiment['id']}"),
-            client.post(f"/api/v1/experiment-runs/{run['id']}/cancel"),
-        ]
-        for job_id in job_ids:
-            racers.append(client.post(f"/api/v1/jobs/{job_id}/cancel"))
-            racers.append(client.post(f"/api/v1/jobs/{job_id}/cancel"))
+    cohort_version_resp = await client.post(
+        f"/api/v1/cohorts/{cohort_id}/versions",
+        json={"add_session_ids": [baseline_session_id]},
+    )
+    assert cohort_version_resp.status_code == 201, cohort_version_resp.text
+    cohort_version_id = cohort_version_resp.json()["id"]
 
-        responses = await asyncio.gather(*racers, return_exceptions=False)
-        assert_no_server_error(list(responses))
-        statuses = {response.status_code for response in responses}
-        assert statuses <= {200, 204, 404, 409}, [
-            (str(r.request.url), r.status_code, r.text)
-            for r in responses
-            if r.status_code not in (200, 204, 404, 409)
-        ]
+    experiment_resp = await client.post(
+        "/api/v1/experiments",
+        json={
+            "name": _unique("exp"),
+            "agent_id": agent_id,
+            "evaluators": [{"evaluator": evaluator_name}],
+        },
+    )
+    assert experiment_resp.status_code == 201, experiment_resp.text
+    experiment_id = experiment_resp.json()["id"]
 
-        jobs = await asyncio.gather(
-            *(_poll_job_settled(client, job_id) for job_id in job_ids)
+    for _round in range(10):
+        run_resp = await client.post(
+            f"/api/v1/experiments/{experiment_id}/runs",
+            json={
+                "cohort_version_id": cohort_version_id,
+                "agent_version_id": version_id,
+                "baseline_evaluation_mode": "force",
+            },
         )
-        for job_id, job in zip(job_ids, jobs, strict=True):
-            assert job["status"] == "canceled", job
-            assert job["ended_at"] is not None, job
-            tasks = (await client.get(f"/api/v1/jobs/{job_id}/tasks")).json()["items"]
-            live = [
-                t
-                for t in tasks
-                if t["status"] not in ("completed", "failed", "canceled")
-            ]
-            assert not live, (job_id, live)
+        assert run_resp.status_code == 201, run_resp.text
+        run_id = run_resp.json()["id"]
 
+        jobs_resp = await client.get(f"/api/v1/experiment-runs/{run_id}/jobs")
+        assert jobs_resp.status_code == 200, jobs_resp.text
+        jobs = jobs_resp.json()["items"]
+        assert len(jobs) == 1
+        job_id = jobs[0]["id"]
 
-# --- 4/5. Mixed pending+running task cancel races a worker completion -----
+        initial_tasks = await _list_job_tasks(client, job_id)
+        assert len(initial_tasks) == 2, initial_tasks
+        assert {task["kind"] for task in initial_tasks} == {"agent", "evaluator"}
 
+        _, worker_token = await _register_agent_worker(client, version_id, job_id)
+        claim_resp = await client.post(
+            "/api/v1/tasks/claim",
+            json={"max_tasks": 1},
+            headers={"Authorization": f"Bearer {worker_token}"},
+        )
+        assert claim_resp.status_code == 200, claim_resp.text
+        claimed = claim_resp.json()["tasks"]
+        assert len(claimed) == 1
+        agent_task = claimed[0]["task"]
+        assert agent_task["kind"] == "agent"
+        assert agent_task["job_id"] == job_id
+        agent_task_id = agent_task["id"]
+        task_token = claimed[0]["token"]
+        task_headers = {"Authorization": f"Bearer {task_token}"}
 
-async def test_mixed_pending_running_cancel_races_worker_completion() -> None:
-    """Cancel a mixed pending and running job while the worker completes a task.
+        running_resp = await client.patch(
+            f"/api/v1/tasks/{agent_task_id}",
+            json={"status": "running"},
+            headers=task_headers,
+        )
+        assert running_resp.status_code == 200, running_resp.text
 
-    The job must settle exactly once, to a status consistent with its
-    tasks' final statuses, and must never be observed settled while one of
-    its tasks is still live.
-    """
-    settings = _fast_sweep_settings()
-    async with lifespan_client(settings) as client:
-        agent_id, version_id = await _agent_version(client)
-        baseline_id = await _baseline_session(client, agent_id, version_id)
-        evaluator_name = await _register_evaluator(client)
-        experiment = await _experiment_with_evaluator(client, agent_id, evaluator_name)
-        cohort_version_id = await _cohort_version(client, agent_id, [baseline_id])
+        result_session_resp = await client.post(
+            "/api/v1/sessions",
+            json={
+                "origin": "replay",
+                "status": "completed",
+                "inputs": {"prompt": "hello"},
+                "outputs": {"answer": "replayed"},
+            },
+            headers=task_headers,
+        )
+        assert result_session_resp.status_code == 201, result_session_resp.text
 
-        for _ in range(10):
-            run = await _start_run(
-                client,
-                experiment["id"],
-                cohort_version_id,
-                version_id,
-                evaluate_baselines=True,
-            )
-            job_ids = await _run_job_ids(client, run["id"])
-            assert len(job_ids) == 1
-            job_id = job_ids[0]
-
-            tasks = (await client.get(f"/api/v1/jobs/{job_id}/tasks")).json()["items"]
-            assert len(tasks) == 2, tasks
-            assert {t["kind"] for t in tasks} == {"agent", "evaluator"}
-
-            agent_worker = await _register_worker(client, AGENT_SCOPE)
-            agent_task, agent_headers = await _claim_one_retrying(client, agent_worker)
-            assert agent_task["kind"] == "agent"
-            assert agent_task["job_id"] == job_id
-            response = await client.patch(
-                f"/api/v1/tasks/{agent_task['id']}",
-                json={"status": "running"},
-                headers=agent_headers,
-            )
-            assert response.status_code == 200, response.text
-
-            result_session = (
-                await client.post(
-                    "/api/v1/sessions",
-                    json={"origin": "replay", "inputs": None, "outputs": None},
-                    headers=agent_headers,
-                )
-            ).json()
-            await client.patch(
-                f"/api/v1/sessions/{result_session['id']}",
-                json={"status": "completed", "outputs": {}},
-            )
-
-            async def complete_agent_task(
-                task_id: str = agent_task["id"],
-                headers: dict[str, str] = agent_headers,
-            ) -> httpx.Response:
-                return await client.patch(
-                    f"/api/v1/tasks/{task_id}",
+        async with asyncio.TaskGroup() as group:
+            patch_task = group.create_task(
+                client.patch(
+                    f"/api/v1/tasks/{agent_task_id}",
                     json={"status": "completed"},
-                    headers=headers,
+                    headers=task_headers,
                 )
-
-            racers = [complete_agent_task()]
-            for _ in range(16):
-                racers.append(client.post(f"/api/v1/jobs/{job_id}/cancel"))
-
-            responses = await asyncio.gather(*racers)
-            assert_no_server_error(list(responses))
-            for response in responses[1:]:
-                assert response.status_code in (200, 404, 409), (
-                    response.status_code,
-                    response.text,
-                )
-
-            job = await _poll_job_settled(client, job_id)
-            assert job["ended_at"] is not None, job
-
-            final_tasks = (await client.get(f"/api/v1/jobs/{job_id}/tasks")).json()[
-                "items"
-            ]
-            live = [
-                t
-                for t in final_tasks
-                if t["status"] not in ("completed", "failed", "canceled")
-            ]
-            assert not live, (
-                "job settled with a live task remaining",
-                job,
-                final_tasks,
             )
+            cancel_tasks = [
+                group.create_task(client.post(f"/api/v1/jobs/{job_id}/cancel"))
+                for _ in range(16)
+            ]
+            group.create_task(_sweep(server))
+            group.create_task(_sweep(server))
 
-            statuses = {t["status"] for t in final_tasks}
-            if statuses == {"completed"}:
-                assert job["status"] == "completed", (job, final_tasks)
-            elif "canceled" in statuses and "failed" not in statuses:
-                assert job["status"] == "canceled", (job, final_tasks)
+        patch_resp = patch_task.result()
+        assert patch_resp.status_code < 500, patch_resp.text
+        assert patch_resp.status_code in {200, 409}
 
-            ended_at = job["ended_at"]
-            await asyncio.sleep(0.3)
-            recheck = (await client.get(f"/api/v1/jobs/{job_id}")).json()
-            assert recheck["ended_at"] == ended_at, (
-                "job settled a second time",
-                ended_at,
-                recheck["ended_at"],
-            )
+        cancel_responses = [task.result() for task in cancel_tasks]
+        assert len(cancel_responses) == 16
+        for response in cancel_responses:
+            assert response.status_code < 500, response.text
+            assert response.status_code in {200, 404, 409}
+
+        await _sweep(server)
+
+        job_resp = await client.get(f"/api/v1/jobs/{job_id}")
+        assert job_resp.status_code == 200, job_resp.text
+        job = job_resp.json()
+        assert job["status"] in ("completed", "failed", "canceled"), job
+        assert job["ended_at"] is not None, job
+
+        final_tasks = await _list_job_tasks(client, job_id)
+        assert final_tasks
+        final_statuses = {task["status"] for task in final_tasks}
+        assert final_statuses <= _TERMINAL_TASK_STATUSES, (job, final_tasks)
+        if final_statuses == {"completed"}:
+            assert job["status"] == "completed", (job, final_tasks)
+        elif "canceled" in final_statuses and "failed" not in final_statuses:
+            assert job["status"] == "canceled", (job, final_tasks)
+
+        settled_ended_at = job["ended_at"]
+        await _sweep(server)
+        recheck_resp = await client.get(f"/api/v1/jobs/{job_id}")
+        assert recheck_resp.status_code == 200, recheck_resp.text
+        recheck = recheck_resp.json()
+        assert recheck["status"] == job["status"]
+        assert recheck["ended_at"] == settled_ended_at
 
 
-# --- 6. Maximize sweeper/request overlap: spam across several ticks -------
+async def test_sustained_cancel_spam_overlapping_multiple_sweep_ticks(
+    server: ServerContext,
+) -> None:
+    """Hammer 20 jobs with rapid cancels overlapping concurrent sweep ticks.
 
-
-async def test_cancel_racers_spam_overlaps_several_sweep_ticks() -> None:
-    """Cancel racers hammer many jobs continuously across several sweep ticks.
-
-    The background nowait propagation is very likely to collide with an
-    in-flight HTTP cancel on the same job's task rows while both hold
-    live locks.
+    Sustained lock contention between HTTP cancels and sweep propagation must
+    never produce 5xx responses and must settle every job and task.
     """
-    settings = _fast_sweep_settings()
-    async with lifespan_client(settings) as client:
-        agent_id, version_id = await _agent_version(client)
-        evaluator_name = await _register_evaluator(client)
-        job_ids: list[str] = []
-        for _ in range(20):
-            baseline_id = await _baseline_session(client, agent_id, version_id)
-            replay = await _standalone_replay(client, baseline_id, evaluator_name)
-            job_ids.append(replay["job_id"])
+    client = server.client
+    agent_id, version_id = await _create_agent_and_version(client)
+    evaluator_name = await _create_script_evaluator(client, agent_id=agent_id)
 
-        stop = asyncio.Event()
-        all_responses: list[httpx.Response] = []
+    async with asyncio.TaskGroup() as group:
+        session_tasks = [
+            group.create_task(_create_recorded_session(client, agent_id, version_id))
+            for _ in range(20)
+        ]
+    session_ids = [task.result() for task in session_tasks]
 
-        async def hammer(job_id: str) -> None:
-            while not stop.is_set():
-                response = await client.post(f"/api/v1/jobs/{job_id}/cancel")
-                all_responses.append(response)
-                await asyncio.sleep(0.02)
+    async with asyncio.TaskGroup() as group:
+        replay_tasks = [
+            group.create_task(
+                _create_standalone_replay(
+                    client, session_id, version_id, evaluator_name
+                )
+            )
+            for session_id in session_ids
+        ]
+    job_ids = [task.result()["job_id"] for task in replay_tasks]
+    assert all(job_id is not None for job_id in job_ids)
 
-        hammer_tasks = [asyncio.create_task(hammer(job_id)) for job_id in job_ids]
-        # Span multiple sweep ticks (interval is 1s) so the background
-        # nowait propagation and the racers are almost certainly in flight
-        # at the same moment on the same job's task rows at some point.
-        await asyncio.sleep(4.5)
-        stop.set()
-        await asyncio.gather(*hammer_tasks)
+    async with asyncio.TaskGroup() as group:
+        initial_task_lists = [
+            group.create_task(_list_job_tasks(client, job_id)) for job_id in job_ids
+        ]
+    for task_list in initial_task_lists:
+        assert {task["kind"] for task in task_list.result()} == {"agent", "evaluator"}
 
-        assert_no_server_error(all_responses)
-        statuses = {response.status_code for response in all_responses}
-        assert statuses <= {200, 404, 409}, statuses
+    hammer_done = asyncio.Event()
+    sweep_ticks = 0
 
-        jobs = await asyncio.gather(
-            *(_poll_job_settled(client, job_id) for job_id in job_ids)
-        )
-        for job_id, job in zip(job_ids, jobs, strict=True):
-            assert job["status"] == "canceled", job
-            assert job["ended_at"] is not None, job
-            tasks = (await client.get(f"/api/v1/jobs/{job_id}/tasks")).json()["items"]
-            live = [
-                t
-                for t in tasks
-                if t["status"] not in ("completed", "failed", "canceled")
-            ]
-            assert not live, (job_id, live)
+    async def hammer_job(job_id: str) -> list[httpx.Response]:
+        responses: list[httpx.Response] = []
+        for _ in range(25):
+            responses.append(await client.post(f"/api/v1/jobs/{job_id}/cancel"))
+        return responses
+
+    async def run_all_hammers() -> list[httpx.Response]:
+        try:
+            async with asyncio.TaskGroup() as hammer_group:
+                tasks = [
+                    hammer_group.create_task(hammer_job(job_id)) for job_id in job_ids
+                ]
+            return [response for task in tasks for response in task.result()]
+        finally:
+            hammer_done.set()
+
+    async def sweep_while_hammering() -> None:
+        nonlocal sweep_ticks
+        while not hammer_done.is_set() or sweep_ticks < 6:
+            await _sweep(server)
+            sweep_ticks += 1
+            if not hammer_done.is_set():
+                await asyncio.sleep(0.01)
+
+    async with asyncio.TaskGroup() as group:
+        hammer_task = group.create_task(run_all_hammers())
+        group.create_task(sweep_while_hammering())
+        group.create_task(sweep_while_hammering())
+
+    all_responses = hammer_task.result()
+    assert len(all_responses) == 20 * 25
+    for response in all_responses:
+        assert response.status_code < 500, response.text
+        assert response.status_code in {200, 404, 409}
+
+    await _sweep(server)
+
+    for job_id in job_ids:
+        job_resp = await client.get(f"/api/v1/jobs/{job_id}")
+        assert job_resp.status_code == 200, job_resp.text
+        job = job_resp.json()
+        assert job["status"] == "canceled"
+        assert job["ended_at"] is not None
+
+        tasks = await _list_job_tasks(client, job_id)
+        assert tasks
+        assert all(task["status"] in _TERMINAL_TASK_STATUSES for task in tasks)

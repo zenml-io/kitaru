@@ -15,31 +15,53 @@
 
 import uuid
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
+import pytest_asyncio
+from fastapi import FastAPI
 
-from conftest import db_settings, lifespan_client
+from conftest import db_settings, lifespan_app
 from kitaru.analytics.client import AnalyticsClient
 from kitaru.server.adapters.rest.dependencies import (
     get_server_analytics,
     get_task_service,
 )
-from kitaru.server.database.service import DatabaseService
+from kitaru.server.api.config import APISettings
+
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 
-@pytest.fixture
-async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
-    async with lifespan_client(db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)) as client:
-        yield client
+@dataclass(frozen=True)
+class ServerContext:
+    """Running FastAPI app, HTTP client, and settings for one test database."""
+
+    client: httpx.AsyncClient
+    app: FastAPI
+    settings: APISettings
+
+
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def server() -> AsyncGenerator[ServerContext, None]:
+    """Boot the FastAPI lifespan once on a dedicated PostgreSQL database."""
+    settings = db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)
+    async with lifespan_app(settings) as (app, client):
+        yield ServerContext(client=client, app=app, settings=settings)
 
 
 async def _start_replay(
     client: httpx.AsyncClient,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, str]]:
-    agent = (await client.post("/api/v1/agents", json={"name": "cleanup"})).json()
+    agent = (
+        await client.post("/api/v1/agents", json={"name": _unique("cleanup")})
+    ).json()
     version = (
         await client.post(
             f"/api/v1/agents/{agent['id']}/versions",
@@ -64,8 +86,9 @@ async def _start_replay(
             files={"file": ("score.py", b"def score(): pass", "text/plain")},
         )
     ).json()
+    evaluator_name = _unique("cleanup-score")
     evaluator = (
-        await client.post("/api/v1/evaluators", json={"name": "cleanup-score"})
+        await client.post("/api/v1/evaluators", json={"name": evaluator_name})
     ).json()
     registered = await client.post(
         f"/api/v1/evaluators/{evaluator['id']}/versions",
@@ -79,7 +102,7 @@ async def _start_replay(
             "/api/v1/replays",
             json={
                 "baseline_session_id": baseline["id"],
-                "evaluators": [{"evaluator": "cleanup-score"}],
+                "evaluators": [{"evaluator": evaluator_name}],
                 "baseline_evaluation_mode": "none",
             },
         )
@@ -89,8 +112,10 @@ async def _start_replay(
         await client.post(
             "/api/v1/workers",
             json={
-                "name": "cleanup-worker",
-                "scope": {"claims": [{"kind": "agent"}]},
+                "name": _unique("cleanup-worker"),
+                "scope": {
+                    "claims": [{"kind": "agent", "agent_version_id": version["id"]}]
+                },
                 "runtime": {"platform": "bare"},
                 "metadata": {},
             },
@@ -125,8 +150,9 @@ async def _start_replay(
 
 @pytest.mark.parametrize("status", ["failed", "timed_out", "canceled"])
 async def test_unsuccessful_agent_report_closes_only_its_result_session(
-    client: httpx.AsyncClient, status: str
+    server: ServerContext, status: str
 ) -> None:
+    client = server.client
     replay, task, result, headers = await _start_replay(client)
     response = await client.patch(
         f"/api/v1/tasks/{task['id']}",
@@ -156,8 +182,9 @@ async def test_unsuccessful_agent_report_closes_only_its_result_session(
 
 @pytest.mark.parametrize("status", ["completed", "failed"])
 async def test_late_task_failure_preserves_finalized_session(
-    client: httpx.AsyncClient, status: str
+    server: ServerContext, status: str
 ) -> None:
+    client = server.client
     _, task, result, headers = await _start_replay(client)
     finalized = await client.patch(
         f"/api/v1/sessions/{result['id']}",
@@ -189,34 +216,33 @@ async def test_late_task_failure_preserves_finalized_session(
 
 @pytest.mark.parametrize("retry_limit", [1, 2])
 async def test_stale_agent_session_is_closed_only_when_attempt_is_terminal(
-    retry_limit: int,
+    server: ServerContext, retry_limit: int
 ) -> None:
-    settings = db_settings(TASK_SWEEP_INTERVAL_SECONDS=0, TASK_RETRY_LIMIT=retry_limit)
-    async with lifespan_client(settings) as client:
-        replay, task, result, _ = await _start_replay(client)
-        database = DatabaseService(settings)
-        try:
-            async for session in database.get_async_session():
-                tracker = get_server_analytics(session, AnalyticsClient(enabled=False))
-                service = get_task_service(session, database.engine, settings, tracker)
-                await service.sweep_stale_task(
-                    uuid.UUID(task["id"]), datetime.now(UTC) + timedelta(days=1)
-                )
-                await session.commit()
-        finally:
-            await database.cleanup()
-        stored = (await client.get(f"/api/v1/sessions/{result['id']}")).json()
-        stored_replay = (await client.get(f"/api/v1/replays/{replay['id']}")).json()
-        if retry_limit == 1:
-            assert stored["status"] == "failed"
-            assert stored["error"]
-            assert stored["ended_at"] is not None
-            assert stored_replay["status"] == "failed"
-        else:
-            assert stored["status"] == "in_progress"
-            assert stored["task_id"] is None
-            assert stored["error"] is None
-            assert stored["ended_at"] is None
-            assert stored_replay["result_session_id"] is None
-            assert stored_replay["status"] == "pending"
-        assert stored["outputs"] == {"partial": "keep me"}
+    client = server.client
+    replay, task, result, _ = await _start_replay(client)
+    sweep_settings = server.settings.model_copy(
+        update={"TASK_RETRY_LIMIT": retry_limit}
+    )
+    database = server.app.state.database
+    async for session in database.get_async_session():
+        tracker = get_server_analytics(session, AnalyticsClient(enabled=False))
+        service = get_task_service(session, database.engine, sweep_settings, tracker)
+        await service.sweep_stale_task(
+            uuid.UUID(task["id"]), datetime.now(UTC) + timedelta(days=1)
+        )
+        await session.commit()
+    stored = (await client.get(f"/api/v1/sessions/{result['id']}")).json()
+    stored_replay = (await client.get(f"/api/v1/replays/{replay['id']}")).json()
+    if retry_limit == 1:
+        assert stored["status"] == "failed"
+        assert stored["error"]
+        assert stored["ended_at"] is not None
+        assert stored_replay["status"] == "failed"
+    else:
+        assert stored["status"] == "in_progress"
+        assert stored["task_id"] is None
+        assert stored["error"] is None
+        assert stored["ended_at"] is None
+        assert stored_replay["result_session_id"] is None
+        assert stored_replay["status"] == "pending"
+    assert stored["outputs"] == {"partial": "keep me"}

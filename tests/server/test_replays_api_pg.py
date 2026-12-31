@@ -19,19 +19,26 @@ from collections.abc import AsyncGenerator
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from conftest import db_settings, lifespan_client
 from kitaru.cache_keys import compute_tool_cache_key
+
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 RUNTIME = {"platform": "bare"}
 SCOPE = {"claims": [{"kind": "agent"}, {"kind": "evaluator"}, {"kind": "importer"}]}
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide an HTTP client for the app running its full lifespan."""
-    async with lifespan_client(db_settings()) as client:
+    async with lifespan_client(db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)) as client:
         yield client
+
+
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
 
 async def _setup_replayable_session(client: httpx.AsyncClient) -> tuple[str, str, str]:
@@ -40,7 +47,9 @@ async def _setup_replayable_session(client: httpx.AsyncClient) -> tuple[str, str
     Returns:
         Agent id, agent version id, and baseline session id.
     """
-    agent = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
+    agent = (
+        await client.post("/api/v1/agents", json={"name": _unique("assistant")})
+    ).json()
     version = (
         await client.post(
             f"/api/v1/agents/{agent['id']}/versions",
@@ -63,8 +72,9 @@ async def _setup_replayable_session(client: httpx.AsyncClient) -> tuple[str, str
 
 
 async def _register_evaluator(
-    client: httpx.AsyncClient, name: str = "accuracy"
-) -> None:
+    client: httpx.AsyncClient, prefix: str = "accuracy"
+) -> str:
+    name = _unique(prefix)
     blob = (
         await client.post(
             "/api/v1/blobs",
@@ -80,6 +90,7 @@ async def _register_evaluator(
             "source": {"type": "script", "blob_id": blob["id"], "entrypoint": "score"}
         },
     )
+    return name
 
 
 async def test_replay_pipeline_completes_through_the_api(
@@ -92,14 +103,14 @@ async def test_replay_pipeline_completes_through_the_api(
         f"/api/v1/sessions/{baseline_id}", json={"metadata": baseline_metadata}
     )
     assert response.status_code == 200
-    await _register_evaluator(client)
+    evaluator_name = await _register_evaluator(client)
 
     replay = (
         await client.post(
             "/api/v1/replays",
             json={
                 "baseline_session_id": baseline_id,
-                "evaluators": [{"evaluator": "accuracy"}],
+                "evaluators": [{"evaluator": evaluator_name}],
                 "baseline_evaluation_mode": "none",
             },
         )
@@ -110,8 +121,8 @@ async def test_replay_pipeline_completes_through_the_api(
         await client.post(
             "/api/v1/workers",
             json={
-                "name": "worker-1",
-                "scope": SCOPE,
+                "name": _unique("worker"),
+                "scope": {**SCOPE, "job_id": replay["job_id"]},
                 "runtime": RUNTIME,
                 "metadata": {},
             },
@@ -217,7 +228,7 @@ async def test_replay_pipeline_completes_through_the_api(
             "/api/v1/replays",
             json={
                 "baseline_session_id": other_baseline["id"],
-                "evaluators": [{"evaluator": "accuracy"}],
+                "evaluators": [{"evaluator": evaluator_name}],
                 "baseline_evaluation_mode": "none",
             },
         )
@@ -226,7 +237,18 @@ async def test_replay_pipeline_completes_through_the_api(
         await client.get(
             "/api/v1/replays",
             params={
-                "filter": json.dumps({"field": "result_session_id", "op": "is_null"})
+                "filter": json.dumps(
+                    {
+                        "and": [
+                            {
+                                "field": "baseline_session_id",
+                                "op": "in",
+                                "value": [baseline_id, other_baseline["id"]],
+                            },
+                            {"field": "result_session_id", "op": "is_null"},
+                        ]
+                    }
+                )
             },
         )
     ).json()["items"]
@@ -296,14 +318,14 @@ async def test_tool_lookup_baseline_scope_persists_across_requests(
 ) -> None:
     """A tool_lookup hit persists once the recorded node is ingested."""
     _, _, baseline_id = await _setup_replayable_session(client)
-    await _register_evaluator(client)
+    evaluator_name = await _register_evaluator(client)
 
     replay = (
         await client.post(
             "/api/v1/replays",
             json={
                 "baseline_session_id": baseline_id,
-                "evaluators": [{"evaluator": "accuracy"}],
+                "evaluators": [{"evaluator": evaluator_name}],
                 "baseline_evaluation_mode": "none",
                 "tool_policy": {
                     "default": {"type": "passthrough"},
@@ -395,14 +417,14 @@ async def test_tool_lookup_ignore_args_matches_reworded_calls_in_order(
 ) -> None:
     """Ignored arguments drop out of matching, and occurrences keep baseline order."""
     _, _, baseline_id = await _setup_replayable_session(client)
-    await _register_evaluator(client)
+    evaluator_name = await _register_evaluator(client)
     history = {"type": "history", "scope": "baseline", "on_miss": "fail"}
     replay = (
         await client.post(
             "/api/v1/replays",
             json={
                 "baseline_session_id": baseline_id,
-                "evaluators": [{"evaluator": "accuracy"}],
+                "evaluators": [{"evaluator": evaluator_name}],
                 "baseline_evaluation_mode": "none",
                 "tool_policy": {
                     "default": {"type": "passthrough"},
@@ -473,13 +495,13 @@ async def test_tool_lookup_ignore_args_matches_reworded_calls_in_order(
 async def test_delete_replay_removes_the_replay(client: httpx.AsyncClient) -> None:
     """Deleting a standalone replay removes it, no longer reachable by id."""
     _, _, baseline_id = await _setup_replayable_session(client)
-    await _register_evaluator(client)
+    evaluator_name = await _register_evaluator(client)
     replay = (
         await client.post(
             "/api/v1/replays",
             json={
                 "baseline_session_id": baseline_id,
-                "evaluators": [{"evaluator": "accuracy"}],
+                "evaluators": [{"evaluator": evaluator_name}],
                 "baseline_evaluation_mode": "none",
             },
         )
@@ -493,13 +515,13 @@ async def test_delete_replay_removes_the_replay(client: httpx.AsyncClient) -> No
 async def test_delete_job_clears_the_replays_job_id(client: httpx.AsyncClient) -> None:
     """Deleting a replay's job keeps the replay and nulls its job id."""
     _, _, baseline_id = await _setup_replayable_session(client)
-    await _register_evaluator(client)
+    evaluator_name = await _register_evaluator(client)
     replay = (
         await client.post(
             "/api/v1/replays",
             json={
                 "baseline_session_id": baseline_id,
-                "evaluators": [{"evaluator": "accuracy"}],
+                "evaluators": [{"evaluator": evaluator_name}],
                 "baseline_evaluation_mode": "none",
             },
         )

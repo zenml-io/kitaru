@@ -13,26 +13,35 @@
 #  permissions and limitations under the License.
 """End-to-end agent version tests against PostgreSQL."""
 
+import uuid
 from collections.abc import AsyncGenerator
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from conftest import db_settings, lifespan_client
 
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
-@pytest.fixture
+
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
-    """Provide an HTTP client for the app running its full lifespan."""
-    async with lifespan_client(db_settings()) as client:
+    """Provide an HTTP client for the app running its full lifespan once per module."""
+    async with lifespan_client(db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)) as client:
         yield client
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def agent_id(client: httpx.AsyncClient) -> str:
-    """Provide the id of an agent to version."""
-    created = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
-    return created["id"]
+    """Provide the id of a fresh agent to version."""
+    response = await client.post("/api/v1/agents", json={"name": _unique("assistant")})
+    assert response.status_code == 201
+    return response.json()["id"]
 
 
 async def test_update_persists_across_requests(
@@ -62,7 +71,8 @@ async def test_update_replaces_run_spec_secrets_across_requests(
     """Persist a replaced run spec's secret ids across requests."""
     old_secret = (
         await client.post(
-            "/api/v1/secrets", json={"name": "old-secret", "values": {"k": "v"}}
+            "/api/v1/secrets",
+            json={"name": _unique("old-secret"), "values": {"k": "v"}},
         )
     ).json()
     created = (
@@ -74,7 +84,8 @@ async def test_update_replaces_run_spec_secrets_across_requests(
 
     new_secret = (
         await client.post(
-            "/api/v1/secrets", json={"name": "new-secret", "values": {"k": "v"}}
+            "/api/v1/secrets",
+            json={"name": _unique("new-secret"), "values": {"k": "v"}},
         )
     ).json()
     response = await client.patch(

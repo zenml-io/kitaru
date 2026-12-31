@@ -1,15 +1,17 @@
 """Atomic session ingestion tests against PostgreSQL."""
 
+import json
 import uuid
 from collections.abc import AsyncGenerator
 from typing import Annotated, Any
 
 import httpx
 import pytest
+import pytest_asyncio
 from fastapi import Depends, FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from conftest import db_settings, lifespan_client
+from conftest import cloned_lifespan_app, db_settings, migrated_database_template
 from kitaru.server.adapters.rest.dependencies import (
     get_engine,
     get_payload_store,
@@ -23,6 +25,12 @@ from kitaru.server.application.services.session_node_service import SessionNodeS
 from kitaru.server.domain.session_node import SessionNode
 from kitaru.transport import IDEMPOTENCY_KEY_HEADER
 
+pytestmark = pytest.mark.asyncio(loop_scope="module")
+
+
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
 
 def _body(agent_id: str, node_count: int = 601) -> dict[str, Any]:
     return {
@@ -30,7 +38,7 @@ def _body(agent_id: str, node_count: int = 601) -> dict[str, Any]:
             "agent_id": agent_id,
             "origin": "imported",
             "status": "completed",
-            "external_id": "source-session",
+            "external_id": _unique("source-session"),
             "imported_from": "langfuse",
             "inputs": "source input" * 20,
             "outputs": "source output" * 20,
@@ -52,17 +60,33 @@ def _body(agent_id: str, node_count: int = 601) -> dict[str, Any]:
     }
 
 
-@pytest.fixture
-async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
-    async with lifespan_client(
-        db_settings(PAYLOAD_OFFLOAD_THRESHOLD_BYTES=64)
-    ) as client:
-        yield client
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def migrated_template_db() -> AsyncGenerator[str, None]:
+    """Create one Alembic-migrated template database for this module."""
+    async with migrated_database_template() as template_name:
+        yield template_name
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def client(
+    migrated_template_db: str,
+) -> AsyncGenerator[httpx.AsyncClient, None]:
+    """Provide a shared HTTP client with a low payload offload threshold."""
+    async with cloned_lifespan_app(
+        migrated_template_db,
+        db_settings(
+            TASK_SWEEP_INTERVAL_SECONDS=0,
+            PAYLOAD_OFFLOAD_THRESHOLD_BYTES=64,
+        ),
+    ) as (_, http_client):
+        yield http_client
 
 
 async def test_ingest_stores_all_nodes_and_rollups(client: httpx.AsyncClient) -> None:
     """Accept more than a recording batch and persist offloaded node payloads."""
-    agent = (await client.post("/api/v1/agents", json={"name": "atomic"})).json()
+    agent = (
+        await client.post("/api/v1/agents", json={"name": _unique("atomic")})
+    ).json()
     body = _body(agent["id"])
     response = await client.post("/api/v1/sessions/ingest", json=body)
     assert response.status_code == 201, response.text
@@ -82,7 +106,9 @@ async def test_ingest_retry_preserves_successful_duplicate(
     client: httpx.AsyncClient,
 ) -> None:
     """Replay a lost response and keep complete duplicates unchanged."""
-    agent = (await client.post("/api/v1/agents", json={"name": "duplicate"})).json()
+    agent = (
+        await client.post("/api/v1/agents", json={"name": _unique("duplicate")})
+    ).json()
     body = _body(agent["id"], 1)
     headers = {IDEMPOTENCY_KEY_HEADER: str(uuid.uuid4())}
     first = await client.post("/api/v1/sessions/ingest", json=body, headers=headers)
@@ -99,6 +125,7 @@ async def test_ingest_retry_preserves_successful_duplicate(
 
 
 async def test_ingest_late_node_failure_rolls_back_before_retry(
+    migrated_template_db: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Roll back the header and an earlier node batch on a later failure."""
@@ -130,8 +157,14 @@ async def test_ingest_late_node_failure_rolls_back_before_retry(
 
         app.dependency_overrides[get_session_node_service] = node_service
 
-    async with lifespan_client(db_settings(), mutate_app=configure) as client:
-        agent = (await client.post("/api/v1/agents", json={"name": "retry"})).json()
+    async with cloned_lifespan_app(
+        migrated_template_db,
+        db_settings(TASK_SWEEP_INTERVAL_SECONDS=0),
+        mutate_app=configure,
+    ) as (_, client):
+        agent = (
+            await client.post("/api/v1/agents", json={"name": _unique("retry")})
+        ).json()
         body = _body(agent["id"])
         with pytest.raises(RuntimeError, match="injected late node failure"):
             await client.post("/api/v1/sessions/ingest", json=body)
@@ -150,9 +183,14 @@ async def test_ingest_rejects_duplicate_nodes_across_batches(
     client: httpx.AsyncClient,
 ) -> None:
     """Validate node identity across the complete request before creating a session."""
-    agent = (await client.post("/api/v1/agents", json={"name": "invalid"})).json()
+    agent = (
+        await client.post("/api/v1/agents", json={"name": _unique("invalid")})
+    ).json()
     body = _body(agent["id"])
     body["nodes"][-1]["external_id"] = body["nodes"][0]["external_id"]
     response = await client.post("/api/v1/sessions/ingest", json=body)
     assert response.status_code == 422
-    assert (await client.get("/api/v1/sessions")).json()["items"] == []
+    agent_filter = json.dumps({"field": "agent_id", "op": "eq", "value": agent["id"]})
+    assert (
+        await client.get("/api/v1/sessions", params={"filter": agent_filter})
+    ).json()["items"] == []

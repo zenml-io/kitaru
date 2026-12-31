@@ -476,6 +476,38 @@ async def add_missing_orm_columns(engine: AsyncEngine, *tables: str) -> None:
 
 
 @asynccontextmanager
+async def lifespan_app(
+    settings: APISettings,
+    mutate_app: Callable[[FastAPI], None] | None = None,
+) -> AsyncGenerator[tuple[FastAPI, httpx.AsyncClient], None]:
+    """Run the app through its lifespan on a fresh test database.
+
+    Args:
+        settings: API server settings.
+        mutate_app: Optional hook to mutate the app before its lifespan
+            starts.
+
+    Yields:
+        Running FastAPI application and HTTP client routed to it.
+    """
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    await DatabaseService.create_db(settings)
+    try:
+        app = create_app(settings)
+        if mutate_app is not None:
+            mutate_app(app)
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://test"
+            ) as client:
+                yield app, client
+    finally:
+        await drop_test_database(settings)
+
+
+@asynccontextmanager
 async def lifespan_client(
     settings: APISettings,
     mutate_app: Callable[[FastAPI], None] | None = None,
@@ -490,11 +522,89 @@ async def lifespan_client(
     Yields:
         HTTP client routed to the app.
     """
+    async with lifespan_app(settings, mutate_app=mutate_app) as (_, client):
+        yield client
+
+
+@asynccontextmanager
+async def migrated_database_template(
+    settings: APISettings | None = None,
+) -> AsyncGenerator[str, None]:
+    """Create and migrate one template database for fast per-test cloning.
+
+    Args:
+        settings: Optional API settings naming the template database.
+
+    Yields:
+        Name of the migrated template database with all connections closed.
+    """
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    await DatabaseService.create_db(settings)
+    template_settings = settings or db_settings()
+    await DatabaseService.create_db(template_settings)
     try:
-        app = create_app(settings)
+        database = DatabaseService(template_settings)
+        try:
+            await database.create_db_and_tables()
+        finally:
+            await database.cleanup()
+        yield DatabaseService.application_database_name(template_settings)
+    finally:
+        await drop_test_database(template_settings)
+
+
+@asynccontextmanager
+async def cloned_database(
+    template_name: str,
+    settings: APISettings,
+) -> AsyncGenerator[APISettings, None]:
+    """Clone an already-migrated template database and drop it on exit.
+
+    Args:
+        template_name: Name of the template database to copy.
+        settings: API settings naming the cloned database.
+
+    Yields:
+        Copy of ``settings`` with ``SKIP_DB_MIGRATION=True``.
+    """
+    database_name = DatabaseService.application_database_name(settings)
+    admin_engine = create_async_engine(
+        DatabaseService.generate_database_uri(settings, use_default_db=True)
+    )
+    try:
+        async with admin_engine.execution_options(
+            isolation_level="AUTOCOMMIT"
+        ).begin() as connection:
+            await connection.execute(
+                text(f'CREATE DATABASE "{database_name}" TEMPLATE "{template_name}"')
+            )
+    finally:
+        await admin_engine.dispose()
+    try:
+        yield settings.model_copy(update={"SKIP_DB_MIGRATION": True})
+    finally:
+        await drop_test_database(settings)
+
+
+@asynccontextmanager
+async def cloned_lifespan_app(
+    template_name: str,
+    settings: APISettings,
+    mutate_app: Callable[[FastAPI], None] | None = None,
+) -> AsyncGenerator[tuple[FastAPI, httpx.AsyncClient], None]:
+    """Run the app through its lifespan on a clone of a migrated template database.
+
+    Args:
+        template_name: Name of the migrated template database to copy.
+        settings: API server settings for the cloned database.
+        mutate_app: Optional hook to mutate the app before its lifespan
+            starts.
+
+    Yields:
+        Running FastAPI application and HTTP client routed to it.
+    """
+    async with cloned_database(template_name, settings) as cloned_settings:
+        app = create_app(cloned_settings)
         if mutate_app is not None:
             mutate_app(app)
         async with app.router.lifespan_context(app):
@@ -502,9 +612,7 @@ async def lifespan_client(
             async with httpx.AsyncClient(
                 transport=transport, base_url="http://test"
             ) as client:
-                yield client
-    finally:
-        await drop_test_database(settings)
+                yield app, client
 
 
 @asynccontextmanager

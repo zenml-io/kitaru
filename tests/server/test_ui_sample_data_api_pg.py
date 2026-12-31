@@ -18,27 +18,52 @@ from collections.abc import AsyncGenerator
 
 import httpx
 import pytest
+import pytest_asyncio
 
-from conftest import db_settings, lifespan_client
+from conftest import cloned_lifespan_app, db_settings, migrated_database_template
 from kitaru.server.application.services.sample_data_seeding import (
     SampleDataSeeder,
     load_sample_data,
 )
 
-
-@pytest.fixture
-async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
-    """Provide an HTTP client for the app running its full lifespan."""
-    async with lifespan_client(db_settings()) as client:
-        yield client
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def migrated_template_db() -> AsyncGenerator[str, None]:
+    """Create one Alembic-migrated template database for this module."""
+    async with migrated_database_template() as template_name:
+        yield template_name
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def client(
+    migrated_template_db: str,
+) -> AsyncGenerator[httpx.AsyncClient, None]:
+    """Provide a shared HTTP client backed by one seeded database."""
+    async with cloned_lifespan_app(
+        migrated_template_db, db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)
+    ) as (_, http_client):
+        yield http_client
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def seeded(client: httpx.AsyncClient) -> dict[str, str]:
-    """Provide the response body of a freshly seeded workspace."""
+    """Seed the shared workspace once for read-only and conflict tests."""
     response = await client.post("/api/v1/ui/sample-data")
     assert response.status_code == 201
     return response.json()
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def fresh_client(
+    migrated_template_db: str,
+) -> AsyncGenerator[httpx.AsyncClient, None]:
+    """Provide an HTTP client backed by a clean, unseeded database."""
+    async with cloned_lifespan_app(
+        migrated_template_db, db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)
+    ) as (_, http_client):
+        yield http_client
 
 
 def _agent_filter(agent_id: str) -> dict[str, str]:
@@ -240,20 +265,22 @@ async def test_seed_sample_data_twice_conflicts(
     assert response.status_code == 409
 
 
-async def test_seed_sample_data_with_agent_name(client: httpx.AsyncClient) -> None:
+async def test_seed_sample_data_with_agent_name(
+    fresh_client: httpx.AsyncClient,
+) -> None:
     """Seed under the agent name the request carries."""
-    response = await client.post(
+    response = await fresh_client.post(
         "/api/v1/ui/sample-data", json={"agent_name": "returns-agent"}
     )
 
     assert response.status_code == 201
     agent_id = response.json()["agent_id"]
-    agent = (await client.get(f"/api/v1/agents/{agent_id}")).json()
+    agent = (await fresh_client.get(f"/api/v1/agents/{agent_id}")).json()
     assert agent["name"] == "returns-agent"
 
 
 async def test_seed_sample_data_failure_leaves_the_agent(
-    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+    fresh_client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Keep the committed agent when the seed fails."""
 
@@ -262,11 +289,11 @@ async def test_seed_sample_data_failure_leaves_the_agent(
 
     monkeypatch.setattr(SampleDataSeeder, "seed", fail_seed)
     with pytest.raises(RuntimeError, match="seed failed"):
-        await client.post("/api/v1/ui/sample-data")
+        await fresh_client.post("/api/v1/ui/sample-data")
     monkeypatch.undo()
 
     data = load_sample_data()
-    agents = (await client.get("/api/v1/agents")).json()
+    agents = (await fresh_client.get("/api/v1/agents")).json()
     assert [agent["name"] for agent in agents["items"]] == [data.agent.name]
-    response = await client.post("/api/v1/ui/sample-data")
+    response = await fresh_client.post("/api/v1/ui/sample-data")
     assert response.status_code == 409

@@ -551,13 +551,9 @@ _CRASHED_ON_RECURSION = pytest.RaisesExc(
 @settings(
     deadline=None,
     # This failure is tracked already; retain generation and shrinking without
-    # spending CI or nightly time explaining the known validation exception.
-    phases=tuple(
-        phase
-        for phase in settings().phases
-        if phase != Phase.explain
-        or settings.get_current_profile_name() not in {"ci", "nightly"}
-    ),
+    # spending time explaining the known validation exception (which pytest
+    # discards on xfail).
+    phases=tuple(phase for phase in settings().phases if phase != Phase.explain),
 )
 def test_schema_invalid_request_never_raises(
     spec: ToolSpec, data: st.DataObject

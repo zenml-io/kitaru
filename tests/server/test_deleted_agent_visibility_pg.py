@@ -15,14 +15,36 @@
 
 import asyncio
 import json
+import uuid
+from collections.abc import AsyncGenerator
 from typing import Any
 
 import httpx
+import pytest
+import pytest_asyncio
 
 from conftest import db_settings, lifespan_client
 
+pytestmark = pytest.mark.asyncio(loop_scope="module")
+
 WORKER_RUNTIME = {"platform": "bare"}
 WORKER_SCOPE = {"claims": [{"kind": "agent"}]}
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
+    """Boot the FastAPI lifespan once on a dedicated PostgreSQL database."""
+    settings = db_settings(
+        DB_POOL_SIZE=40,
+        DB_MAX_OVERFLOW=20,
+        TASK_SWEEP_INTERVAL_SECONDS=0,
+    )
+    async with lifespan_client(settings) as http_client:
+        yield http_client
+
+
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:10]}"
 
 
 async def _agent(client: httpx.AsyncClient, name: str) -> dict[str, Any]:
@@ -32,11 +54,12 @@ async def _agent(client: httpx.AsyncClient, name: str) -> dict[str, Any]:
 
 
 async def _runnable_version(client: httpx.AsyncClient, agent_id: str) -> dict[str, Any]:
-    secret = (
-        await client.post(
-            "/api/v1/secrets", json={"name": "run-secret", "values": {"k": "v"}}
-        )
-    ).json()
+    secret_resp = await client.post(
+        "/api/v1/secrets",
+        json={"name": _unique("run-secret"), "values": {"k": "v"}},
+    )
+    assert secret_resp.status_code == 201, secret_resp.text
+    secret = secret_resp.json()
     response = await client.post(
         f"/api/v1/agents/{agent_id}/versions",
         json={
@@ -67,18 +90,19 @@ async def _session(
     return response.json()
 
 
-async def _evaluator(client: httpx.AsyncClient) -> None:
+async def _evaluator(client: httpx.AsyncClient) -> str:
     blob = (
         await client.post(
             "/api/v1/blobs",
             files={"file": ("score.py", b"def score(): pass", "text/plain")},
         )
     ).json()
-    evaluator = (
-        await client.post(
-            "/api/v1/evaluators", json={"name": "accuracy", "metadata": {}}
-        )
-    ).json()
+    name = _unique("accuracy")
+    evaluator_resp = await client.post(
+        "/api/v1/evaluators", json={"name": name, "metadata": {}}
+    )
+    assert evaluator_resp.status_code == 201, evaluator_resp.text
+    evaluator = evaluator_resp.json()
     response = await client.post(
         f"/api/v1/evaluators/{evaluator['id']}/versions",
         json={
@@ -86,23 +110,27 @@ async def _evaluator(client: httpx.AsyncClient) -> None:
         },
     )
     assert response.status_code == 201, response.text
+    return name
 
 
-async def _build_agent_with_subtree(client: httpx.AsyncClient) -> dict[str, Any]:
+async def _build_agent_with_subtree(
+    client: httpx.AsyncClient, agent_name: str
+) -> dict[str, Any]:
     """Build an agent with a runnable version, sessions, a cohort, and an experiment.
 
     Returns:
         Ids needed to exercise every read/write surface after deletion.
     """
-    await _evaluator(client)
-    agent = await _agent(client, "assistant")
+    evaluator_name = await _evaluator(client)
+    agent = await _agent(client, agent_name)
     version = await _runnable_version(client, agent["id"])
     session_ids = [
         (await _session(client, agent["id"], version["id"]))["id"] for _ in range(3)
     ]
     cohort = (
         await client.post(
-            "/api/v1/cohorts", json={"name": "cohort-1", "agent_id": agent["id"]}
+            "/api/v1/cohorts",
+            json={"name": _unique("cohort"), "agent_id": agent["id"]},
         )
     ).json()
     cohort_version = (
@@ -114,16 +142,16 @@ async def _build_agent_with_subtree(client: httpx.AsyncClient) -> dict[str, Any]
     investigation = (
         await client.post(
             "/api/v1/investigations",
-            json={"agent_id": agent["id"], "name": "inv-1", "sessions": []},
+            json={"agent_id": agent["id"], "name": _unique("inv"), "sessions": []},
         )
     ).json()
     experiment = (
         await client.post(
             "/api/v1/experiments",
             json={
-                "name": "exp-1",
+                "name": _unique("exp"),
                 "agent_id": agent["id"],
-                "evaluators": [{"evaluator": "accuracy"}],
+                "evaluators": [{"evaluator": evaluator_name}],
             },
         )
     ).json()
@@ -138,246 +166,245 @@ async def _build_agent_with_subtree(client: httpx.AsyncClient) -> dict[str, Any]
     }
 
 
-async def test_deleted_agent_never_appears_across_read_surfaces() -> None:
+async def test_deleted_agent_never_appears_across_read_surfaces(
+    client: httpx.AsyncClient,
+) -> None:
     """Every read surface hides the deleted agent while its subtree stays visible."""
-    settings = db_settings(DB_POOL_SIZE=20, DB_MAX_OVERFLOW=10)
-    async with lifespan_client(settings) as client:
-        setup = await _build_agent_with_subtree(client)
-        agent_id = setup["agent_id"]
+    agent_name = _unique("assistant")
+    setup = await _build_agent_with_subtree(client, agent_name)
+    agent_id = setup["agent_id"]
 
-        response = await client.delete(f"/api/v1/agents/{agent_id}")
-        assert response.status_code == 204, response.text
+    response = await client.delete(f"/api/v1/agents/{agent_id}")
+    assert response.status_code == 204, response.text
 
-        # The agent itself is gone from every agent-scoped read.
-        assert (await client.get(f"/api/v1/agents/{agent_id}")).status_code == 404
-        agents = (await client.get("/api/v1/agents")).json()["items"]
-        assert agent_id not in {item["id"] for item in agents}
-        assert "assistant" not in {item["name"] for item in agents}
-        filtered = (
-            await client.get(
-                "/api/v1/agents",
-                params={
-                    "filter": json.dumps({"field": "id", "op": "eq", "value": agent_id})
-                },
-            )
-        ).json()["items"]
-        assert filtered == []
-        filtered_by_name = (
-            await client.get(
-                "/api/v1/agents",
-                params={
-                    "filter": json.dumps(
-                        {"field": "name", "op": "eq", "value": "assistant"}
-                    )
-                },
-            )
-        ).json()["items"]
-        assert filtered_by_name == []
+    # The agent itself is gone from every agent-scoped read.
+    assert (await client.get(f"/api/v1/agents/{agent_id}")).status_code == 404
+    agents = (await client.get("/api/v1/agents", params={"size": 100})).json()["items"]
+    assert agent_id not in {item["id"] for item in agents}
+    assert agent_name not in {item["name"] for item in agents}
+    filtered = (
+        await client.get(
+            "/api/v1/agents",
+            params={
+                "filter": json.dumps({"field": "id", "op": "eq", "value": agent_id})
+            },
+        )
+    ).json()["items"]
+    assert filtered == []
+    filtered_by_name = (
+        await client.get(
+            "/api/v1/agents",
+            params={
+                "filter": json.dumps({"field": "name", "op": "eq", "value": agent_name})
+            },
+        )
+    ).json()["items"]
+    assert filtered_by_name == []
 
-        # The retained subtree stays readable through its own routes, still
-        # carrying the (now invisible) agent id.
-        assert (
-            await client.get(f"/api/v1/agent-versions/{setup['version_id']}")
-        ).status_code == 200
-        versions = (
-            await client.get(
-                f"/api/v1/agents/{agent_id}/versions",
-            )
-        ).json()["items"]
-        assert setup["version_id"] in {item["id"] for item in versions}
-        for session_id in setup["session_ids"]:
-            session = (await client.get(f"/api/v1/sessions/{session_id}")).json()
-            assert session["agent_id"] == agent_id
-        sessions_by_agent = (
-            await client.get(
-                "/api/v1/sessions",
-                params={
-                    "filter": json.dumps(
-                        {"field": "agent_id", "op": "eq", "value": agent_id}
-                    )
-                },
-            )
-        ).json()["items"]
-        assert {item["id"] for item in sessions_by_agent} == set(setup["session_ids"])
-        assert (
-            await client.get(f"/api/v1/cohorts/{setup['cohort_id']}")
-        ).status_code == 200
-        assert (
-            await client.get(f"/api/v1/cohort-versions/{setup['cohort_version_id']}")
-        ).status_code == 200
-        assert (
-            await client.get(f"/api/v1/investigations/{setup['investigation_id']}")
-        ).status_code == 200
-        assert (
-            await client.get(f"/api/v1/experiments/{setup['experiment_id']}")
-        ).status_code == 200
+    # The retained subtree stays readable through its own routes, still
+    # carrying the (now invisible) agent id.
+    assert (
+        await client.get(f"/api/v1/agent-versions/{setup['version_id']}")
+    ).status_code == 200
+    versions = (
+        await client.get(
+            f"/api/v1/agents/{agent_id}/versions",
+        )
+    ).json()["items"]
+    assert setup["version_id"] in {item["id"] for item in versions}
+    for session_id in setup["session_ids"]:
+        session = (await client.get(f"/api/v1/sessions/{session_id}")).json()
+        assert session["agent_id"] == agent_id
+    sessions_by_agent = (
+        await client.get(
+            "/api/v1/sessions",
+            params={
+                "filter": json.dumps(
+                    {"field": "agent_id", "op": "eq", "value": agent_id}
+                )
+            },
+        )
+    ).json()["items"]
+    assert {item["id"] for item in sessions_by_agent} == set(setup["session_ids"])
+    assert (await client.get(f"/api/v1/cohorts/{setup['cohort_id']}")).status_code == (
+        200
+    )
+    assert (
+        await client.get(f"/api/v1/cohort-versions/{setup['cohort_version_id']}")
+    ).status_code == 200
+    assert (
+        await client.get(f"/api/v1/investigations/{setup['investigation_id']}")
+    ).status_code == 200
+    assert (
+        await client.get(f"/api/v1/experiments/{setup['experiment_id']}")
+    ).status_code == 200
 
 
-async def test_deleted_agent_children_do_not_transfer_to_reused_name() -> None:
+async def test_deleted_agent_children_do_not_transfer_to_reused_name(
+    client: httpx.AsyncClient,
+) -> None:
     """Reusing a deleted agent's name creates an unrelated agent with no children."""
-    settings = db_settings(DB_POOL_SIZE=20, DB_MAX_OVERFLOW=10)
-    async with lifespan_client(settings) as client:
-        first = await _build_agent_with_subtree(client)
-        assert (
-            await client.delete(f"/api/v1/agents/{first['agent_id']}")
-        ).status_code == 204
+    agent_name = _unique("assistant")
+    first = await _build_agent_with_subtree(client, agent_name)
+    assert (
+        await client.delete(f"/api/v1/agents/{first['agent_id']}")
+    ).status_code == 204
 
-        second = await _agent(client, "assistant")
-        assert second["id"] != first["agent_id"]
+    second = await _agent(client, agent_name)
+    assert second["id"] != first["agent_id"]
 
-        # The new agent starts with an empty subtree: none of the first
-        # agent's children were reattached to it.
-        second_versions = (
-            await client.get(f"/api/v1/agents/{second['id']}/versions")
-        ).json()["items"]
-        assert second_versions == []
-        second_sessions = (
-            await client.get(
-                "/api/v1/sessions",
-                params={
-                    "filter": json.dumps(
-                        {"field": "agent_id", "op": "eq", "value": second["id"]}
-                    )
-                },
-            )
-        ).json()["items"]
-        assert second_sessions == []
+    # The new agent starts with an empty subtree: none of the first
+    # agent's children were reattached to it.
+    second_versions = (
+        await client.get(f"/api/v1/agents/{second['id']}/versions")
+    ).json()["items"]
+    assert second_versions == []
+    second_sessions = (
+        await client.get(
+            "/api/v1/sessions",
+            params={
+                "filter": json.dumps(
+                    {"field": "agent_id", "op": "eq", "value": second["id"]}
+                )
+            },
+        )
+    ).json()["items"]
+    assert second_sessions == []
 
-        # The first agent's children still point at the first agent's id,
-        # not the second one's.
-        for session_id in first["session_ids"]:
-            session = (await client.get(f"/api/v1/sessions/{session_id}")).json()
-            assert session["agent_id"] == first["agent_id"]
-        first_versions = (
-            await client.get(f"/api/v1/agent-versions/{first['version_id']}")
-        ).json()
-        assert first_versions["id"] == first["version_id"]
+    # The first agent's children still point at the first agent's id,
+    # not the second one's.
+    for session_id in first["session_ids"]:
+        session = (await client.get(f"/api/v1/sessions/{session_id}")).json()
+        assert session["agent_id"] == first["agent_id"]
+    first_versions = (
+        await client.get(f"/api/v1/agent-versions/{first['version_id']}")
+    ).json()
+    assert first_versions["id"] == first["version_id"]
 
-        # Delete the second agent and reuse the name a third time. The chain
-        # keeps producing distinct, unconfused agents.
-        assert (
-            await client.delete(f"/api/v1/agents/{second['id']}")
-        ).status_code == 204
-        third = await _agent(client, "assistant")
-        assert third["id"] not in {first["agent_id"], second["id"]}
-        third_versions = (
-            await client.get(f"/api/v1/agents/{third['id']}/versions")
-        ).json()["items"]
-        assert third_versions == []
+    # Delete the second agent and reuse the name a third time. The chain
+    # keeps producing distinct, unconfused agents.
+    assert (await client.delete(f"/api/v1/agents/{second['id']}")).status_code == 204
+    third = await _agent(client, agent_name)
+    assert third["id"] not in {first["agent_id"], second["id"]}
+    third_versions = (
+        await client.get(f"/api/v1/agents/{third['id']}/versions")
+    ).json()["items"]
+    assert third_versions == []
 
-        listed = (await client.get("/api/v1/agents")).json()["items"]
-        assert [item["name"] for item in listed].count("assistant") == 1
-        assert {item["id"] for item in listed} == {third["id"]}
+    listed = (await client.get("/api/v1/agents", params={"size": 100})).json()["items"]
+    matching = [item for item in listed if item["name"] == agent_name]
+    assert len(matching) == 1
+    assert {item["id"] for item in matching} == {third["id"]}
+    listed_ids = {item["id"] for item in listed}
+    assert first["agent_id"] not in listed_ids
+    assert second["id"] not in listed_ids
 
 
-async def test_concurrent_name_reuse_creates_never_double_live() -> None:
+async def test_concurrent_name_reuse_creates_never_double_live(
+    client: httpx.AsyncClient,
+) -> None:
     """Race many creates of a deleted agent's name and allow only one live survivor."""
-    settings = db_settings(DB_POOL_SIZE=40, DB_MAX_OVERFLOW=20)
-    async with lifespan_client(settings) as client:
-        agent = await _agent(client, "assistant")
-        assert (await client.delete(f"/api/v1/agents/{agent['id']}")).status_code == 204
+    agent_name = _unique("assistant")
+    agent = await _agent(client, agent_name)
+    assert (await client.delete(f"/api/v1/agents/{agent['id']}")).status_code == 204
 
-        responses = await asyncio.gather(
-            *(
-                client.post("/api/v1/agents", json={"name": "assistant"})
-                for _ in range(12)
-            )
-        )
-        statuses = {response.status_code for response in responses}
-        assert statuses <= {201, 409}, [r.text for r in responses]
-        created_ids = [
-            response.json()["id"]
-            for response in responses
-            if response.status_code == 201
-        ]
-        assert len(created_ids) == 1, created_ids
+    responses = await asyncio.gather(
+        *(client.post("/api/v1/agents", json={"name": agent_name}) for _ in range(12))
+    )
+    statuses = {response.status_code for response in responses}
+    assert statuses <= {201, 409}, [r.text for r in responses]
+    created_ids = [
+        response.json()["id"] for response in responses if response.status_code == 201
+    ]
+    assert len(created_ids) == 1, created_ids
 
-        listed = (await client.get("/api/v1/agents")).json()["items"]
-        live_named_assistant = [item for item in listed if item["name"] == "assistant"]
-        assert len(live_named_assistant) == 1
-        assert live_named_assistant[0]["id"] == created_ids[0]
-        assert live_named_assistant[0]["id"] != agent["id"]
+    listed = (await client.get("/api/v1/agents", params={"size": 100})).json()["items"]
+    live_named = [item for item in listed if item["name"] == agent_name]
+    assert len(live_named) == 1
+    assert live_named[0]["id"] == created_ids[0]
+    assert live_named[0]["id"] != agent["id"]
 
 
-async def test_session_run_rejects_deleted_agents_version() -> None:
+async def test_session_run_rejects_deleted_agents_version(
+    client: httpx.AsyncClient,
+) -> None:
     """Reject a new session run whose agent version belongs to a deleted agent."""
-    settings = db_settings(DB_POOL_SIZE=20, DB_MAX_OVERFLOW=10)
-    async with lifespan_client(settings) as client:
-        agent = await _agent(client, "assistant")
-        version = await _runnable_version(client, agent["id"])
+    agent = await _agent(client, _unique("assistant"))
+    version = await _runnable_version(client, agent["id"])
 
-        assert (await client.delete(f"/api/v1/agents/{agent['id']}")).status_code == 204
+    assert (await client.delete(f"/api/v1/agents/{agent['id']}")).status_code == 204
 
-        response = await client.post(
-            "/api/v1/session-runs",
-            json={"agent_version_id": version["id"], "inputs": {"q": "hi"}},
-        )
-        assert response.status_code == 404, response.text
+    response = await client.post(
+        "/api/v1/session-runs",
+        json={"agent_version_id": version["id"], "inputs": {"q": "hi"}},
+    )
+    assert response.status_code == 404, response.text
 
 
-async def test_replay_rejects_baseline_of_deleted_agent() -> None:
+async def test_replay_rejects_baseline_of_deleted_agent(
+    client: httpx.AsyncClient,
+) -> None:
     """Reject a new standalone replay whose baseline session's agent is deleted."""
-    settings = db_settings(DB_POOL_SIZE=20, DB_MAX_OVERFLOW=10)
-    async with lifespan_client(settings) as client:
-        await _evaluator(client)
-        agent = await _agent(client, "assistant")
-        version = await _runnable_version(client, agent["id"])
-        session = await _session(client, agent["id"], version["id"])
+    evaluator_name = await _evaluator(client)
+    agent = await _agent(client, _unique("assistant"))
+    version = await _runnable_version(client, agent["id"])
+    session = await _session(client, agent["id"], version["id"])
 
-        assert (await client.delete(f"/api/v1/agents/{agent['id']}")).status_code == 204
+    assert (await client.delete(f"/api/v1/agents/{agent['id']}")).status_code == 204
 
-        response = await client.post(
-            "/api/v1/replays",
-            json={
-                "baseline_session_id": session["id"],
-                "evaluators": [{"evaluator": "accuracy"}],
-            },
-        )
-        assert response.status_code == 404, response.text
+    response = await client.post(
+        "/api/v1/replays",
+        json={
+            "baseline_session_id": session["id"],
+            "evaluators": [{"evaluator": evaluator_name}],
+        },
+    )
+    assert response.status_code == 404, response.text
 
 
-async def test_experiment_run_rejects_deleted_experiment_agent() -> None:
+async def test_experiment_run_rejects_deleted_experiment_agent(
+    client: httpx.AsyncClient,
+) -> None:
     """Reject a new experiment run whose experiment's agent is deleted."""
-    settings = db_settings(DB_POOL_SIZE=20, DB_MAX_OVERFLOW=10)
-    async with lifespan_client(settings) as client:
-        await _evaluator(client)
-        agent = await _agent(client, "assistant")
-        version = await _runnable_version(client, agent["id"])
-        session = await _session(client, agent["id"], version["id"])
-        cohort = (
-            await client.post(
-                "/api/v1/cohorts", json={"name": "cohort-1", "agent_id": agent["id"]}
-            )
-        ).json()
-        cohort_version = (
-            await client.post(
-                f"/api/v1/cohorts/{cohort['id']}/versions",
-                json={"add_session_ids": [session["id"]]},
-            )
-        ).json()
-        experiment = (
-            await client.post(
-                "/api/v1/experiments",
-                json={
-                    "name": "exp-1",
-                    "agent_id": agent["id"],
-                    "evaluators": [{"evaluator": "accuracy"}],
-                },
-            )
-        ).json()
-
-        assert (await client.delete(f"/api/v1/agents/{agent['id']}")).status_code == 204
-
-        # The experiment itself is retained and stays readable.
-        assert (
-            await client.get(f"/api/v1/experiments/{experiment['id']}")
-        ).status_code == 200
-
-        response = await client.post(
-            f"/api/v1/experiments/{experiment['id']}/runs",
+    evaluator_name = await _evaluator(client)
+    agent = await _agent(client, _unique("assistant"))
+    version = await _runnable_version(client, agent["id"])
+    session = await _session(client, agent["id"], version["id"])
+    cohort = (
+        await client.post(
+            "/api/v1/cohorts",
+            json={"name": _unique("cohort"), "agent_id": agent["id"]},
+        )
+    ).json()
+    cohort_version = (
+        await client.post(
+            f"/api/v1/cohorts/{cohort['id']}/versions",
+            json={"add_session_ids": [session["id"]]},
+        )
+    ).json()
+    experiment = (
+        await client.post(
+            "/api/v1/experiments",
             json={
-                "cohort_version_id": cohort_version["id"],
-                "agent_version_id": version["id"],
+                "name": _unique("exp"),
+                "agent_id": agent["id"],
+                "evaluators": [{"evaluator": evaluator_name}],
             },
         )
-        assert response.status_code == 404, response.text
+    ).json()
+
+    assert (await client.delete(f"/api/v1/agents/{agent['id']}")).status_code == 204
+
+    # The experiment itself is retained and stays readable.
+    assert (
+        await client.get(f"/api/v1/experiments/{experiment['id']}")
+    ).status_code == 200
+
+    response = await client.post(
+        f"/api/v1/experiments/{experiment['id']}/runs",
+        json={
+            "cohort_version_id": cohort_version["id"],
+            "agent_version_id": version["id"],
+        },
+    )
+    assert response.status_code == 404, response.text

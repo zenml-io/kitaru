@@ -13,34 +13,45 @@
 #  permissions and limitations under the License.
 """End-to-end cohort version tests against PostgreSQL."""
 
+import uuid
 from collections.abc import AsyncGenerator
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from conftest import db_settings, lifespan_client
 
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
-@pytest.fixture
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
     """Provide an HTTP client for the app running its full lifespan."""
-    async with lifespan_client(db_settings()) as client:
+    async with lifespan_client(db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)) as client:
         yield client
 
 
-@pytest.fixture
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+
+@pytest_asyncio.fixture(loop_scope="module")
 async def agent_id(client: httpx.AsyncClient) -> str:
     """Provide the id of an agent to attach cohorts and sessions to."""
-    created = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
+    created = (
+        await client.post("/api/v1/agents", json={"name": _unique("assistant")})
+    ).json()
     return created["id"]
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def cohort_id(client: httpx.AsyncClient, agent_id: str) -> str:
     """Provide the id of a cohort to version."""
     created = (
         await client.post(
-            "/api/v1/cohorts", json={"name": "cohort", "agent_id": agent_id}
+            "/api/v1/cohorts",
+            json={"name": _unique("cohort"), "agent_id": agent_id},
         )
     ).json()
     return created["id"]
@@ -142,9 +153,10 @@ async def test_delete_conflict_when_referenced_by_experiment_run(
             files={"file": ("score.py", b"def score(): pass", "text/plain")},
         )
     ).json()
+    evaluator_name = _unique("accuracy")
     evaluator = (
         await client.post(
-            "/api/v1/evaluators", json={"name": "accuracy", "metadata": {}}
+            "/api/v1/evaluators", json={"name": evaluator_name, "metadata": {}}
         )
     ).json()
     await client.post(
@@ -164,9 +176,9 @@ async def test_delete_conflict_when_referenced_by_experiment_run(
         await client.post(
             "/api/v1/experiments",
             json={
-                "name": "exp1",
+                "name": _unique("exp"),
                 "agent_id": agent_id,
-                "evaluators": [{"evaluator": "accuracy"}],
+                "evaluators": [{"evaluator": evaluator_name}],
             },
         )
     ).json()

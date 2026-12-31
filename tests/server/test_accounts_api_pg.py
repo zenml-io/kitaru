@@ -14,32 +14,47 @@
 """End-to-end account tests against PostgreSQL."""
 
 import json
+import uuid
 from collections.abc import AsyncGenerator
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from conftest import lifespan_client, local_settings
 
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
-@pytest.fixture
+
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:10]}"
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
-    """Provide an HTTP client authenticated as the default account."""
-    settings = local_settings(use_db=True, DEFAULT_ACCOUNT_PASSWORD="secret")
-    async with lifespan_client(settings) as client:
-        response = await client.post(
-            "/api/v1/login", data={"username": "default", "password": "secret"}
+    """Provide a module-scoped HTTP client authenticated as the default account."""
+    settings = local_settings(
+        use_db=True,
+        DEFAULT_ACCOUNT_PASSWORD="secret",
+        TASK_SWEEP_INTERVAL_SECONDS=0,
+    )
+    async with lifespan_client(settings) as async_client:
+        response = await async_client.post(
+            "/api/v1/login",
+            data={"username": "default", "password": "secret"},
         )
+        assert response.status_code == 200, response.text
         token = response.json()["access_token"]
-        client.headers["Authorization"] = f"Bearer {token}"
-        yield client
+        async_client.headers["Authorization"] = f"Bearer {token}"
+        yield async_client
 
 
 async def test_accounts_persist_across_requests(client: httpx.AsyncClient) -> None:
     """Prove the per-request commit through separate requests."""
+    name = _unique("alice")
     response = await client.post(
         "/api/v1/users",
-        json={"name": "alice", "email": "alice@example.com", "password": "secret"},
+        json={"name": name, "email": f"{name}@example.com", "password": "secret"},
     )
     assert response.status_code == 201
     created = response.json()
@@ -51,25 +66,29 @@ async def test_accounts_persist_across_requests(client: httpx.AsyncClient) -> No
     response = await client.get("/api/v1/accounts")
     assert response.status_code == 200
     body = response.json()
-    # The lifespan bootstraps the default account before the created one, and
+    # The lifespan bootstraps the default account before created users, and
     # the default sort is newest-first.
     assert body["next_cursor"] is None
-    assert [item["name"] for item in body["items"]] == ["alice", "default"]
+    names = [item["name"] for item in body["items"]]
     assert body["items"][0] == created
+    assert names[-1] == "default"
 
 
 async def test_duplicate_name_conflict(client: httpx.AsyncClient) -> None:
     """Translate the database constraint into HTTP 409."""
-    response = await client.post("/api/v1/users", json={"name": "alice"})
+    name = _unique("alice")
+    response = await client.post("/api/v1/users", json={"name": name})
     assert response.status_code == 201
-    response = await client.post("/api/v1/users", json={"name": "alice"})
+    response = await client.post("/api/v1/users", json={"name": name})
     assert response.status_code == 409
-    assert response.json() == {"detail": "Account name 'alice' is already registered"}
+    assert response.json() == {"detail": f"Account name '{name}' is already registered"}
 
 
 async def test_update_persists_across_requests(client: httpx.AsyncClient) -> None:
     """Persist a partial update across requests."""
-    created = (await client.post("/api/v1/users", json={"name": "alice"})).json()
+    created = (
+        await client.post("/api/v1/users", json={"name": _unique("alice")})
+    ).json()
     response = await client.post(f"/api/v1/users/{created['id']}/deactivate")
     assert response.status_code == 200
 
@@ -82,7 +101,8 @@ async def test_update_persists_across_requests(client: httpx.AsyncClient) -> Non
 
 async def test_service_account_lifecycle(client: httpx.AsyncClient) -> None:
     """Create, filter, and update a service account against Postgres."""
-    response = await client.post("/api/v1/service-accounts", json={"name": "svc"})
+    name = _unique("svc")
+    response = await client.post("/api/v1/service-accounts", json={"name": name})
     assert response.status_code == 201
     created = response.json()
     assert created["is_service_account"] is True
@@ -94,7 +114,9 @@ async def test_service_account_lifecycle(client: httpx.AsyncClient) -> None:
     )
     assert response.status_code == 200
     body = response.json()
-    assert [item["name"] for item in body["items"]] == ["svc"]
+    assert created in body["items"]
+    assert all(item["is_service_account"] is True for item in body["items"])
+    assert "default" not in {item["name"] for item in body["items"]}
 
     response = await client.patch(
         f"/api/v1/service-accounts/{created['id']}", json={"active": False}

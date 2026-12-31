@@ -14,23 +14,45 @@
 """End-to-end server info tests against PostgreSQL."""
 
 import uuid
+from collections.abc import AsyncGenerator
 
-from conftest import db_settings, lifespan_client
+import pytest
+import pytest_asyncio
+
+from conftest import cloned_lifespan_app, db_settings, migrated_database_template
+
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 
-async def test_info_reports_the_generated_server_id() -> None:
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def migrated_template_db() -> AsyncGenerator[str, None]:
+    """Create and migrate one empty PostgreSQL template database for the module."""
+    async with migrated_database_template() as template_name:
+        yield template_name
+
+
+async def test_info_reports_the_generated_server_id(
+    migrated_template_db: str,
+) -> None:
     """Report the id the startup bootstrap generated and stored."""
-    async with lifespan_client(db_settings()) as client:
+    async with cloned_lifespan_app(
+        migrated_template_db, db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)
+    ) as (_, client):
         payload = (await client.get("/api/v1/info")).json()
 
     assert payload["id"] is not None
 
 
-async def test_info_reports_the_configured_server_id() -> None:
+async def test_info_reports_the_configured_server_id(
+    migrated_template_db: str,
+) -> None:
     """Report the configured id once startup stored it."""
     server_id = uuid.uuid4()
 
-    async with lifespan_client(db_settings(SERVER_ID=server_id)) as client:
+    async with cloned_lifespan_app(
+        migrated_template_db,
+        db_settings(TASK_SWEEP_INTERVAL_SECONDS=0, SERVER_ID=server_id),
+    ) as (_, client):
         payload = (await client.get("/api/v1/info")).json()
 
     assert payload["id"] == str(server_id)

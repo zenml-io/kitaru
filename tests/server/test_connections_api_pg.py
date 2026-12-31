@@ -13,10 +13,12 @@
 #  permissions and limitations under the License.
 """End-to-end connection tests against PostgreSQL."""
 
+import uuid
 from collections.abc import AsyncGenerator
 
 import httpx
 import pytest
+import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -24,19 +26,25 @@ from conftest import db_settings, lifespan_client
 from kitaru.server.api.config import APISettings
 from kitaru.server.database.service import DatabaseService
 
+pytestmark = pytest.mark.asyncio(loop_scope="module")
+
 ENV = {"LANGFUSE_BASE_URL": "https://cloud.langfuse.com"}
 SECRETS = {"LANGFUSE_PUBLIC_KEY": "pk", "LANGFUSE_SECRET_KEY": "sk"}
 
 
-@pytest.fixture
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+
+@pytest.fixture(scope="module")
 def settings() -> APISettings:
-    """Provide settings pointing at a fresh test database."""
-    return db_settings()
+    """Provide settings pointing at one module-scoped test database."""
+    return db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def client(settings: APISettings) -> AsyncGenerator[httpx.AsyncClient, None]:
-    """Provide an HTTP client for the app running its full lifespan."""
+    """Provide an HTTP client for the app running its full lifespan once per module."""
     # Under the none auth scheme every request runs as the account
     # bootstrapped at startup, which owns all created connections.
     async with lifespan_client(settings) as client:
@@ -46,7 +54,7 @@ async def client(settings: APISettings) -> AsyncGenerator[httpx.AsyncClient, Non
 async def _create(client: httpx.AsyncClient, **overrides: object) -> dict[str, object]:
     """Create a connection through the API and return the response body."""
     body: dict[str, object] = {
-        "name": "langfuse-prod",
+        "name": _unique("langfuse-prod"),
         "provider": "langfuse",
         "env": ENV,
         "secrets": SECRETS,
@@ -71,18 +79,19 @@ async def test_connections_persist_across_requests(client: httpx.AsyncClient) ->
     assert response.status_code == 200
     body = response.json()
     assert body["next_cursor"] is None
-    assert body["items"][0] == created
+    assert created in body["items"]
 
 
 async def test_duplicate_name_conflict(client: httpx.AsyncClient) -> None:
     """Translate the database constraint into HTTP 409."""
-    await _create(client)
+    name = _unique("langfuse-prod")
+    await _create(client, name=name)
     response = await client.post(
-        "/api/v1/connections", json={"name": "langfuse-prod", "provider": "langfuse"}
+        "/api/v1/connections", json={"name": name, "provider": "langfuse"}
     )
     assert response.status_code == 409
     assert response.json() == {
-        "detail": "Connection name 'langfuse-prod' is already registered"
+        "detail": f"Connection name '{name}' is already registered"
     }
 
 
@@ -108,8 +117,8 @@ async def test_update_persists_across_requests(client: httpx.AsyncClient) -> Non
 
 async def test_default_clears_the_previous_default(client: httpx.AsyncClient) -> None:
     """Clear the provider's previous default in a separate request."""
-    first = await _create(client, name="langfuse-a", default=True)
-    second = await _create(client, name="langfuse-b")
+    first = await _create(client, name=_unique("langfuse-a"), default=True)
+    second = await _create(client, name=_unique("langfuse-b"))
 
     response = await client.patch(
         f"/api/v1/connections/{second['id']}", json={"default": True}

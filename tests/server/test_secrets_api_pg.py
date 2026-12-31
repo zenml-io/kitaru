@@ -13,29 +13,37 @@
 #  permissions and limitations under the License.
 """End-to-end secret tests against PostgreSQL."""
 
+import uuid
 from collections.abc import AsyncGenerator
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from conftest import db_settings, lifespan_client
+
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 VALUES = {"username": "svc", "password": "hunter2"}
 
 
-@pytest.fixture
+def _unique(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
-    """Provide an HTTP client for the app running its full lifespan."""
+    """Provide an HTTP client for the app running its full lifespan once per module."""
     # Under the none auth scheme every request runs as the account
     # bootstrapped at startup, which owns all created secrets.
-    async with lifespan_client(db_settings()) as client:
+    async with lifespan_client(db_settings(TASK_SWEEP_INTERVAL_SECONDS=0)) as client:
         yield client
 
 
 async def test_secrets_persist_across_requests(client: httpx.AsyncClient) -> None:
     """Prove the per-request commit through separate requests."""
     response = await client.post(
-        "/api/v1/secrets", json={"name": "db", "values": VALUES}
+        "/api/v1/secrets", json={"name": _unique("db"), "values": VALUES}
     )
     assert response.status_code == 201
     created = response.json()
@@ -55,26 +63,29 @@ async def test_secrets_persist_across_requests(client: httpx.AsyncClient) -> Non
     assert response.status_code == 200
     body = response.json()
     assert body["next_cursor"] is None
-    assert body["items"][0] == created
+    assert created in body["items"]
 
 
 async def test_duplicate_name_conflict(client: httpx.AsyncClient) -> None:
     """Translate the database constraint into HTTP 409."""
+    name = _unique("db")
     response = await client.post(
-        "/api/v1/secrets", json={"name": "db", "values": VALUES}
+        "/api/v1/secrets", json={"name": name, "values": VALUES}
     )
     assert response.status_code == 201
     response = await client.post(
-        "/api/v1/secrets", json={"name": "db", "values": VALUES}
+        "/api/v1/secrets", json={"name": name, "values": VALUES}
     )
     assert response.status_code == 409
-    assert response.json() == {"detail": "Secret name 'db' is already registered"}
+    assert response.json() == {"detail": f"Secret name '{name}' is already registered"}
 
 
 async def test_update_persists_across_requests(client: httpx.AsyncClient) -> None:
     """Persist an update across requests."""
     created = (
-        await client.post("/api/v1/secrets", json={"name": "db", "values": VALUES})
+        await client.post(
+            "/api/v1/secrets", json={"name": _unique("db"), "values": VALUES}
+        )
     ).json()
     response = await client.patch(
         f"/api/v1/secrets/{created['id']}",
@@ -95,7 +106,9 @@ async def test_update_persists_across_requests(client: httpx.AsyncClient) -> Non
 async def test_delete_persists_across_requests(client: httpx.AsyncClient) -> None:
     """Persist a deletion across requests."""
     created = (
-        await client.post("/api/v1/secrets", json={"name": "db", "values": VALUES})
+        await client.post(
+            "/api/v1/secrets", json={"name": _unique("db"), "values": VALUES}
+        )
     ).json()
     response = await client.delete(f"/api/v1/secrets/{created['id']}")
     assert response.status_code == 204
