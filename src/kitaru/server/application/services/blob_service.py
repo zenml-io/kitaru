@@ -28,6 +28,13 @@ from kitaru.server.domain.blob import Blob, BlobTooLarge
 _HASH_OFFLOAD_BYTES = 1024 * 1024
 
 
+def _finish_upload(buffer: BytesIO) -> tuple[bytes, str]:
+    """Extract the bytes and compute the digest over the exact stored content."""
+    with buffer:
+        data = buffer.getvalue()
+    return data, hashlib.sha256(data).hexdigest()
+
+
 class BlobService:
     """Content-addressed blob storage."""
 
@@ -78,13 +85,11 @@ class BlobService:
             if size > self._max_size_bytes:
                 raise BlobTooLarge(self._max_size_bytes)
             buffer.write(chunk)
-        data = buffer.getvalue()
-        hasher = (
-            await asyncio.to_thread(hashlib.sha256, data)
+        data, sha256 = (
+            await asyncio.to_thread(_finish_upload, buffer)
             if size >= _HASH_OFFLOAD_BYTES
-            else hashlib.sha256(data)
+            else _finish_upload(buffer)
         )
-        sha256 = hasher.hexdigest()
         backend = self._data_stores.backend
         store = self._data_stores.get_write_store()
         registry = await self._repository.get_many_by_sha256s([sha256])

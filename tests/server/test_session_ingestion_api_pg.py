@@ -169,4 +169,5 @@ async def test_ingest_rejects_duplicate_nodes_across_batches(
     body["nodes"][-1]["external_id"] = body["nodes"][0]["external_id"]
     response = await client.post("/api/v1/sessions/ingest", json=body)
     assert response.status_code == 422
+    assert len(response.content) < 1024
     assert (await client.get("/api/v1/sessions")).json()["items"] == []
