@@ -13,6 +13,7 @@
 #  limitations under the License.
 """Tests for the session findings analyzer."""
 
+import asyncio
 import re
 import uuid
 from contextlib import nullcontext
@@ -592,6 +593,48 @@ async def test_missing_credential_fails_before_reading_sessions(
 
     with pytest.raises(MissingOpenAICredential, match="Set OPENAI_API_KEY"):
         await analyze_session_findings([uuid.uuid4()])
+
+
+@pytest.mark.parametrize(
+    ("params", "expected"), [({}, 16), ({"decisions_concurrency": 3}, 3)]
+)
+async def test_decisions_bound_in_flight_requests(
+    monkeypatch: pytest.MonkeyPatch, params: dict[str, Any], expected: int
+) -> None:
+    sessions = [_session(n, "Ok.") for n in range(35)]
+    client = FakeOpenAI(plans=[_ReaderPlan(checks=[_check("final_sale")])], held={})
+    active = peak = 0
+    decide = client.decisions.create
+
+    async def record(**kwargs: Any) -> SimpleNamespace:
+        nonlocal active, peak
+        active += 1
+        peak = max(active, peak)
+        await asyncio.sleep(0)
+        active -= 1
+        return await decide(**kwargs)
+
+    client.decisions.create = record
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(
+        session_findings,
+        "import_openai",
+        lambda: SimpleNamespace(AsyncOpenAI=lambda **_kwargs: client),
+    )
+    monkeypatch.setattr(
+        session_findings, "KitaruAPIClient", lambda: nullcontext(_stub_kitaru(sessions))
+    )
+    assert (
+        await analyze_session_findings([s.session.id for s in sessions], **params) == []
+    )
+    assert peak == expected
+    assert len(client.cache_keys) == len(sessions)
+
+
+@pytest.mark.parametrize("limit", [0, -1, 33, True, 2.5])
+async def test_invalid_concurrency_fails_before_reading_sessions(limit: Any) -> None:
+    with pytest.raises(ValueError, match="decisions_concurrency"):
+        await analyze_session_findings([uuid.uuid4()], decisions_concurrency=limit)
 
 
 async def test_failed_decisions_request_names_only_the_error_type() -> None:

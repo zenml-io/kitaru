@@ -109,6 +109,12 @@ def test_missing_dependency_reports_install_extra_only_for_openai(
         assert caught.value is error
 
 
+def test_reasoning_models_have_time_for_both_stages() -> None:
+    config = ModelGenerationConfig(model="gpt-test")
+    assert config.analyst_timeout_seconds == config.editor_timeout_seconds == 60
+    assert config.total_timeout_seconds == 120
+
+
 @pytest.mark.parametrize("has_usage", [False, True])
 async def test_openai_request_is_bounded_and_not_stored(monkeypatch, has_usage) -> None:
     plan = AnalystPlan(
@@ -138,7 +144,7 @@ async def test_openai_request_is_bounded_and_not_stored(monkeypatch, has_usage) 
         timeout_seconds=4.0,
     )
 
-    assert constructed == {"api_key": "test-secret", "max_retries": 0}
+    assert constructed == {"api_key": "test-secret", "max_retries": 2}
     assert responses.kwargs is not None
     assert responses.kwargs["store"] is False
     assert responses.kwargs["model"] == "gpt-test"

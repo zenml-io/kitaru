@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Allow 60 seconds each for OpenAI analysis and editing, including up to two retries for transient errors. The two stages share a 120-second deadline.
+- Verify up to 16 sessions concurrently with OpenAI Decisions by default. Set `decisions_concurrency` between 1 and 32 to suit the account's rate limit.
 - Say how to fix a missing OpenAI key for insights: set `OPENAI_API_KEY` in your OpenAI connection or the worker's environment, then run the analysis again. Only the exception text changed; analyzer errors still arrive in worker output.
 
 ## 0.6.0 - 2026-11-30
