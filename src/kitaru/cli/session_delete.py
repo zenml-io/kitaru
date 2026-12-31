@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from kitaru.api_models.v1.session import SessionListParams
+from kitaru.cli.concurrency import SESSION_BATCH_SIZE, run_session_batch
 from kitaru.cli.output import CLIError, CommandResult
 from kitaru.cli.registration import list_params
 from kitaru.cli.session_selection import parse_session_ids
@@ -67,48 +68,37 @@ async def delete_sessions(
 
     deleted_ids: list[str] = []
     failures: list[dict[str, Any]] = []
+    status_codes: set[int | None] = set()
     total_failures = 0
-    for session_id in session_ids:
-        try:
-            await client.sessions.delete(session_id)
-        except APIError as error:
-            if error.status_code in {401, 403} or error.status_code >= 500:
-                if not deleted_ids and not total_failures:
-                    raise
-                total_failures += 1
-                if len(failures) < _MAX_DELETE_FAILURES:
-                    failures.append(
-                        {
-                            "id": str(session_id),
-                            "status_code": error.status_code,
-                            "detail": error.detail,
-                        }
-                    )
-                break
+    # A fatal first request must still fail before any other delete is sent.
+    start = 0
+    while start < len(session_ids):
+        size = 1 if start == 0 else SESSION_BATCH_SIZE
+        batch = session_ids[start : start + size]
+        outcomes = await run_session_batch(batch, client.sessions.delete)
+        stop = False
+        for session_id, error in zip(batch, outcomes, strict=True):
+            if error is None:
+                deleted_ids.append(str(session_id))
+                continue
+
+            if isinstance(error, APIError):
+                status_codes.add(error.status_code)
+                if error.status_code in {401, 403} or error.status_code >= 500:
+                    stop = True
+                failure = {"status_code": error.status_code, "detail": error.detail}
+            else:
+                status_codes.add(None)
+                stop = True
+                failure = {"error_type": type(error).__name__, "detail": str(error)}
+            if stop and start == 0:
+                raise error
             total_failures += 1
             if len(failures) < _MAX_DELETE_FAILURES:
-                failures.append(
-                    {
-                        "id": str(session_id),
-                        "status_code": error.status_code,
-                        "detail": error.detail,
-                    }
-                )
-        except Exception as error:
-            if not deleted_ids and not total_failures:
-                raise
-            total_failures += 1
-            if len(failures) < _MAX_DELETE_FAILURES:
-                failures.append(
-                    {
-                        "id": str(session_id),
-                        "error_type": type(error).__name__,
-                        "detail": str(error),
-                    }
-                )
+                failures.append({"id": str(session_id), **failure})
+        if stop:
             break
-        else:
-            deleted_ids.append(str(session_id))
+        start += len(batch)
 
     if total_failures:
         details: dict[str, Any] = {
@@ -119,7 +109,6 @@ async def delete_sessions(
         }
         if total_failures > len(failures):
             details["failures_truncated"] = True
-        status_codes = {item.get("status_code") for item in failures}
         if not deleted_ids and status_codes == {409}:
             kind = "conflict"
             message = (

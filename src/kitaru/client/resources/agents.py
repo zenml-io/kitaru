@@ -282,7 +282,6 @@ class AgentsResource:
             label="Agent",
             get_version=self._client.agent_versions.get,
             resolve_parent=self.resolve,
-            iter_versions=lambda agent_id: self.iter_versions(
-                agent_id, AgentVersionListParams(size=1000)
-            ),
+            list_versions=self.list_versions,
+            params_type=AgentVersionListParams,
         )

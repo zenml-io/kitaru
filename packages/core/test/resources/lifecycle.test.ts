@@ -295,6 +295,37 @@ describe("execution lifecycle resources", () => {
     expect(fetch).toHaveBeenCalledTimes(4);
   });
 
+  it.each([
+    [{}, [0, 250, 750, 1_750, 3_750, 5_750]],
+    [{ intervalMs: 2_000 }, [0, 2_000, 4_000, 6_000, 8_000, 10_000]],
+  ] as const)(
+    "uses the requested wait schedule for %j",
+    async (options, expected) => {
+      vi.useFakeTimers();
+      try {
+        const start = performance.now();
+        const polls: number[] = [];
+        const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+          polls.push(performance.now() - start);
+          return jsonResponse({
+            ...job,
+            status: polls.length === expected.length ? "completed" : "running",
+          });
+        });
+        const client = new KitaruClient({
+          apiUrl: "https://api.example",
+          fetch,
+        });
+        const waiting = client.jobs.wait(ID, options);
+        await vi.advanceTimersByTimeAsync(10_000);
+        await expect(waiting).resolves.toMatchObject({ status: "completed" });
+        expect(polls).toEqual(expected);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("validates wait settings before fetching", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>();
     const client = new KitaruClient({ apiUrl: "https://api.example", fetch });

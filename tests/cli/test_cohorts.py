@@ -208,14 +208,14 @@ class StubCohortClient:
 
         async def list_versions(self, cohort_id: uuid.UUID, params: ListParams) -> Any:
             self.owner.version_list_calls.append((cohort_id, params))
-            return SimpleNamespace(
-                items=[self.owner.version_two], next_cursor="next-version"
-            )
-
-        async def iter_versions(self, cohort_id: uuid.UUID):
             assert cohort_id == self.owner.cohort.id
-            yield self.owner.version_one
-            yield self.owner.version_two
+            if params.cursor == "versions":
+                return SimpleNamespace(
+                    items=[self.owner.version_two], next_cursor="next-version"
+                )
+            return SimpleNamespace(
+                items=[self.owner.version_one, self.owner.version_two], next_cursor=None
+            )
 
     class _CohortVersions:
         def __init__(self, owner: "StubCohortClient") -> None:
@@ -971,12 +971,11 @@ async def test_latest_without_surviving_versions_is_not_found() -> None:
     client = StubCohortClient()
     client.cohort.values["latest_version"] = 9
 
-    async def no_versions(cohort_id: uuid.UUID):
+    async def no_versions(cohort_id: uuid.UUID, params: ListParams):
         assert cohort_id == client.cohort.id
-        for version in []:
-            yield version
+        return SimpleNamespace(items=[], next_cursor=None)
 
-    client.cohorts.iter_versions = no_versions
+    client.cohorts.list_versions = no_versions
     with pytest.raises(CLIError, match="has no versions") as error:
         await cohorts.get_cohort_version(client, "regression@latest")
     assert error.value.kind == "not_found"

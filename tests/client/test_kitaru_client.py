@@ -811,3 +811,50 @@ def test_api_returns_underlying_client() -> None:
     """Expose the underlying API client."""
     api_client, client = _mock_client()
     assert client.api is api_client
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [({}, [0.25, 0.5, 1, 2, 2]), ({"poll_interval": 2.0}, [2.0] * 5)],
+)
+async def test_wait_ramps_only_omitted_intervals(
+    monkeypatch: pytest.MonkeyPatch, overrides: dict[str, float], expected: list[float]
+) -> None:
+    api, client = _mock_client()
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    run = _experiment_run_response()
+    done = run.model_copy(update={"status": ExperimentRunStatus.COMPLETED})
+    api.experiment_runs.get = AsyncMock(side_effect=[run] * 5 + [done])
+
+    assert await client.wait_for_experiment_run(run.id, **overrides) is done
+    assert [call.args[0] for call in sleep.await_args_list] == expected
+
+
+async def test_replay_timeout_does_not_poll_again_after_deadline() -> None:
+    api, client = _mock_client()
+    pending = _replay_response()
+    completed = pending.model_copy(update={"status": ReplayStatus.COMPLETED})
+    api.replays.get = AsyncMock(side_effect=[pending, completed])
+    with pytest.raises(TimeoutError, match=str(pending.id)):
+        await client.wait_for_replay(pending.id, timeout=0.01, poll_interval=0.05)
+    api.replays.get.assert_awaited_once_with(pending.id)
+
+
+async def test_replay_timeout_includes_the_in_flight_status_request() -> None:
+    api, client = _mock_client()
+    replay_id = uuid.uuid4()
+    finished = False
+
+    async def get(_: uuid.UUID) -> None:
+        nonlocal finished
+        try:
+            await asyncio.Event().wait()
+        finally:
+            finished = True
+
+    api.replays.get = AsyncMock(side_effect=get)
+    async with asyncio.timeout(1):
+        with pytest.raises(TimeoutError, match=str(replay_id)):
+            await client.wait_for_replay(replay_id, timeout=0.01)
+    assert finished

@@ -14,7 +14,6 @@
 """Experiment-run lifecycle CLI commands."""
 
 import asyncio
-import math
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
@@ -30,8 +29,9 @@ from kitaru.api_models.v1.experiment_run import (
 from kitaru.api_models.v1.filter import FilterCondition, FilterOp
 from kitaru.api_models.v1.replay import BaselineEvaluationMode
 from kitaru.cli.filters import and_filters
-from kitaru.cli.links import resolve_dashboard_links
+from kitaru.cli.links import read_with_dashboard_links, resolve_dashboard_links
 from kitaru.cli.output import CLIError, CommandResult, emit_event
+from kitaru.cli.polling import poll_until_terminal
 from kitaru.cli.receipts import get_wait_settings
 from kitaru.cli.registration import (
     build_list_params,
@@ -123,87 +123,25 @@ async def poll_run(
     client: Any,
     run_id: uuid.UUID,
     *,
-    interval: float,
+    interval: float | None,
     timeout: float | None,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     initial_run: ExperimentRunResponse | None = None,
 ) -> ExperimentRunResponse:
     """Poll an experiment run until it settles, emitting meaningful changes."""
-    if not math.isfinite(interval) or interval <= 0:
-        raise CLIError("invalid_arguments", "--interval must be positive and finite.")
-    if timeout is not None and (not math.isfinite(timeout) or timeout <= 0):
-        raise CLIError("invalid_arguments", "--timeout must be positive and finite.")
-
-    deadline = None if timeout is None else clock() + timeout
-    previous = (
-        None
-        if initial_run is None
-        else initial_run.model_dump(mode="json", exclude={"updated"})
+    return await poll_until_terminal(
+        client,
+        run_id,
+        load=client.experiment_runs.get,
+        terminal=_TERMINAL_STATUSES,
+        timeout_error=_get_poll_timeout,
+        initial=initial_run,
+        interval=interval,
+        timeout=timeout,
+        clock=clock,
+        sleep=sleep,
     )
-
-    previous_diagnostics: dict[str, Any] | None = None
-    latest_diagnostics: dict[str, Any] | None = None
-    while True:
-        if deadline is None:
-            run: ExperimentRunResponse = await client.experiment_runs.get(run_id)
-        else:
-            remaining = deadline - clock()
-            if remaining <= 0:
-                raise _get_poll_timeout(run_id, previous, latest_diagnostics)
-            try:
-                run = await asyncio.wait_for(
-                    client.experiment_runs.get(run_id), timeout=remaining
-                )
-            except TimeoutError as error:
-                raise _get_poll_timeout(run_id, previous, latest_diagnostics) from error
-
-        item = run.model_dump(mode="json")
-        fingerprint = dict(item)
-        fingerprint.pop("updated", None)
-        if fingerprint != previous:
-            emit_event("snapshot", item)
-            previous = fingerprint
-
-        if run.status in _TERMINAL_STATUSES:
-            return run
-
-        diagnostics, warnings = await get_task_diagnostics(
-            client,
-            experiment_run_id=run_id,
-            timeout=5.0 if deadline is None else deadline - clock(),
-        )
-        diagnostic_item = {
-            "experiment_run_id": str(run_id),
-            "task_diagnostics": diagnostics.model_dump(mode="json")
-            if diagnostics
-            else None,
-            "warnings": warnings,
-        }
-        latest_diagnostics = {
-            "task_diagnostics": diagnostic_item["task_diagnostics"],
-            "warnings": warnings,
-        }
-        if diagnostic_item != previous_diagnostics and (
-            warnings or previous_diagnostics is not None
-        ):
-            emit_event("diagnostics", diagnostic_item)
-        previous_diagnostics = (
-            diagnostic_item if warnings or previous_diagnostics is not None else None
-        )
-
-        if deadline is None:
-            await sleep(interval)
-        else:
-            remaining = deadline - clock()
-            if remaining <= 0:
-                raise _get_poll_timeout(run_id, previous, latest_diagnostics)
-            try:
-                await asyncio.wait_for(
-                    sleep(min(interval, remaining)), timeout=remaining
-                )
-            except TimeoutError as error:
-                raise _get_poll_timeout(run_id, previous, latest_diagnostics) from error
 
 
 async def start_run(
@@ -339,16 +277,10 @@ async def get_run(
     client: Any, run_id: uuid.UUID, *, aggregate: bool = False
 ) -> CommandResult:
     """Get one experiment run without mapping its terminal status to an error."""
-    run = await client.experiment_runs.get(run_id)
-    item = run.model_dump(mode="json")
-    if aggregate:
-        evaluations = await client.experiment_runs.get_evaluation_aggregates(run_id)
-        item["evaluation_aggregates"] = [
-            evaluation.model_dump(mode="json") for evaluation in evaluations
-        ]
-    links, warnings = await resolve_dashboard_links(
+    run, links, warnings = await read_with_dashboard_links(
         client,
-        lambda base: {
+        client.experiment_runs.get(run_id),
+        lambda base, run: {
             "dashboard": get_experiment_run_url(base, run.experiment_id, run.number)
         },
         warning=(
@@ -356,6 +288,12 @@ async def get_run(
             "request failed. The experiment run read succeeded."
         ),
     )
+    item = run.model_dump(mode="json")
+    if aggregate:
+        evaluations = await client.experiment_runs.get_evaluation_aggregates(run_id)
+        item["evaluation_aggregates"] = [
+            evaluation.model_dump(mode="json") for evaluation in evaluations
+        ]
     return CommandResult(item=item, links=links, warnings=warnings)
 
 
@@ -385,7 +323,7 @@ async def watch_run(
     client: Any,
     run_id: uuid.UUID,
     *,
-    interval: float,
+    interval: float | None,
     timeout: float | None,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,

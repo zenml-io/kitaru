@@ -14,7 +14,6 @@
 """Job inspection, polling, and cancellation commands."""
 
 import asyncio
-import math
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -22,8 +21,9 @@ from typing import Any
 
 from kitaru.api_models.v1.filter import AndFilter, FilterCondition, FilterOp
 from kitaru.api_models.v1.job import JobKind, JobListParams, JobResponse, JobStatus
-from kitaru.cli.links import resolve_dashboard_links
+from kitaru.cli.links import read_with_dashboard_links, resolve_dashboard_links
 from kitaru.cli.output import CLIError, CommandResult, emit_event
+from kitaru.cli.polling import poll_until_terminal
 from kitaru.cli.registration import list_params, page_result
 from kitaru.cli.task_diagnostics import get_task_diagnostics
 from kitaru.client.dashboard_urls import get_job_url
@@ -71,7 +71,15 @@ async def list_jobs(
 
 async def get_job(client: Any, job_id: uuid.UUID, *, tasks: bool) -> CommandResult:
     """Get one job and optionally include all of its tasks."""
-    job = await client.jobs.get(job_id)
+    job, links, link_warnings = await read_with_dashboard_links(
+        client,
+        client.jobs.get(job_id),
+        lambda base, job: {"dashboard": get_job_url(base, job.id)},
+        warning=(
+            "Could not resolve a dashboard link because the server info "
+            "request failed. The job read succeeded."
+        ),
+    )
     item = job.model_dump(mode="json")
     if tasks:
         item["tasks"] = [
@@ -81,14 +89,6 @@ async def get_job(client: Any, job_id: uuid.UUID, *, tasks: bool) -> CommandResu
     diagnostics, warnings = await get_task_diagnostics(client, job_id=job_id)
     item["task_diagnostics"] = (
         diagnostics.model_dump(mode="json") if diagnostics else None
-    )
-    links, link_warnings = await resolve_dashboard_links(
-        client,
-        lambda base: {"dashboard": get_job_url(base, job.id)},
-        warning=(
-            "Could not resolve a dashboard link because the server info "
-            "request failed. The job read succeeded."
-        ),
     )
     return CommandResult(
         item=item,
@@ -101,86 +101,32 @@ async def poll_job(
     client: Any,
     job_id: uuid.UUID,
     *,
-    interval: float,
+    interval: float | None,
     timeout: float | None,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     initial_job: JobResponse | None = None,
 ) -> JobResponse:
     """Poll a job until it settles, emitting only meaningful changes."""
-    if not math.isfinite(interval) or interval <= 0:
-        raise CLIError("invalid_arguments", "--interval must be positive and finite.")
-    if timeout is not None and (not math.isfinite(timeout) or timeout <= 0):
-        raise CLIError("invalid_arguments", "--timeout must be positive and finite.")
-
-    deadline = None if timeout is None else clock() + timeout
-    previous = (
-        None
-        if initial_job is None
-        else initial_job.model_dump(mode="json", exclude={"updated"})
+    return await poll_until_terminal(
+        client,
+        job_id,
+        load=client.jobs.get,
+        terminal=_TERMINAL_EXIT_CODES,
+        timeout_error=_get_poll_timeout,
+        initial=initial_job,
+        interval=interval,
+        timeout=timeout,
+        clock=clock,
+        sleep=sleep,
     )
-
-    previous_diagnostics: dict[str, Any] | None = None
-    latest_diagnostics: dict[str, Any] | None = None
-    while True:
-        if deadline is None:
-            job: JobResponse = await client.jobs.get(job_id)
-        else:
-            remaining = deadline - clock()
-            if remaining <= 0:
-                raise _get_poll_timeout(job_id, previous, latest_diagnostics)
-            try:
-                job = await asyncio.wait_for(client.jobs.get(job_id), timeout=remaining)
-            except TimeoutError as error:
-                raise _get_poll_timeout(job_id, previous, latest_diagnostics) from error
-        item = job.model_dump(mode="json")
-        fingerprint = dict(item)
-        fingerprint.pop("updated", None)
-        if fingerprint != previous:
-            emit_event("snapshot", item)
-            previous = fingerprint
-
-        if job.status in _TERMINAL_EXIT_CODES:
-            return job
-
-        diagnostics, warnings = await get_task_diagnostics(
-            client,
-            job_id=job_id,
-            timeout=5.0 if deadline is None else deadline - clock(),
-        )
-        diagnostic_item = {
-            "job_id": str(job_id),
-            "task_diagnostics": diagnostics.model_dump(mode="json")
-            if diagnostics
-            else None,
-            "warnings": warnings,
-        }
-        latest_diagnostics = {
-            "task_diagnostics": diagnostic_item["task_diagnostics"],
-            "warnings": warnings,
-        }
-        if diagnostic_item != previous_diagnostics and (
-            warnings or previous_diagnostics is not None
-        ):
-            emit_event("diagnostics", diagnostic_item)
-        previous_diagnostics = (
-            diagnostic_item if warnings or previous_diagnostics is not None else None
-        )
-
-        if deadline is not None:
-            remaining = deadline - clock()
-            if remaining <= 0:
-                raise _get_poll_timeout(job_id, previous, latest_diagnostics)
-            await sleep(min(interval, remaining))
-        else:
-            await sleep(interval)
 
 
 async def watch_job(
     client: Any,
     job_id: uuid.UUID,
     *,
-    interval: float,
+    interval: float | None,
     timeout: float | None,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,

@@ -108,11 +108,10 @@ class StubResource:
         """Record one deletion."""
         self.deleted.append(item_id)
 
-    async def iter_versions(self, parent_id: uuid.UUID):
-        """Yield configured versions for one parent."""
+    async def list_versions(self, parent_id: uuid.UUID, params: Any):
+        """List configured versions for one parent."""
         del parent_id
-        for item in self.versions:
-            yield item
+        return SimpleNamespace(items=self.versions, next_cursor=None)
 
     async def get_version(self, parent_id: uuid.UUID, version: int) -> StubModel:
         """Return one configured numeric version."""

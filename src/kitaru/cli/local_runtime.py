@@ -35,6 +35,7 @@ import httpx
 from packaging.version import InvalidVersion
 from pydantic import BaseModel, ConfigDict, Field
 
+from kitaru.cli.concurrency import gather_pair
 from kitaru.cli.output import CLIError
 from kitaru.client.config import (
     DIRECTORY_MODE,
@@ -272,19 +273,18 @@ async def start_local_runtime(
         if running and not upgrade and not port_changed:
             action = "reused"
         else:
-            await _ensure_image(
-                runner,
-                image,
-                pull_if_missing=not overridden,
-                refresh=upgrade and not overridden,
-                platform="linux/amd64",
-                progress=progress,
-            )
-            await _ensure_image(
-                runner,
-                POSTGRES_IMAGE,
-                pull_if_missing=True,
-                progress=progress,
+            await gather_pair(
+                _ensure_image(
+                    runner,
+                    image,
+                    pull_if_missing=not overridden,
+                    refresh=upgrade and not overridden,
+                    platform="linux/amd64",
+                    progress=progress,
+                ),
+                _ensure_image(
+                    runner, POSTGRES_IMAGE, pull_if_missing=True, progress=progress
+                ),
             )
             if upgrade:
                 action = "upgraded"

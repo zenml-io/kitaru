@@ -1,7 +1,8 @@
 import { KitaruWaitError } from "../errors.js";
 import type { ResourceRequestOptions } from "./pagination.js";
 
-const DEFAULT_INTERVAL_MS = 2_000;
+const INITIAL_INTERVAL_MS = 250;
+const MAX_DEFAULT_INTERVAL_MS = 2_000;
 const DEFAULT_TIMEOUT_MS = 300_000;
 const TERMINAL_EXECUTION_STATUSES = new Set([
   "completed",
@@ -73,7 +74,7 @@ export async function waitForTerminal<T extends { status: string }>({
   resource,
   resourceId,
 }: WaitForTerminalOptions<T>): Promise<T> {
-  const intervalMs = options.intervalMs ?? DEFAULT_INTERVAL_MS;
+  let intervalMs = options.intervalMs ?? INITIAL_INTERVAL_MS;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   requirePositiveFinite(intervalMs, "intervalMs");
   requirePositiveFinite(timeoutMs, "timeoutMs");
@@ -126,6 +127,9 @@ export async function waitForTerminal<T extends { status: string }>({
       await delay(Math.min(intervalMs, sleepRemaining), options.signal);
     } catch (error) {
       throwWaitError(resource, resourceId, "canceled", lastState, error);
+    }
+    if (options.intervalMs === undefined) {
+      intervalMs = Math.min(intervalMs * 2, MAX_DEFAULT_INTERVAL_MS);
     }
   }
 }

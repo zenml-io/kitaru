@@ -17,7 +17,7 @@ from kitaru.api_models.v1.job import JobResponse, JobStatus
 from kitaru.api_models.v1.session import SessionListParams
 from kitaru.api_models.v1.task import TaskResponse
 from kitaru.cli import receipts
-from kitaru.cli.links import resolve_dashboard_links
+from kitaru.cli.links import read_with_dashboard_links
 from kitaru.cli.output import CLIError, CommandResult, emit_event
 from kitaru.cli.registration import (
     build_list_params,
@@ -49,10 +49,10 @@ async def list_imports(
 
 async def get_import(client: Any, import_id: uuid.UUID) -> CommandResult:
     """Get one import without remapping its status."""
-    import_ = await client.imports.get(import_id)
-    links, warnings = await resolve_dashboard_links(
+    import_, links, warnings = await read_with_dashboard_links(
         client,
-        lambda base: {
+        client.imports.get(import_id),
+        lambda base, import_: {
             "sessions": get_agent_sessions_url(
                 base,
                 import_.agent_id,
@@ -233,7 +233,7 @@ async def _finish_analysis_job(
     *,
     operation: str,
     identity: dict[str, Any],
-    wait_settings: tuple[float, float] | None,
+    wait_settings: tuple[float | None, float] | None,
 ) -> CommandResult:
     """Return the created receipt, or wait and map the settled tasks."""
     created = receipts.created_job_result(

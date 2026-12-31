@@ -17,6 +17,7 @@ import re
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -51,8 +52,9 @@ from kitaru.api_models.v1.tag import (
 )
 from kitaru.api_models.v1.task import TaskKind, TaskResponse, TaskStatus
 from kitaru.cli import receipts
+from kitaru.cli.concurrency import SESSION_BATCH_SIZE, run_session_batch
 from kitaru.cli.filters import list_validation_error, parse_filter_option
-from kitaru.cli.links import resolve_dashboard_links
+from kitaru.cli.links import read_with_dashboard_links, resolve_dashboard_links
 from kitaru.cli.output import CLIError, CommandResult, emit_event
 from kitaru.cli.references import (
     ParentKind,
@@ -228,19 +230,36 @@ async def _tag_imported_sessions(
     """Apply every requested tag to sessions created by one import task."""
     tags = [await _get_or_create_tag(client, name) for name in names]
     params = SessionListParams(
-        filter=FilterCondition(field="task_id", op=FilterOp.EQ, value=str(task_id))
+        size=1000,
+        filter=FilterCondition(field="task_id", op=FilterOp.EQ, value=str(task_id)),
     )
-    count = 0
-    async for session in client.sessions.iter(params):
+
+    async def tag_session(tag_id: uuid.UUID, session_id: uuid.UUID) -> None:
+        await client.tags.create_link(
+            tag_id,
+            TagLinkCreateRequest(
+                resource_type=TagResourceType.SESSION,
+                resource_id=session_id,
+            ),
+        )
+
+    async def tag_batch(ids: list[uuid.UUID]) -> None:
         for tag in tags:
-            await client.tags.create_link(
-                tag.id,
-                TagLinkCreateRequest(
-                    resource_type=TagResourceType.SESSION,
-                    resource_id=session.id,
-                ),
-            )
+            outcomes = await run_session_batch(ids, partial(tag_session, tag.id))
+            for error in outcomes:
+                if error is not None:
+                    raise error
+
+    count = 0
+    batch: list[uuid.UUID] = []
+    async for session in client.sessions.iter(params):
+        batch.append(session.id)
         count += 1
+        if len(batch) == SESSION_BATCH_SIZE:
+            await tag_batch(batch)
+            batch.clear()
+    if batch:
+        await tag_batch(batch)
     return count
 
 
@@ -882,10 +901,10 @@ async def _get_agent_filter_id(client: Any, reference: str) -> uuid.UUID:
 
 async def get_session(client: Any, session_id: uuid.UUID) -> CommandResult:
     """Get one session by exact UUID."""
-    item = await client.sessions.get(session_id)
-    links, warnings = await resolve_dashboard_links(
+    item, links, warnings = await read_with_dashboard_links(
         client,
-        lambda base: {"dashboard": get_session_url(base, item.id)},
+        client.sessions.get(session_id),
+        lambda base, item: {"dashboard": get_session_url(base, item.id)},
         warning=(
             "Could not resolve a dashboard link because the server info "
             "request failed. The session read succeeded."

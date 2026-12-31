@@ -140,10 +140,9 @@ class StubAgentClient:
             self.owner.versions.append(version)
             return version
 
-        async def iter_versions(self, agent_id: uuid.UUID):
+        async def list_versions(self, agent_id: uuid.UUID, params: Any):
             assert agent_id == self.owner.agent.id
-            for version in self.owner.versions:
-                yield version
+            return SimpleNamespace(items=self.owner.versions, next_cursor=None)
 
         async def delete(self, agent_id: uuid.UUID) -> None:
             self.owner.deleted_agents.append(agent_id)

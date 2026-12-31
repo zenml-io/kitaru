@@ -26,7 +26,6 @@ from kitaru.api_models.v1.task import TaskKind, TaskResponse, TaskStatus
 from kitaru.cli import jobs
 from kitaru.cli.output import CLIError, CommandResult, emit_event
 
-_DEFAULT_WAIT_INTERVAL = 2.0
 _DEFAULT_WAIT_TIMEOUT = 300.0
 _MAX_DIAGNOSTIC_TEXT = 240
 _MAX_FOLLOW_UP_TASKS = 20
@@ -399,7 +398,7 @@ def summarize_import_follow_up_tasks(
 
 def get_wait_settings(
     *, wait: bool, interval: float | None, timeout: float | None
-) -> tuple[float, float] | None:
+) -> tuple[float | None, float] | None:
     """Validate and resolve create-command wait settings before mutation."""
     if not wait:
         if interval is not None or timeout is not None:
@@ -408,13 +407,12 @@ def get_wait_settings(
             )
         return None
 
-    effective_interval = _DEFAULT_WAIT_INTERVAL if interval is None else interval
     effective_timeout = _DEFAULT_WAIT_TIMEOUT if timeout is None else timeout
-    if not math.isfinite(effective_interval) or effective_interval <= 0:
+    if interval is not None and (not math.isfinite(interval) or interval <= 0):
         raise CLIError("invalid_arguments", "--interval must be positive and finite.")
     if not math.isfinite(effective_timeout) or effective_timeout <= 0:
         raise CLIError("invalid_arguments", "--timeout must be positive and finite.")
-    return effective_interval, effective_timeout
+    return interval, effective_timeout
 
 
 def get_task_filter_action(resource: str, task_id: uuid.UUID | str) -> str:
@@ -466,7 +464,7 @@ async def wait_for_terminal_tasks(
     client: Any,
     job_id: uuid.UUID,
     *,
-    interval: float = _DEFAULT_WAIT_INTERVAL,
+    interval: float | None = None,
     timeout: float = _DEFAULT_WAIT_TIMEOUT,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -477,7 +475,7 @@ async def wait_for_terminal_tasks(
     Args:
         client: API client exposing the jobs resource.
         job_id: Job to wait for.
-        interval: Delay between job polls.
+        interval: Fixed delay between polls, or None for the default ramp.
         timeout: Finite local wait timeout.
         clock: Monotonic clock, injectable for tests.
         sleep: Async sleep function, injectable for tests.

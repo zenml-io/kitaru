@@ -651,7 +651,7 @@ async def _wait_for_batch_evaluations(
     client: Any,
     submitted_jobs: Sequence[JobResponse],
     *,
-    interval: float,
+    interval: float | None,
     timeout: float,
 ) -> list[tuple[JobResponse, list[TaskResponse]]]:
     """Wait for every submitted batch job within one shared local wait timeout."""

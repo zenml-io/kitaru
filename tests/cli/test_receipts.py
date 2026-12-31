@@ -87,7 +87,7 @@ def test_wait_settings_reject_invalid_create_command_flags(
 def test_wait_settings_apply_finite_create_command_defaults() -> None:
     """Waited create commands share the documented finite defaults."""
     assert receipts.get_wait_settings(wait=True, interval=None, timeout=None) == (
-        2.0,
+        None,
         300.0,
     )
     assert receipts.get_wait_settings(wait=False, interval=None, timeout=None) is None
@@ -133,7 +133,7 @@ async def test_wait_uses_finite_defaults_then_consumes_all_tasks(
     async def poll_job(*args, **kwargs) -> JobResponse:
         nonlocal settled
         assert args[1] == job_id
-        assert kwargs["interval"] == 2.0
+        assert kwargs["interval"] is None
         assert kwargs["timeout"] == 300.0
         assert kwargs["initial_job"] is created
         settled = True

@@ -405,14 +405,15 @@ class KitaruSyncClient:
         self,
         replay_id: uuid.UUID,
         timeout: float | None = None,
-        poll_interval: float = 2.0,
+        poll_interval: float | None = None,
     ) -> ReplayResponse:
         """Wait for a replay to reach a terminal status.
 
         Args:
             replay_id: Id of the replay.
             timeout: Seconds to wait before giving up.
-            poll_interval: Seconds between status checks.
+            poll_interval: Fixed seconds between checks. By default, the delay
+                doubles from 0.25 seconds up to 2 seconds.
 
         Raises:
             APIError: The request failed.
@@ -515,14 +516,15 @@ class KitaruSyncClient:
         self,
         run_id: uuid.UUID,
         timeout: float | None = None,
-        poll_interval: float = 2.0,
+        poll_interval: float | None = None,
     ) -> ExperimentRunResponse:
         """Wait for an experiment run to reach a terminal status.
 
         Args:
             run_id: Id of the experiment run.
             timeout: Seconds to wait before giving up.
-            poll_interval: Seconds between status checks.
+            poll_interval: Fixed seconds between checks. By default, the delay
+                doubles from 0.25 seconds up to 2 seconds.
 
         Raises:
             APIError: The request failed.

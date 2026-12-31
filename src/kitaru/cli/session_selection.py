@@ -20,7 +20,10 @@ from pathlib import Path
 from typing import Any
 
 from kitaru.api_models.v1.cohort import CohortResponse
-from kitaru.api_models.v1.cohort_version import CohortVersionResponse
+from kitaru.api_models.v1.cohort_version import (
+    CohortVersionListParams,
+    CohortVersionResponse,
+)
 from kitaru.api_models.v1.filter import (
     AndFilter,
     Filter,
@@ -182,7 +185,8 @@ async def get_cohort_version(
         version = await resolve_version_by_number(
             cohort,
             requested,
-            client.cohorts.iter_versions,
+            client.cohorts.list_versions,
+            params_type=CohortVersionListParams,
             label="Cohort",
         )
     except ReferenceNotFoundError as error:

@@ -65,9 +65,9 @@ class SelectionClient:
             assert params.size == 2
             return SimpleNamespace(items=[self.owner.cohort], next_cursor=None)
 
-        async def iter_versions(self, cohort_id: uuid.UUID):
+        async def list_versions(self, cohort_id: uuid.UUID, params: Any):
             assert cohort_id == self.owner.cohort.id
-            yield self.owner.cohort_version
+            return SimpleNamespace(items=[self.owner.cohort_version], next_cursor=None)
 
     class _CohortVersions:
         def __init__(self, owner: "SelectionClient") -> None:
