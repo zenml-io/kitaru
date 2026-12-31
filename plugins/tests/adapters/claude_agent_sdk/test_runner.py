@@ -14,6 +14,7 @@ from typing import Any, cast
 
 import pytest
 from claude_agent_sdk import (
+    AssistantMessage,
     ClaudeAgentOptions,
     HookCallback,
     HookMatcher,
@@ -21,6 +22,7 @@ from claude_agent_sdk import (
     ResultMessage,
     SystemMessage,
     ToolPermissionContext,
+    ToolUseBlock,
     UserMessage,
 )
 
@@ -37,6 +39,7 @@ from kitaru.api_models.v1.replay_config import (
     ToolPolicy,
     ToolPolicyOnMiss,
 )
+from kitaru.api_models.v1.session_node import NodeStatus, SessionNodeBatchRequest
 from kitaru_claude_agent_sdk import (
     KitaruClaudeRunner,
     KitaruRecordingError,
@@ -595,6 +598,111 @@ async def test_failed_batch_reports_original_failure_and_closes_session(
     assert client.sessions.updated[-1][1].status.value == "failed"
     assert "private" not in client.sessions.updated[-1][1].error
     assert client.close_count == 1
+
+
+async def test_failed_terminal_flush_closes_open_calls_and_omits_root_remainder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _use_client(monkeypatch)
+    opening = AssistantMessage(
+        content=[ToolUseBlock("open", "lookup", {})], model="claude-test"
+    )
+    assistant = AssistantMessage(
+        content=[], model="claude-test", usage={"input_tokens": 7, "output_tokens": 1}
+    )
+    terminal = _terminal()
+    monkeypatch.setattr(
+        runner_module, "sdk_query", FakeQuery([opening, assistant, terminal])
+    )
+    runner = KitaruClaudeRunner(agent_id=uuid.uuid4(), batch_size=2)
+    stream = runner.query(prompt="hello")
+    assert await anext(stream) is opening
+    assert await anext(stream) is assistant
+    failure = OSError("upload failed")
+    client.ingest_error = failure
+
+    with pytest.raises(KitaruRecordingError) as caught:
+        await anext(stream)
+
+    assert caught.value.__cause__ is failure
+    assert caught.value.terminal_message is terminal
+    latest = {node.external_id: node for node in nodes(client)}
+    root = latest[ROOT_EXTERNAL_ID]
+    assert root.status is NodeStatus.FAILED
+    assert root.tokens is None
+    assert root.metadata["terminal"]["usage"] == terminal.usage
+    assert latest["open"].status is NodeStatus.FAILED
+
+
+async def test_hook_retries_skip_persisted_chunks_and_close_other_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _use_client(monkeypatch)
+    ingest = client.sessions.ingest_nodes
+    first_error = OSError("first upload failed")
+
+    async def reject_second(
+        session_id: uuid.UUID, request: SessionNodeBatchRequest
+    ) -> list[Any]:
+        if any(node.external_id == "second" for node in request.nodes):
+            raise OSError("second upload failed")
+        return await ingest(session_id, request)
+
+    async def fake_query(**kwargs: Any) -> AsyncIterator[ResultMessage]:
+        hook = kwargs["options"].hooks["PreToolUse"][-1].hooks[0]
+        client.ingest_error = first_error
+        # The SDK can continue dispatching hooks after swallowing a failure.
+        for tool_id in ("first", "second", "third"):
+            with pytest.raises(OSError):
+                await hook(
+                    {"tool_use_id": tool_id, "tool_name": "lookup"}, tool_id, object()
+                )
+        yield _terminal()
+
+    monkeypatch.setattr(client.sessions, "ingest_nodes", reject_second)
+    monkeypatch.setattr(runner_module, "sdk_query", fake_query)
+    runner = KitaruClaudeRunner(agent_id=uuid.uuid4(), batch_size=1)
+    with pytest.raises(OSError) as caught:
+        await _collect(runner, prompt="hello")
+
+    assert caught.value is first_error
+    assert [(node.external_id, node.status) for node in nodes(client)] == [
+        (ROOT_EXTERNAL_ID, NodeStatus.IN_PROGRESS),
+        ("first", NodeStatus.IN_PROGRESS),
+        ("third", NodeStatus.FAILED),
+        ("first", NodeStatus.FAILED),
+        (ROOT_EXTERNAL_ID, NodeStatus.FAILED),
+    ]
+    assert client.close_count == 1
+
+
+async def test_failure_cleanup_groups_open_calls_within_the_ingest_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _use_client(monkeypatch)
+    assistant = AssistantMessage(
+        content=[ToolUseBlock(str(i), "lookup", {}) for i in range(501)],
+        model="claude-test",
+    )
+    native = RuntimeError("native failure")
+    monkeypatch.setattr(
+        runner_module, "sdk_query", FakeQuery([assistant], error=native)
+    )
+    runner = KitaruClaudeRunner(agent_id=uuid.uuid4(), batch_size=1)
+    with pytest.raises(RuntimeError) as caught:
+        await _collect(runner, prompt="hello")
+
+    assert caught.value is native
+    cleanup = [
+        batch.nodes
+        for _, batch in client.sessions.node_batches
+        if batch.nodes[0].status is NodeStatus.FAILED and batch.nodes[0].tool_name
+    ]
+    assert [len(batch) for batch in cleanup] == [500, 1]
+    assert [node.external_id for batch in cleanup for node in batch] == [
+        str(i) for i in range(501)
+    ]
+    assert all(node.status is NodeStatus.FAILED for batch in cleanup for node in batch)
 
 
 def test_rejects_nonpositive_batch_size() -> None:

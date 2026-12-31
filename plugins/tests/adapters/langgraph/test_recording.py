@@ -175,16 +175,178 @@ async def test_batches_nested_chain_and_model_with_parent_links(
     assert client.sessions.updated[-1][1].metadata["dropped_bytes"] == 0
 
 
-async def test_children_link_to_a_recorded_parent_when_a_chain_exceeds_budget(
+@pytest.mark.parametrize("pressure_at", ["start", "finish"])
+async def test_chain_retries_after_flushing_a_full_buffer(
+    fake_client: Any, pressure_at: str
+) -> None:
+    recorder = await _start_recorder(policy=CapturePolicy(max_buffer_bytes=4_000))
+    callback = AsyncKitaruCallback(recorder)
+    root_id, parent_id, child_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    large = {"context": "x" * 2_000, "password": "private"}
+    await callback.on_chain_start({}, {}, run_id=root_id)
+    await callback.on_chain_start(
+        {"name": "parent"}, large, run_id=parent_id, parent_run_id=root_id
+    )
+    await callback.on_chain_start(
+        {"name": "child"},
+        large if pressure_at == "start" else {},
+        run_id=child_id,
+        parent_run_id=parent_id,
+    )
+    await callback.on_chain_end(
+        large if pressure_at == "finish" else {}, run_id=child_id
+    )
+    await callback.on_chain_end({}, run_id=parent_id)
+    await recorder.finalize(result={})
+
+    sessions = fake_client.instances[0].sessions
+    latest = {
+        node.name: node for _, batch in sessions.node_batches for node in batch.nodes
+    }
+    child = latest["child"]
+    assert child.parent_external_id == latest["parent"].external_id == str(parent_id)
+    assert child.status is latest["parent"].status is NodeStatus.COMPLETED
+    payload = child.inputs if pressure_at == "start" else child.outputs
+    assert payload == {"context": "x" * 2_000, "password": "[REDACTED]"}
+    assert sessions.updated[-1][1].metadata["dropped_bytes"] == 0
+    assert recorder.budget.buffered_bytes == 0
+
+
+async def test_parallel_chains_share_a_flush_when_in_flight_bytes_are_released(
     fake_client: Any,
 ) -> None:
-    recorder = await _start_recorder(policy=CapturePolicy(max_buffer_bytes=3_000))
+    recorder = await _start_recorder(policy=CapturePolicy(max_buffer_bytes=3_500))
+    callback = AsyncKitaruCallback(recorder)
+    root_id, full_id, first_id, second_id = (uuid.uuid4() for _ in range(4))
+    await callback.on_chain_start({}, {}, run_id=root_id)
+    await callback.on_chain_start(
+        {"name": "full"}, {"large": "x" * 2_500}, run_id=full_id, parent_run_id=root_id
+    )
+    await callback.on_chain_end({}, run_id=full_id)
+    sessions = fake_client.instances[0].sessions
+    ingest = sessions.ingest_nodes
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def hold_upload(*args: Any) -> None:
+        started.set()
+        await release.wait()
+        await ingest(*args)
+
+    sessions.ingest_nodes = hold_upload
+    first = asyncio.create_task(
+        callback.on_chain_start(
+            {"name": "first"}, {}, run_id=first_id, parent_run_id=root_id
+        )
+    )
+    await asyncio.wait_for(started.wait(), timeout=1)
+    asyncio.get_running_loop().call_soon(release.set)
+    await callback.on_chain_start(
+        {"name": "second"}, {}, run_id=second_id, parent_run_id=root_id
+    )
+    await first
+    await callback.on_chain_end({}, run_id=first_id)
+    await callback.on_chain_end({}, run_id=second_id)
+    await recorder.finalize(result={})
+
+    children = [batch.nodes for _, batch in sessions.node_batches[1:-1]]
+    assert [[node.name for node in batch] for batch in children] == [
+        ["full"],
+        ["first", "second"],
+    ]
+    assert all(
+        node.status is NodeStatus.COMPLETED for batch in children for node in batch
+    )
+    assert sessions.updated[-1][1].metadata["dropped_bytes"] == 0
+
+
+@pytest.mark.parametrize("batch_size", [1, 20])
+@pytest.mark.parametrize("failed", [False, True])
+async def test_oversized_chain_finish_keeps_terminal_status(
+    fake_client: Any, batch_size: int, failed: bool
+) -> None:
+    policy = CapturePolicy(max_buffer_bytes=2_000)
+    recorder = await _start_recorder(batch_size=batch_size, policy=policy)
+    callback = AsyncKitaruCallback(recorder)
+    root_id, child_id = uuid.uuid4(), uuid.uuid4()
+    await callback.on_chain_start({}, {}, run_id=root_id)
+    await callback.on_chain_start(
+        {"name": "child"},
+        {"password": "private"},
+        run_id=child_id,
+        parent_run_id=root_id,
+    )
+    if failed:
+        await callback.on_chain_error(RuntimeError("private" * 1_000), run_id=child_id)
+    else:
+        await callback.on_chain_end({"big": "x" * 6_000}, run_id=child_id)
+    await recorder.finalize(result={})
+
+    sessions = fake_client.instances[0].sessions
+    child = [
+        node
+        for _, batch in sessions.node_batches
+        for node in batch.nodes
+        if node.external_id == str(child_id)
+    ][-1]
+    assert child.status is (NodeStatus.FAILED if failed else NodeStatus.COMPLETED)
+    assert child.ended_at is not None
+    assert child.parent_external_id == ROOT_EXTERNAL_ID
+    assert child.outputs is None
+    assert child.error == ("RuntimeError" if failed else None)
+    assert "private" not in child.model_dump_json()
+    assert len(child.model_dump_json().encode()) <= policy.max_buffer_bytes
+    assert sessions.updated[-1][1].metadata["recording_truncated"]
+    assert sessions.updated[-1][1].metadata["dropped_bytes"] > 0
+    assert recorder.budget.buffered_bytes == 0
+
+
+async def test_oversized_chain_finish_keeps_a_redacted_error_that_fits(
+    fake_client: Any,
+) -> None:
+    policy = CapturePolicy(
+        max_buffer_bytes=2_000,
+        redactor=lambda value: (
+            value.replace("private", "safe") if isinstance(value, str) else value
+        ),
+    )
+    recorder = await _start_recorder(policy=policy)
+    callback = AsyncKitaruCallback(recorder)
+    root_id, child_id = uuid.uuid4(), uuid.uuid4()
+    await callback.on_chain_start({}, {}, run_id=root_id)
+    await callback.on_chain_start(
+        {"name": "child"}, {"data": "x" * 1_300}, run_id=child_id, parent_run_id=root_id
+    )
+    await callback.on_chain_error(RuntimeError("private" * 100), run_id=child_id)
+    await recorder.finalize(result={})
+
+    sessions = fake_client.instances[0].sessions
+    [child] = sessions.node_batches[-2][1].nodes
+    assert child.status is NodeStatus.FAILED
+    assert child.error == "safe" * 100
+    assert child.inputs is None
+
+
+@pytest.mark.parametrize(
+    ("limit", "name", "inputs"),
+    [
+        (3_000, "large", {"context": "x" * 6_000}),
+        # The start alone fits, but even an empty finish needs an end timestamp.
+        (600, "x" * 50, {}),
+    ],
+)
+async def test_children_link_to_a_recorded_parent_when_a_chain_exceeds_budget(
+    fake_client: Any,
+    limit: int,
+    name: str,
+    inputs: dict[str, str],
+) -> None:
+    recorder = await _start_recorder(policy=CapturePolicy(max_buffer_bytes=limit))
     callback = AsyncKitaruCallback(recorder)
     root_id, parent_id, child_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     await callback.on_chain_start({}, {}, run_id=root_id)
     await callback.on_chain_start(
-        {"name": "large"},
-        {"context": "x" * 6_000},
+        {"name": name},
+        inputs,
         run_id=parent_id,
         parent_run_id=root_id,
     )
@@ -200,6 +362,44 @@ async def test_children_link_to_a_recorded_parent_when_a_chain_exceeds_budget(
     assert child.name == "small"
     assert child.parent_external_id == ROOT_EXTERNAL_ID
     assert client.sessions.updated[-1][1].metadata["recording_truncated"]
+
+
+async def test_cancelled_pressure_flush_keeps_the_waiting_chain_finish(
+    fake_client: Any,
+) -> None:
+    recorder = await _start_recorder(policy=CapturePolicy(max_buffer_bytes=4_000))
+    callback = AsyncKitaruCallback(recorder)
+    root_id, prior_id, child_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    await callback.on_chain_start({}, {}, run_id=root_id)
+    await callback.on_chain_start(
+        {"name": "prior"}, {"data": "x" * 2_000}, run_id=prior_id, parent_run_id=root_id
+    )
+    await callback.on_chain_end({}, run_id=prior_id)
+    await callback.on_chain_start(
+        {"name": "child"}, {}, run_id=child_id, parent_run_id=root_id
+    )
+    sessions = fake_client.instances[0].sessions
+    ingest = sessions.ingest_nodes
+    cancellation = asyncio.CancelledError()
+
+    async def cancel(*_: Any) -> None:
+        raise cancellation
+
+    sessions.ingest_nodes = cancel
+    with pytest.raises(asyncio.CancelledError) as caught:
+        await callback.on_chain_end({"data": "x" * 2_000}, run_id=child_id)
+    assert caught.value is cancellation
+    sessions.ingest_nodes = ingest
+    await recorder.finalize(error=cancellation)
+
+    latest = {
+        node.name: node for _, batch in sessions.node_batches for node in batch.nodes
+    }
+    assert latest["prior"].status is latest["child"].status is NodeStatus.COMPLETED
+    assert latest["child"].ended_at is not None
+    assert latest["invoke"].status is NodeStatus.FAILED
+    assert sessions.updated[-1][1].metadata["recording_truncated"]
+    assert recorder.budget.buffered_bytes == 0
 
 
 async def test_cancelled_chain_upload_drains_on_failure(fake_client: Any) -> None:

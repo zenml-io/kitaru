@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Coroutine, Mapping
 from contextlib import suppress
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from importlib.metadata import version
 from itertools import chain
@@ -84,6 +84,24 @@ class PendingRun:
     inputs_lossy: bool = False
     requested_model: str | None = None
     model_provider: str | None = None
+    interrupted_end: tuple[NodeStatus, datetime] | None = None
+
+    def create_chain_end(
+        self, status: NodeStatus, ended_at: datetime
+    ) -> SessionNodeCreateRequest:
+        """Create a terminal snapshot with the chain's original identity."""
+        return SessionNodeCreateRequest(
+            external_id=self.external_id,
+            parent_external_id=self.parent_external_id,
+            node_type=NodeType.SPAN,
+            name=self.name,
+            status=status,
+            started_at=self.started_at,
+            ended_at=ended_at,
+            inputs=self.inputs,
+            outputs=None,
+            attributes={},
+        )
 
 
 BridgeResultT = TypeVar("BridgeResultT")
@@ -244,21 +262,60 @@ class InvocationRecorder:
         async with self.lock:
             return not self.writes_disabled and self.budget.reserve_node()
 
-    async def buffer_node(self, node: SessionNodeCreateRequest) -> bool:
+    async def buffer_node(
+        self,
+        node: SessionNodeCreateRequest,
+        *,
+        finishing: tuple[uuid.UUID, PendingRun] | None = None,
+    ) -> bool:
         """Return whether the recorder accepted this node for upload."""
         if self.writes_disabled:
             return False
         try:
             size = len(node.model_dump_json().encode())
-            async with self.lock:
-                # Chain start and finish can share a batch. The API accepts
-                # one snapshot per external id, so charge only its current size.
-                previous = self.buffer.get(node.external_id)
-                previous_size = previous[1] if previous else 0
-                if not self.budget.reserve_bytes(size - previous_size):
+            limit = self.policy.max_buffer_bytes
+            # A UTC end timestamp takes at most 32 bytes. Near the limit,
+            # admit a start only if its payload-free completion can fit.
+            if node.status is NodeStatus.IN_PROGRESS and size <= limit < size + 32:
+                minimum = node.model_copy(
+                    update={
+                        "status": NodeStatus.COMPLETED,
+                        "inputs": None,
+                        "ended_at": datetime.max.replace(tzinfo=UTC),
+                    }
+                )
+                if len(minimum.model_dump_json().encode()) > limit:
+                    self.budget.dropped_bytes += size
                     return False
-                self.buffer[node.external_id] = (node, size)
-                should_flush = len(self.buffer) >= self.batch_size
+            while True:
+                async with self.lock:
+                    if self.writes_disabled:
+                        return False
+                    # Replacing a buffered start only costs the difference.
+                    previous = self.buffer.get(node.external_id)
+                    extra = size - (previous[1] if previous else 0)
+                    if self.budget.reserve_bytes(extra):
+                        self.buffer[node.external_id] = (node, size)
+                        should_flush = len(self.buffer) >= self.batch_size
+                        break
+                    if node.node_type is not NodeType.SPAN or size > limit:
+                        self.budget.dropped_bytes += extra
+                        return False
+                # Another callback can refill the buffer during the upload.
+                try:
+                    await self._flush_buffer(required_bytes=extra)
+                except asyncio.CancelledError:
+                    # This finish hasn't entered the buffer yet. Retain its
+                    # status for finalization without keeping another payload.
+                    if finishing is not None and node.ended_at is not None:
+                        run_id, pending = finishing
+                        self.pending_runs[run_id] = replace(
+                            pending,
+                            inputs=None,
+                            interrupted_end=(node.status, node.ended_at),
+                        )
+                        self.budget.dropped_bytes += size
+                    raise
             if should_flush:
                 await self._flush_buffer()
             return True
@@ -409,22 +466,26 @@ class InvocationRecorder:
         pending = self.pending_runs.pop(run_id, None)
         if pending is None or self.writes_disabled:
             return
-        output_capture = capture_value(outputs, self.policy)
-        await self.buffer_node(
-            SessionNodeCreateRequest(
-                external_id=pending.external_id,
-                parent_external_id=pending.parent_external_id,
-                node_type=NodeType.SPAN,
-                name=pending.name,
-                status=NodeStatus.FAILED if error is not None else NodeStatus.COMPLETED,
-                error=_error_text(error) if error is not None else None,
-                started_at=pending.started_at,
-                ended_at=datetime.now(UTC),
-                inputs=pending.inputs,
-                outputs=output_capture.value if error is None else None,
-                attributes={},
-            )
-        )
+        status = NodeStatus.FAILED if error is not None else NodeStatus.COMPLETED
+        ended_at = datetime.now(UTC)
+        node = pending.create_chain_end(status, ended_at)
+        if error is not None:
+            captured = capture_value(_error_text(error), self.policy).value
+            node.error = captured if isinstance(captured, str) else type(error).__name__
+        else:
+            node.outputs = capture_value(outputs, self.policy).value
+        finishing = (run_id, pending)
+        if await self.buffer_node(node, finishing=finishing) or self.writes_disabled:
+            return
+        # A start may already be on the server. Close it even when the
+        # complete snapshot is too large for an otherwise empty buffer.
+        node.inputs = node.outputs = None
+        if error is not None:
+            for text in (node.error, type(error).__name__, None):
+                node.error = text
+                if len(node.model_dump_json().encode()) <= self.policy.max_buffer_bytes:
+                    break
+        await self.buffer_node(node, finishing=finishing)
 
     async def start_call(
         self,
@@ -577,11 +638,15 @@ class InvocationRecorder:
             )
         )
 
-    async def _flush_buffer(self) -> None:
+    async def _flush_buffer(self, *, required_bytes: int = 0) -> None:
         """Flush buffered nodes without holding the mutation lock over I/O."""
         async with self.flush_lock:
             async with self.lock:
                 if not self.buffer or self.writes_disabled:
+                    return
+                # A concurrent upload may already have freed enough space.
+                available = self.policy.max_buffer_bytes - self.budget.buffered_bytes
+                if required_bytes and required_bytes <= available:
                     return
                 items = list(self.buffer.values())
                 self.buffer.clear()
@@ -626,6 +691,11 @@ class InvocationRecorder:
             node_status = NodeStatus.FAILED
             session_status = SessionStatus.FAILED
             error_text = UnsupportedWorkerInterruptError.__name__
+        for pending in list(self.pending_runs.values()):
+            if pending.interrupted_end is not None:
+                await self.buffer_node(
+                    pending.create_chain_end(*pending.interrupted_end)
+                )
         metadata: dict[str, Any] = {
             "interrupted": interrupted,
             "recording_truncated": (

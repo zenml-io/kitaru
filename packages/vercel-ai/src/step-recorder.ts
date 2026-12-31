@@ -23,6 +23,7 @@ import type {
   ToolSet,
 } from "ai";
 
+import type { StepUploads } from "./failure.js";
 import type { KitaruCostCalculator } from "./types.js";
 
 function usageTokens(
@@ -153,6 +154,7 @@ function stepReasoningSelectors(step: StepResult<ToolSet>): string[] {
 export async function recordVercelStep(
   state: AdapterRunState,
   step: StepResult<ToolSet>,
+  uploads: StepUploads,
   costCalculator?: KitaruCostCalculator,
   modelSettings?: Record<string, JsonValue>,
 ): Promise<void> {
@@ -165,8 +167,9 @@ export async function recordVercelStep(
   });
   const tools = normalizedTools(state, step);
   const outputs = stepOutputs(step, tools);
-  // Enqueue the snapshot before user callbacks run. The recorder drains the
-  // queue on completion or failure, and a known error stops the next step.
+  // Enqueue the snapshot before user callbacks run. The recorder raises the
+  // first upload error at completion. Only stop the next step here, since
+  // state.failure would also block replay tools and mask live errors.
   void recordNormalizedStep(state, {
     attributes: {
       cost: cost.attribute,
@@ -186,7 +189,9 @@ export async function recordVercelStep(
     reasoningSelectors: stepReasoningSelectors(step),
     tokens,
     tools,
-  }).catch((error: unknown) => state.storeFailure(error));
+  }).catch(() => {
+    uploads.failed = true;
+  });
 }
 
 export async function recordFailedVercelModelCall(

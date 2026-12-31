@@ -1,4 +1,6 @@
-import { isStepCount, jsonSchema, tool } from "ai";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { ToolPolicyMissError } from "@zenml-io/kitaru";
+import { isStepCount, jsonSchema, type ToolSet, tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
@@ -6,7 +8,14 @@ import {
   createKitaruGenerateText,
   createKitaruToolLoopAgent,
 } from "../src/index.js";
-import { AGENT_ID, FakeClient, TEST_USAGE, toolResponse } from "./helpers.js";
+import {
+  AGENT_ID,
+  FakeClient,
+  replayEnvironment,
+  replaySpec,
+  TEST_USAGE,
+  toolResponse,
+} from "./helpers.js";
 
 const EMPTY_INPUT = jsonSchema<Record<string, never>>({
   additionalProperties: false,
@@ -31,6 +40,20 @@ function holdFirstStep(client: FakeClient, error?: Error): () => void {
     },
   );
   return release;
+}
+
+function failFirstUpload(client: FakeClient, timing: "before" | "after") {
+  const release = holdFirstStep(client, new Error("node upload failed"));
+  // Let one rejection propagate through the SDK and recorder before the
+  // other operation settles on the next event-loop turn.
+  return async () => {
+    if (timing === "before") {
+      release();
+      await nextTurn();
+    } else {
+      setImmediate(release);
+    }
+  };
 }
 
 describe("queued step uploads", () => {
@@ -114,44 +137,146 @@ describe("queued step uploads", () => {
     },
   );
 
-  it("keeps a provider failure primary when an earlier upload rejects during cleanup", async () => {
-    const client = new FakeClient();
-    const release = holdFirstStep(client, new Error("late upload failure"));
-    const primary = new Error("provider unavailable");
-    const model = new MockLanguageModelV4({
-      doGenerate: vi
-        .fn()
-        .mockResolvedValueOnce(toolResponse([{ id: "call", name: "work" }]))
-        .mockRejectedValueOnce(primary),
-    });
-    const generate = createKitaruGenerateText({
-      agentId: AGENT_ID,
-      client,
-      environment: {},
-    });
-    const completion = expect(
-      generate({
-        model,
-        prompt: "go",
-        stopWhen: isStepCount(2),
-        tools: {
-          work: tool({ execute: async () => "done", inputSchema: EMPTY_INPUT }),
+  it.each(["before", "after"] as const)(
+    "returns an unresolved approval when the upload fails %s the SDK returns",
+    async (timing) => {
+      const client = new FakeClient();
+      const execute = vi.fn(async () => "live");
+      const agent = createKitaruToolLoopAgent(
+        {
+          model: new MockLanguageModelV4({
+            doGenerate: toolResponse([{ id: "call", name: "write" }]),
+          }),
+          onStepEnd: failFirstUpload(client, timing),
+          tools: {
+            write: tool({
+              execute,
+              inputSchema: EMPTY_INPUT,
+              needsApproval: true,
+            }),
+          },
         },
+        { agentId: AGENT_ID, client, environment: {} },
+      );
+
+      const result = await agent.generate({ prompt: "go" });
+      expect(result.content).toContainEqual(
+        expect.objectContaining({ type: "tool-approval-request" }),
+      );
+      expect(execute).not.toHaveBeenCalled();
+      expect(client.updated.at(-1)).toMatchObject({
+        error: "manual_approval_continuation_unsupported",
+        status: "failed",
+      });
+    },
+  );
+});
+
+describe.each([
+  ["generateText", "before"],
+  ["generateText", "after"],
+  ["agent", "before"],
+  ["agent", "after"],
+] as const)("%s upload fails %s the live error", (api, timing) => {
+  function run(
+    client: FakeClient,
+    secondCall: () => ReturnType<typeof toolResponse>,
+    tools: ToolSet = {},
+    environment: NodeJS.ProcessEnv = {},
+  ) {
+    const failUpload = failFirstUpload(client, timing);
+    const options = { agentId: AGENT_ID, client, environment };
+    const settings = {
+      maxRetries: 0,
+      model: new MockLanguageModelV4({
+        doGenerate: vi
+          .fn()
+          .mockResolvedValueOnce(toolResponse([{ id: "call", name: "work" }]))
+          .mockImplementationOnce(async () => {
+            await failUpload();
+            return secondCall();
+          }),
       }),
-    ).rejects.toBe(primary);
-    try {
-      await vi.waitFor(() => expect(model.doGenerateCalls).toHaveLength(2));
+      stopWhen: isStepCount(2),
+      tools: {
+        work: tool({ execute: async () => "done", inputSchema: EMPTY_INPUT }),
+        ...tools,
+      },
+    };
+    return api === "agent"
+      ? createKitaruToolLoopAgent(settings, options).generate({ prompt: "go" })
+      : createKitaruGenerateText(options)({ ...settings, prompt: "go" });
+  }
+
+  it("reports and records the provider error", async () => {
+    const client = new FakeClient();
+    const primary = new Error("provider unavailable");
+    const pending = run(client, () => {
+      throw primary;
+    });
+
+    const completion = expect(pending).rejects.toBe(primary);
+    if (timing === "after") {
+      // The provider has failed, but the first upload still blocks cleanup.
+      await nextTurn();
       expect(client.updated).toHaveLength(0);
-    } finally {
-      release();
-      await completion;
     }
+    await completion;
     expect(client.nodeBatches[2]?.nodes[0]).toMatchObject({
       error: primary.message,
       node_type: "llm_call",
       status: "failed",
     });
     expect(client.updated.at(-1)?.error).toBe(primary.message);
+  });
+
+  it("preserves the tool input callback error", async () => {
+    const client = new FakeClient();
+    const primary = new Error("input callback failed");
+    const pending = run(
+      client,
+      () => toolResponse([{ id: "call-2", name: "write" }]),
+      {
+        write: tool({
+          execute: async () => "live",
+          inputSchema: EMPTY_INPUT,
+          onInputStart: () => {
+            throw primary;
+          },
+        }),
+      },
+    );
+
+    await expect(pending).rejects.toBe(primary);
+    expect(client.updated.at(-1)?.error).toBe(primary.message);
+  });
+
+  it("reports the replay policy failure and blocks later tickets", async () => {
+    const replay = replaySpec();
+    replay.tool_policy.tools = {
+      read: { cases: [], on_miss: "fail", type: "static" },
+    };
+    const client = new FakeClient({ replay });
+    const execute = vi.fn(async () => "live");
+    const pending = run(
+      client,
+      () =>
+        toolResponse([
+          { id: "call-2", name: "read" },
+          { id: "call-3", name: "write" },
+        ]),
+      {
+        read: tool({ execute, inputSchema: EMPTY_INPUT }),
+        write: tool({ execute, inputSchema: EMPTY_INPUT }),
+      },
+      replayEnvironment(),
+    );
+
+    await expect(pending).rejects.toBeInstanceOf(ToolPolicyMissError);
+    expect(execute).not.toHaveBeenCalled();
+    expect(client.updated.at(-1)?.error).toBe(
+      "No static result for tool 'read'",
+    );
   });
 });
 
@@ -229,6 +354,40 @@ describe("adapter failures", () => {
     ).rejects.toThrow("node upload failed");
     expect(model.doGenerateCalls).toHaveLength(1);
   });
+
+  it.each(["generateText", "agent"])(
+    "%s stops if an upload fails while caller stop conditions are running",
+    async (api) => {
+      const client = new FakeClient();
+      const failUpload = failFirstUpload(client, "before");
+      const model = new MockLanguageModelV4({
+        doGenerate: toolResponse([{ id: "call", name: "work" }]),
+      });
+      const settings = {
+        model,
+        stopWhen: [
+          isStepCount(2),
+          async () => {
+            await failUpload();
+            return false;
+          },
+        ],
+        tools: {
+          work: tool({ execute: async () => "done", inputSchema: EMPTY_INPUT }),
+        },
+      };
+      const options = { agentId: AGENT_ID, client, environment: {} };
+      const pending =
+        api === "agent"
+          ? createKitaruToolLoopAgent(settings, options).generate({
+              prompt: "go",
+            })
+          : createKitaruGenerateText(options)({ ...settings, prompt: "go" });
+
+      await expect(pending).rejects.toThrow("node upload failed");
+      expect(model.doGenerateCalls).toHaveLength(1);
+    },
+  );
 
   it("keeps the first Kitaru failure when cleanup also fails", async () => {
     const client = new FakeClient({

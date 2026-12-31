@@ -68,6 +68,7 @@ from .usage import get_remaining_usage, get_token_usage
 ADAPTER_VERSION = version("kitaru-claude-agent-sdk")
 FRAMEWORK = "claude-agent-sdk"
 DEFAULT_BATCH_SIZE = 20
+MAX_BATCH_SIZE = 500
 MAX_STRING_BYTES = 16 * 1024
 MAX_COLLECTION_ITEMS = 100
 MAX_DEPTH = 8
@@ -349,7 +350,7 @@ class InvocationRecorder:
             safe_options=selected_options,
             effective_prompt=_capture(effective_prompt),
             replayable_tool_names=replayable_tool_names,
-            batch_size=min(batch_size, 500),
+            batch_size=min(batch_size, MAX_BATCH_SIZE),
         )
         try:
             await recorder._write_root(NodeStatus.IN_PROGRESS)
@@ -534,38 +535,37 @@ class InvocationRecorder:
                 return
             self.finalized = True
             ended_at = datetime.now(UTC)
-            failed = error is not None or (terminal is not None and terminal.is_error)
             error_text = None
             if error is not None:
                 error_text = _error_text(error)
             elif terminal is not None and terminal.is_error:
                 error_text = _get_terminal_error_text(terminal)
-            session_outputs = (
-                terminal.result if terminal is not None and not failed else None
-            )
             metadata = _get_terminal_metadata(terminal) if terminal is not None else {}
-            cost = (
-                Decimal(str(terminal.total_cost_usd))
-                if terminal is not None and terminal.total_cost_usd is not None
-                else None
-            )
-            tokens = (
-                self._get_unrecorded_tokens(terminal) if terminal is not None else None
-            )
+            raw_cost = terminal.total_cost_usd if terminal is not None else None
+            cost = Decimal(str(raw_cost)) if raw_cost is not None else None
+            tokens = None
             first_failure: BaseException | None = None
             try:
-                if failed:
-                    self._fail_unfinished_nodes(
-                        ended_at=ended_at,
-                        error=error_text or "Query ended before this call completed",
-                    )
+                pending = len(self._buffer)
+                if error_text is not None:
+                    self._fail_unfinished_nodes(ended_at, error_text)
                 try:
-                    await self._flush()
+                    await self._flush(pending)
+                    if terminal is not None:
+                        tokens = self._get_unrecorded_tokens(terminal)
                 except Exception as persistence_error:
                     first_failure = persistence_error
-                    failed = True
-                    error_text = error_text or "Kitaru could not upload recorded nodes."
-                    session_outputs = None
+                    if error_text is None:
+                        error_text = "Kitaru could not upload recorded nodes."
+                        # Only send new failure updates after the rejected batch.
+                        self._buffer.clear()
+                        self._fail_unfinished_nodes(ended_at, error_text)
+                        with contextlib.suppress(Exception):
+                            await self._flush(pending=0)
+                failed = error_text is not None
+                session_outputs = (
+                    terminal.result if terminal is not None and not failed else None
+                )
                 try:
                     await self._write_root(
                         NodeStatus.FAILED if failed else NodeStatus.COMPLETED,
@@ -579,14 +579,11 @@ class InvocationRecorder:
                 except Exception as persistence_error:
                     first_failure = first_failure or persistence_error
                 try:
+                    status = SessionStatus.FAILED if failed else SessionStatus.COMPLETED
                     await self.client.sessions.update(
                         self.session_id,
                         SessionUpdateRequest(
-                            status=(
-                                SessionStatus.FAILED
-                                if failed
-                                else SessionStatus.COMPLETED
-                            ),
+                            status=status,
                             outputs=session_outputs,
                             error=error_text,
                             ended_at=ended_at,
@@ -627,41 +624,26 @@ class InvocationRecorder:
         )
 
     def _get_unrecorded_tokens(self, terminal: ResultMessage) -> TokenUsage | None:
-        """Return the terminal totals the per-call counts have not covered.
+        """Return the terminal usage left after all turns have been uploaded.
 
-        ``AssistantMessage.usage`` is the ``message_start`` snapshot, so its
-        output count is a placeholder the terminal message later corrects.
-        Carrying the difference on the root span, the way the terminal cost is
-        already carried there, adds the session rollup up to Claude's own
-        totals without counting a turn twice. A difference is never negative,
-        so a field whose recorded counts already exceed Claude's total keeps a
-        rollup above that total rather than subtracting from another node.
+        Assistant usage is a partial snapshot from ``message_start``. Only the
+        nonnegative difference belongs on the root to avoid double counting.
         """
         totals = get_token_usage(terminal.usage)
         if totals is None:
             return None
-        recorded = [
-            turn.usage
-            for turn in self._assistant_turns.values()
-            if turn.usage is not None
-        ]
+        turns = self._assistant_turns.values()
+        recorded = [turn.usage for turn in turns if turn.usage is not None]
         return get_remaining_usage(totals, recorded)
 
-    def _fail_unfinished_nodes(self, *, ended_at: datetime, error: str) -> None:
+    def _fail_unfinished_nodes(self, ended_at: datetime, error: str) -> None:
         """Mark unfinished tool and subagent calls as failed."""
-        for node_by_id in (self._tool_nodes, self._task_nodes):
-            for external_id, node in node_by_id.items():
-                if node.status is not NodeStatus.IN_PROGRESS:
-                    continue
-                failed_node = node.model_copy(
-                    update={
-                        "status": NodeStatus.FAILED,
-                        "error": error,
-                        "ended_at": ended_at,
-                    }
-                )
-                node_by_id[external_id] = failed_node
-                self._buffer[external_id] = failed_node
+        failure = {"status": NodeStatus.FAILED, "error": error, "ended_at": ended_at}
+        for calls in (self._tool_nodes, self._task_nodes):
+            for key, node in calls.items():
+                if node.status is NodeStatus.IN_PROGRESS:
+                    calls[key] = node.model_copy(update=failure)
+                    self._buffer[key] = calls[key]
 
     async def _record_assistant(self, message: AssistantMessage) -> None:
         identity = message.message_id or message.uuid or _mint_external_id()
@@ -941,17 +923,32 @@ class InvocationRecorder:
             return
         self._buffer[node.external_id] = node
         if len(self._buffer) >= self.batch_size:
-            await self._flush()
+            await self._flush(len(self._buffer))
 
-    async def _flush(self) -> None:
-        """Drain children, including any previously flushed calls now marked failed."""
+    async def _flush(self, pending: int) -> None:
+        """Drain pending children, then close previously uploaded calls separately."""
         nodes = list(self._buffer.values())
-        for offset in range(0, len(nodes), self.batch_size):
-            batch = SessionNodeBatchRequest(
-                nodes=nodes[offset : offset + self.batch_size]
-            )
-            await self.client.sessions.ingest_nodes(self.session_id, batch)
-        self._buffer.clear()
+        first_failure = None
+        # A rejected live batch must not block unrelated failure updates.
+        # Group those updates up to the API limit within the cleanup timeout.
+        for group, size in (
+            (nodes[:pending], self.batch_size),
+            (nodes[pending:], MAX_BATCH_SIZE),
+        ):
+            for offset in range(0, len(group), size):
+                chunk = group[offset : offset + size]
+                try:
+                    batch = SessionNodeBatchRequest(nodes=chunk)
+                    await self.client.sessions.ingest_nodes(self.session_id, batch)
+                except Exception as error:
+                    if not self.finalized:
+                        raise
+                    first_failure = first_failure or error
+                else:
+                    for node in chunk:
+                        del self._buffer[node.external_id]
+        if first_failure is not None:
+            raise first_failure
 
 
 async def _run_finalization(

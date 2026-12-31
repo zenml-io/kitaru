@@ -1102,11 +1102,11 @@ async def test_failure_finalization_marks_open_tool_and_task_nodes_failed(
         )
     )
 
-    await finalize_failure(recorder, GeneratorExit())
-
     assert all(
         len(batch.nodes) <= batch_size for _, batch in fake_client.sessions.node_batches
     )
+    await finalize_failure(recorder, GeneratorExit())
+
     latest = {node.external_id: node for node in nodes(fake_client)}
     child_nodes = [latest["tool-1"], latest["task-1"]]
     assert all(node.status is NodeStatus.FAILED for node in child_nodes)
