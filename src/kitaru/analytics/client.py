@@ -15,6 +15,7 @@
 
 import asyncio
 import logging
+from contextlib import suppress
 from typing import Any, Literal
 from uuid import UUID
 
@@ -175,10 +176,18 @@ class AnalyticsClient:
         if self._closed:
             return
         self._closed = True
-        if self._worker is not None:
-            await self._queue.put(None)
-            await self._worker
-        await self._http.aclose()
+        try:
+            if self._worker is not None:
+                await self._queue.put(None)
+                await self._worker
+        except asyncio.CancelledError:
+            if self._worker is not None and not self._worker.done():
+                self._worker.cancel()
+                with suppress(asyncio.CancelledError):
+                    await self._worker
+            raise
+        finally:
+            await self._http.aclose()
 
     def _enqueue(self, message: AnalyticsMessage) -> None:
         """Queue a message together with the current source.

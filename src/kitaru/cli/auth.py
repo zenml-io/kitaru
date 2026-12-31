@@ -21,13 +21,14 @@ from typing import TextIO, cast
 
 from kitaru.analytics.source import AnalyticsSource
 from kitaru.api_models.v1.auth import DeviceAuthorizationResponse
-from kitaru.api_models.v1.info import AuthScheme
+from kitaru.api_models.v1.info import AuthScheme, ServerInfoResponse
 from kitaru.cli import local_runtime
+from kitaru.cli.analytics import LoginTarget, report_login
 from kitaru.cli.config import validate_server_url
 from kitaru.cli.diagnostics import get_server_info
 from kitaru.cli.output import CLIError, CommandResult, write_interaction
 from kitaru.client.api_client import KitaruAPIClient
-from kitaru.client.config import set_server_url
+from kitaru.client.config import normalize_server_url, set_server_url
 from kitaru.client.control_plane import (
     MANAGED_CLOUD_API_URL,
     ControlPlaneDeviceAuthorization,
@@ -99,7 +100,7 @@ async def login(
             "--password-stdin and --api-key-stdin cannot be combined.",
         )
     if not local and server is None:
-        return await _login_managed_cloud(
+        result = await _login_managed_cloud(
             credential_store=credential_store,
             timeout=timeout,
             non_interactive=non_interactive,
@@ -108,7 +109,8 @@ async def login(
             password_stdin=password_stdin,
             api_key_stdin=api_key_stdin,
         )
-    if local:
+        login_target: LoginTarget = "managed_cloud"
+    elif local:
         _reject_auth_inputs(
             username=username,
             password_stdin=password_stdin,
@@ -153,81 +155,103 @@ async def login(
                 warnings.append(
                     f"The dashboard could not be opened. Visit {server_url}."
                 )
-        return CommandResult(
+        result = CommandResult(
             item=item,
             warnings=warnings,
             links={"dashboard": server_url},
             next_actions=["Run `kitaru status` to inspect the local server."],
         )
-    server_url = validate_server_url(str(server))
-    client = KitaruAPIClient(
-        base_url=server_url, timeout=timeout, analytics_source=AnalyticsSource.CLI
-    )
-    credential_stored = False
-    credential_kind = "none"
-    try:
-        info = await get_server_info(client, server_url)
-        if info.auth_scheme is AuthScheme.NONE:
-            _reject_auth_inputs(
-                username=username,
-                password_stdin=password_stdin,
-                api_key_stdin=api_key_stdin,
-                scheme=info.auth_scheme,
-            )
-            authentication = "not_required"
-        elif info.auth_scheme is AuthScheme.LOCAL:
-            authentication, credential_kind = await _login_local(
-                client=client,
-                server_url=server_url,
-                store=credential_store,
-                username=username,
-                password_stdin=password_stdin,
-                api_key_stdin=api_key_stdin,
-                non_interactive=non_interactive,
-                no_browser=no_browser,
-                stdin=stdin,
-                password_prompt=password_prompt,
-            )
-            credential_stored = True
-        else:
-            _reject_control_plane_password(username, password_stdin)
-            api_key = _read_secret(stdin, "API key") if api_key_stdin else None
-            if api_key is None and non_interactive:
-                raise CLIError(
-                    "interaction_required",
-                    "Control-plane device login requires interaction.",
-                    hint="Use --api-key-stdin or run interactively.",
+        login_target = "local"
+    else:
+        server_url = validate_server_url(str(server))
+        client = KitaruAPIClient(
+            base_url=server_url, timeout=timeout, analytics_source=AnalyticsSource.CLI
+        )
+        credential_stored = False
+        credential_kind = "none"
+        try:
+            info = await get_server_info(client, server_url)
+            if info.auth_scheme is AuthScheme.NONE:
+                _reject_auth_inputs(
+                    username=username,
+                    password_stdin=password_stdin,
+                    api_key_stdin=api_key_stdin,
+                    scheme=info.auth_scheme,
                 )
-            _, credential_kind = await control_plane_login(
-                client,
-                server_url,
-                credential_store,
-                api_key=api_key,
-                open_browser=not no_browser and not non_interactive,
-                prompt=_show_device_prompt,
-                refresh=refresh,
-            )
-            authentication = "authenticated"
-            credential_stored = True
-        set_server_url(server_url)
-    except OSError as error:
-        raise CLIError(
-            "invalid_configuration",
-            "Authentication succeeded but local connection state could not be "
-            f"stored: {error}",
-        ) from error
-    finally:
-        await client.close()
+                authentication = "not_required"
+            elif info.auth_scheme is AuthScheme.LOCAL:
+                authentication, credential_kind = await _login_local(
+                    client=client,
+                    server_url=server_url,
+                    store=credential_store,
+                    username=username,
+                    password_stdin=password_stdin,
+                    api_key_stdin=api_key_stdin,
+                    non_interactive=non_interactive,
+                    no_browser=no_browser,
+                    stdin=stdin,
+                    password_prompt=password_prompt,
+                )
+                credential_stored = True
+            else:
+                _reject_control_plane_password(username, password_stdin)
+                api_key = _read_secret(stdin, "API key") if api_key_stdin else None
+                if api_key is None and non_interactive:
+                    raise CLIError(
+                        "interaction_required",
+                        "Control-plane device login requires interaction.",
+                        hint="Use --api-key-stdin or run interactively.",
+                    )
+                _, credential_kind = await control_plane_login(
+                    client,
+                    server_url,
+                    credential_store,
+                    api_key=api_key,
+                    open_browser=not no_browser and not non_interactive,
+                    prompt=_show_device_prompt,
+                    refresh=refresh,
+                )
+                authentication = "authenticated"
+                credential_stored = True
+            set_server_url(server_url)
+        except OSError as error:
+            raise CLIError(
+                "invalid_configuration",
+                "Authentication succeeded but local connection state could not be "
+                f"stored: {error}",
+            ) from error
+        finally:
+            await client.close()
 
-    return CommandResult(
-        item={
-            "server_url": server_url,
-            "auth_scheme": info.auth_scheme.value,
-            "authentication": authentication,
-            "credential_kind": credential_kind,
-            "credential_stored": credential_stored,
-        }
+        result = CommandResult(
+            item={
+                "server_url": server_url,
+                "auth_scheme": info.auth_scheme.value,
+                "authentication": authentication,
+                "credential_kind": credential_kind,
+                "credential_stored": credential_stored,
+            }
+        )
+        login_target = _get_server_login_target(info)
+
+    await report_login(
+        login_target=login_target,
+        auth_scheme=str(result.item.get("auth_scheme", "")),
+        credential_kind=str(result.item.get("credential_kind", "none")),
     )
+    return result
+
+
+def _get_server_login_target(info: ServerInfoResponse) -> LoginTarget:
+    """Classify an explicit server target as managed cloud or self-hosted."""
+    if (
+        info.auth_scheme is AuthScheme.CONTROL_PLANE
+        and info.control_plane_api_url is not None
+        and normalize_server_url(info.control_plane_api_url)
+        == normalize_server_url(MANAGED_CLOUD_API_URL)
+    ):
+        return "managed_cloud"
+    return "server"
 
 
 async def _login_managed_cloud(

@@ -42,6 +42,7 @@ class AnalyticsEvent(StrEnum):
     USER_ENRICHED = "User Enriched"
     INSIGHT_CREATED = "Insight Created"
     INSTALL_SCRIPT_COMPLETED = "Install Script Completed"
+    LOGIN_COMPLETED = "Login Completed"
 
 
 class AccountOrigin(StrEnum):

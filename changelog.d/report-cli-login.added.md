@@ -1,0 +1,1 @@
+- `kitaru login` now reports one anonymous `Login Completed` event when authentication succeeds. Set `KITARU_DISABLE_CLIENT_ANALYTICS=1` to turn it off.

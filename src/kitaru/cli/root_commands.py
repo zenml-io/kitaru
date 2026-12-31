@@ -20,6 +20,7 @@ from cyclopts import Parameter
 from kitaru.cli import auth as auth_commands
 from kitaru.cli import diagnostics, local_runtime
 from kitaru.cli import setup as setup_commands
+from kitaru.cli.analytics import report_install
 from kitaru.cli.command_registry import (
     app,
     build_spec,
@@ -28,7 +29,6 @@ from kitaru.cli.command_registry import (
     register_command,
 )
 from kitaru.cli.config import CONFIG_KEYS, read_config, write_config
-from kitaru.cli.install_report import report_install
 from kitaru.cli.invocation_context import get_invocation
 from kitaru.cli.output import CLIError, CommandResult, emit_event, get_output_context
 from kitaru.cli.schema import ParameterSpec, describe_schema

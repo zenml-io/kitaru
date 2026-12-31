@@ -13,10 +13,12 @@
 #  permissions and limitations under the License.
 """Tests for the async analytics client."""
 
+import asyncio
 import json
 import uuid
 
 import httpx
+import pytest
 
 from kitaru.analytics.client import AnalyticsClient
 from kitaru.analytics.source import (
@@ -168,3 +170,31 @@ async def test_identify_without_context_omits_the_server_id() -> None:
 
     (identify,) = json.loads(requests[0].content)
     assert identify["traits"] == {"email": "alice@example.com"}
+
+
+async def test_aclose_timeout_cancels_worker_and_closes_http_client() -> None:
+    """Clean up the worker task and HTTP client when aclose is timed out."""
+    started = asyncio.Event()
+    never = asyncio.Event()
+
+    class HangingTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            started.set()
+            await never.wait()
+            return httpx.Response(200)
+
+    client = AnalyticsClient()
+    client._http = httpx.AsyncClient(
+        base_url="https://analytics.test", transport=HangingTransport()
+    )
+
+    client.track(uuid.uuid4(), "Test event")
+    await started.wait()
+
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):
+            await client.aclose()
+
+    assert client._worker is not None
+    assert client._worker.done()
+    assert client._http.is_closed
