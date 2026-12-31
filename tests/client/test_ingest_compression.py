@@ -84,7 +84,27 @@ async def test_compressed_upload_falls_back_once_on_old_servers(
     assert gzip.decompress(first.content) == fallback.content == expected.content
 
 
-@pytest.mark.parametrize("size, compressed", [(100, False), (70_000, True)])
+async def test_plain_fallback_keeps_the_remaining_retry_budget() -> None:
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(415 if len(requests) == 2 else 503)
+
+    async with mock_api_client(respond, retries=1) as client:
+        with pytest.raises(APIError) as error:
+            await client.sessions.ingest_nodes(uuid.uuid4(), _batch("x" * 70_000))
+    assert error.value.status_code == 503
+    assert [r.headers.get("Content-Encoding") for r in requests] == [
+        "gzip",
+        "gzip",
+        None,
+    ]
+
+
+@pytest.mark.parametrize(
+    "size, compressed", [(100, False), (70_000, True), (8 * 1024**2, False)]
+)
 async def test_atomic_ingest_compresses_only_large_bodies(
     size: int, compressed: bool
 ) -> None:

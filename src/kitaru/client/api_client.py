@@ -39,7 +39,7 @@ from kitaru.client.exceptions import (
     raise_for_response,
 )
 from kitaru.headers import CLIENT_HEADER, SKILL_HEADER, format_client_header
-from kitaru.transport import IDEMPOTENCY_KEY_HEADER, build_async_client
+from kitaru.transport import IDEMPOTENCY_KEY_HEADER, build_async_client, is_trace_upload
 
 if TYPE_CHECKING:
     from kitaru.client.resources.accounts import AccountsResource as AccountsResource
@@ -393,6 +393,9 @@ class KitaruAPIClient:
             content=content,
             headers=headers,
             auth=self._auth if authenticate else None,
+            extensions={"kitaru.gzip": True}
+            if json is not None and is_trace_upload(method, path)
+            else None,
         )
         raise_for_response(response)
         # A UI catch-all or proxy answers an unknown path with an HTML page

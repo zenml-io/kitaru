@@ -40,6 +40,17 @@ afterEach(() => {
 });
 
 describe("session node uploads", () => {
+  it("uses the original wire format above the server's decoded gzip limit", async () => {
+    const { client, fetch } = createClient();
+    await client.upsertSessionNodes(
+      SESSION_ID,
+      createBatch("x".repeat(8 * 1024 * 1024)),
+    );
+    expect(fetch.mock.calls[0]?.[1]?.headers).not.toHaveProperty(
+      "Content-Encoding",
+    );
+  });
+
   it("gzips the original JSON starting at 64 KiB of UTF-8 bytes", async () => {
     const { client, fetch } = createClient();
     const padding =

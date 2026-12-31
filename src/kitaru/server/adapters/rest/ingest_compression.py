@@ -14,7 +14,6 @@
 """Decode gzip trace uploads before JSON validation and idempotency checks."""
 
 import asyncio
-import re
 import zlib
 from io import BytesIO
 
@@ -23,9 +22,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from kitaru.transport import MAX_GZIP_BYTES
-
-_TRACE_PATH = re.compile(r"/api/v1/sessions/(?:ingest|[^/]+/nodes)")
+from kitaru.transport import MAX_GZIP_BYTES, is_trace_upload
 
 
 def _decompress(content: bytes) -> bytes:
@@ -51,6 +48,9 @@ class IngestCompressionMiddleware:
             app: Application receiving the decoded request.
         """
         self.app = app
+        # FastAPI reads JSON before auth. Bound the number of decoded bodies
+        # through parsing and validation, not just during inflation.
+        self._uploads = asyncio.Semaphore(4)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Dispatch a plain request or decode its gzip body.
@@ -60,26 +60,41 @@ class IngestCompressionMiddleware:
             receive: Incoming request messages.
             send: Outgoing response messages.
         """
-        if (
-            scope["type"] != "http"
-            or scope["method"] != "POST"
-            or not _TRACE_PATH.fullmatch(
-                scope["path"].removeprefix(scope.get("root_path", ""))
-            )
+        if scope["type"] != "http" or not is_trace_upload(
+            scope["method"],
+            scope["path"].removeprefix(scope.get("root_path", "").rstrip("/")),
         ):
             await self.app(scope, receive, send)
             return
-        encodings = Headers(scope=scope).getlist("content-encoding")
+        headers = Headers(scope=scope)
+        encodings = [
+            coding.strip().lower() for coding in headers.getlist("content-encoding")
+        ]
         if not encodings or encodings == ["identity"]:
             await self.app(scope, receive, send)
             return
-        if len(encodings) != 1 or encodings[0].strip().lower() != "gzip":
+        if encodings != ["gzip"]:
             await JSONResponse({"detail": "Unsupported content encoding."}, 415)(
                 scope, receive, send
             )
             return
 
+        async with self._uploads:
+            await self._decode(scope, receive, send, headers.get("content-length"))
+
+    async def _decode(
+        self, scope: Scope, receive: Receive, send: Send, length: str | None
+    ) -> None:
         too_large = JSONResponse({"detail": "Gzip upload exceeds the size limit."}, 413)
+        try:
+            if length is not None and int(length) > MAX_GZIP_BYTES:
+                await too_large(scope, receive, send)
+                return
+        except ValueError:
+            await JSONResponse({"detail": "Invalid Content-Length."}, 400)(
+                scope, receive, send
+            )
+            return
         try:
             with BytesIO() as buffer:
                 async for chunk in Request(scope, receive).stream():
@@ -87,8 +102,13 @@ class IngestCompressionMiddleware:
                         await too_large(scope, receive, send)
                         return
                     buffer.write(chunk)
-                body = await asyncio.to_thread(_decompress, buffer.getvalue())
+                packed = buffer.getvalue()
+            body = await asyncio.to_thread(_decompress, packed)
+            del packed
         except ClientDisconnect:
+            await JSONResponse({"detail": "Incomplete gzip request body."}, 400)(
+                scope, receive, send
+            )
             return
         except zlib.error:
             await JSONResponse({"detail": "Invalid gzip request body."}, 400)(

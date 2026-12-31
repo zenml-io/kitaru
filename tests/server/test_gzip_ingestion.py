@@ -13,14 +13,19 @@
 #  permissions and limitations under the License.
 """Gzip request handling for trace uploads."""
 
+import asyncio
 import gzip
 import uuid
 from collections.abc import AsyncIterator
 
 import httpx
 import pytest
+from starlette.requests import Request
+from starlette.responses import Response
+from starlette.types import Message, Receive, Scope, Send
 
-from conftest import db_settings, lifespan_client, local_settings
+from conftest import base_asgi_scope, db_settings, lifespan_client, local_settings
+from kitaru.server.adapters.rest.ingest_compression import IngestCompressionMiddleware
 from kitaru.server.api.app import create_app
 from kitaru.transport import IDEMPOTENCY_KEY_HEADER
 
@@ -102,6 +107,7 @@ async def test_gzip_and_plain_ingest_share_idempotency() -> None:
         b"not gzip",
         b"",
         gzip.compress(b"{}")[:-1],
+        gzip.compress(b"{}")[:-8] + bytes(4) + gzip.compress(b"{}")[-4:],
         gzip.compress(b"{}") + b"trailing",
         gzip.compress(b"{}") * 2,
     ],
@@ -153,7 +159,96 @@ async def test_content_codings_are_scoped_to_trace_writes() -> None:
             _INGEST, headers=headers, content=gzip.compress(b"{}")
         )
         assert result.status_code == 415
+        plain = await client.post(
+            _INGEST,
+            headers={**_HEADERS, "Content-Encoding": " Identity "},
+            content=b"not JSON",
+        )
+        assert plain.status_code == 422
         unrelated = await client.post(
             "/api/v1/unrelated", headers=headers, content=b"raw"
         )
         assert unrelated.status_code == 404
+
+
+async def test_declared_oversize_is_denied_before_reading() -> None:
+    async def unreadable() -> AsyncIterator[bytes]:
+        raise AssertionError("should reject without reading")
+        yield b""
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app(local_settings())),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            _INGEST,
+            headers={**_HEADERS, "Content-Length": str(8 * 1024**2 + 1)},
+            content=unreadable(),
+        )
+        assert response.status_code == 413
+
+
+async def test_disconnected_upload_does_not_raise_through_the_middleware() -> None:
+    scope = base_asgi_scope(
+        method="POST",
+        path=_INGEST,
+        raw_path=_INGEST.encode(),
+        headers=[(b"content-encoding", b"gzip")],
+    )
+    statuses: list[int] = []
+
+    async def receive() -> Message:
+        return {"type": "http.disconnect"}
+
+    async def send(message: Message) -> None:
+        if message["type"] == "http.response.start":
+            statuses.append(message["status"])
+
+    await create_app(local_settings())(scope, receive, send)
+    assert statuses == [400]
+
+
+async def test_limit_covers_decoded_requests_until_the_route_returns() -> None:
+    active = peak = 0
+    ready = asyncio.Event()
+    release = asyncio.Event()
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        nonlocal active, peak
+        request = Request(scope, receive)
+        assert "content-encoding" not in request.headers
+        assert await request.body() == b"{}"
+        if scope["path"].endswith("/ingest"):
+            active += 1
+            peak = max(active, peak)
+            if active == 4:
+                ready.set()
+            await release.wait()
+            active -= 1
+        await Response(status_code=204)(scope, receive, send)
+
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(
+                app=IngestCompressionMiddleware(app), root_path="/tenant/"
+            ),
+            base_url="http://test/tenant/",
+        ) as client,
+        asyncio.timeout(3),
+        asyncio.TaskGroup() as group,
+    ):
+        requests = [
+            group.create_task(
+                client.post(
+                    "api/v1/sessions/ingest",
+                    headers=_HEADERS,
+                    content=gzip.compress(b"{}"),
+                )
+            )
+            for _ in range(8)
+        ]
+        await ready.wait()
+        assert (await client.post("unrelated", content=b"{}")).status_code == 204
+        release.set()
+    assert peak == 4
+    assert all(task.result().status_code == 204 for task in requests)

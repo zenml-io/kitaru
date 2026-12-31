@@ -14,7 +14,9 @@
 """Retrying HTTP transport."""
 
 import asyncio
+import gzip
 import random
+import re
 import uuid
 from typing import ClassVar
 
@@ -22,8 +24,61 @@ import httpx
 from httpx._utils import get_environment_proxies
 
 IDEMPOTENCY_KEY_HEADER = "Idempotency-Key"
-MAX_GZIP_BYTES = 100 * 1024 * 1024
+MAX_GZIP_BYTES = 8 * 1024 * 1024
+_MIN_GZIP_BYTES = 64 * 1024
+_TRACE_PATH = re.compile(r"/api/v1/sessions/(?:ingest|[^/]+/nodes)")
 _IDEMPOTENT_METHODS = {"POST"}
+
+
+def is_trace_upload(method: str, path: str) -> bool:
+    """Return whether this endpoint accepts a gzip-compressed JSON body.
+
+    Args:
+        method: HTTP method.
+        path: Request path relative to the server root.
+
+    Returns:
+        True for initial session ingestion or a batch of nodes.
+    """
+    return method == "POST" and _TRACE_PATH.fullmatch(path) is not None
+
+
+async def _compress_request(request: httpx.Request) -> httpx.Request:
+    """Compress the exact bytes httpx encoded, preserving the original for retries."""
+    if "content-encoding" in request.headers or not (
+        _MIN_GZIP_BYTES <= len(request.content) <= MAX_GZIP_BYTES
+    ):
+        return request
+    packed = await asyncio.to_thread(
+        gzip.compress, request.content, compresslevel=1, mtime=0
+    )
+    if len(packed) >= len(request.content):
+        return request
+    headers = request.headers.copy()
+    headers["content-encoding"] = "gzip"
+    headers["content-length"] = str(len(packed))
+    return httpx.Request(
+        request.method,
+        request.url,
+        content=packed,
+        headers=headers,
+        extensions=request.extensions,
+    )
+
+
+async def _rejects_gzip(response: httpx.Response) -> bool:
+    """Recognize older servers that rejected gzip before route execution."""
+    if response.status_code != 400:
+        return response.status_code == 415
+    await response.aread()
+    try:
+        detail = response.json()
+    except ValueError:
+        return False
+    return (
+        isinstance(detail, dict)
+        and detail.get("detail") == "There was an error parsing the body"
+    )
 
 
 class RetryTransport(httpx.AsyncBaseTransport):
@@ -62,7 +117,11 @@ class RetryTransport(httpx.AsyncBaseTransport):
         """
         if request.method in _IDEMPOTENT_METHODS:
             request.headers.setdefault(IDEMPOTENCY_KEY_HEADER, str(uuid.uuid4()))
-        retries = self._retries if self._is_replayable(request) else 0
+        replayable = self._is_replayable(request)
+        retries = self._retries if replayable else 0
+        original = request
+        if replayable and request.extensions.get("kitaru.gzip"):
+            request = await _compress_request(request)
         attempt = 0
         while True:
             try:
@@ -71,6 +130,12 @@ class RetryTransport(httpx.AsyncBaseTransport):
                 if attempt == retries:
                     raise
             else:
+                # The format fallback shares the retry budget and idempotency key.
+                if request is not original and await _rejects_gzip(response):
+                    await response.aclose()
+                    request = original
+                    request.extensions.pop("kitaru.gzip", None)
+                    continue
                 if (
                     attempt == retries
                     or response.status_code not in self._RETRY_STATUS_CODES

@@ -117,7 +117,7 @@ async def ingest_session(
 ) -> SessionResponse:
     """Create a session and all its initial nodes atomically.
 
-    Gzip uploads accept one member up to 100 MiB both compressed and decoded.
+    Gzip uploads accept one member up to 8 MiB both compressed and decoded.
     Malformed gzip returns 400, oversized gzip returns 413 and an unsupported
     content encoding returns 415.
 
@@ -258,7 +258,7 @@ async def ingest_session_nodes(
 ) -> list[SessionNodeResponse]:
     """Ingest a batch of session nodes.
 
-    Gzip uploads accept one member up to 100 MiB both compressed and decoded.
+    Gzip uploads accept one member up to 8 MiB both compressed and decoded.
     Malformed gzip returns 400, oversized gzip returns 413 and an unsupported
     content encoding returns 415.
 

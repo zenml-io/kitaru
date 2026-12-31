@@ -31,7 +31,7 @@ import {
 
 const RETRYABLE_UPSERT_STATUSES = new Set([502, 503, 504]);
 const MIN_GZIP_BYTES = 64 * 1024;
-const MAX_GZIP_BYTES = 100 * 1024 * 1024;
+const MAX_GZIP_BYTES = 8 * 1024 * 1024;
 const validateSessionPage = createPageValidator(validateSession);
 const validateSessionDetailPage = createPageValidator(validateSessionDetail);
 const validateNodePage = createPageValidator<SessionNodeResponse>(validateNode);

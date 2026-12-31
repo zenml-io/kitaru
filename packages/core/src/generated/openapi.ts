@@ -3213,7 +3213,7 @@ export interface paths {
          * Ingest Session
          * @description Create a session and all its initial nodes atomically.
          *
-         *     Gzip uploads accept one member up to 100 MiB both compressed and decoded.
+         *     Gzip uploads accept one member up to 8 MiB both compressed and decoded.
          *     Malformed gzip returns 400, oversized gzip returns 413 and an unsupported
          *     content encoding returns 415.
          *
@@ -3394,7 +3394,7 @@ export interface paths {
          * Ingest Session Nodes
          * @description Ingest a batch of session nodes.
          *
-         *     Gzip uploads accept one member up to 100 MiB both compressed and decoded.
+         *     Gzip uploads accept one member up to 8 MiB both compressed and decoded.
          *     Malformed gzip returns 400, oversized gzip returns 413 and an unsupported
          *     content encoding returns 415.
          *
