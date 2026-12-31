@@ -16,8 +16,9 @@ from kitaru.cli.output import CLIError
 
 
 @pytest.mark.parametrize("outcome", ["succeed", "fail", "cancel"])
+@pytest.mark.parametrize("interactive", [True, False])
 async def test_local_image_pulls_overlap_and_settle_before_return(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str, interactive: bool
 ) -> None:
     monkeypatch.delenv(local_runtime.LOCAL_IMAGE_ENV, raising=False)
     monkeypatch.setattr(local_runtime, "get_config_directory", lambda: tmp_path)
@@ -28,8 +29,21 @@ async def test_local_image_pulls_overlap_and_settle_before_return(
     finished: list[str] = []
     overlap = False
     pulling = asyncio.Event()
+    progress: list[str] = []
 
     class Runner(FakeDockerRunner):
+        async def stream(self, *arguments: str, failure_message: str = "failed"):
+            if arguments[0] == "pull":
+                yield "pulling"
+                result = await self.run(*arguments)
+                if result.returncode:
+                    raise CLIError("operation_failed", failure_message)
+                return
+            async for line in super().stream(
+                *arguments, failure_message=failure_message
+            ):
+                yield line
+
         async def run(self, *arguments: str, timeout: float = 120) -> ProcessResult:
             nonlocal overlap
             if arguments[:2] == ("image", "inspect"):
@@ -61,7 +75,11 @@ async def test_local_image_pulls_overlap_and_settle_before_return(
     runner = Runner()
     async with asyncio.timeout(2):
         start = local_runtime.start_local_runtime(
-            package_version="0.21.0", upgrade=False, timeout=30, runner=runner
+            package_version="0.21.0",
+            upgrade=False,
+            timeout=30,
+            runner=runner,
+            progress=progress.append if interactive else None,
         )
         if outcome == "cancel":
             task = asyncio.create_task(start)
@@ -78,3 +96,8 @@ async def test_local_image_pulls_overlap_and_settle_before_return(
     assert overlap
     assert sorted(finished) == sorted([server, POSTGRES_IMAGE])
     assert any("up" in call for call in runner.calls) == (outcome == "succeed")
+    if interactive:
+        assert set(progress[:2]) == {
+            f"[{server}] pulling",
+            f"[{POSTGRES_IMAGE}] pulling",
+        }

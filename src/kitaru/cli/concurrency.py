@@ -28,11 +28,18 @@ async def _wait_for_tasks(*tasks: asyncio.Task[Any]) -> None:
 
 
 async def gather_pair(
-    first: Coroutine[Any, Any, _FirstT], second: Coroutine[Any, Any, _SecondT]
+    first: Coroutine[Any, Any, _FirstT], second: Callable[[], Awaitable[_SecondT]]
 ) -> tuple[_FirstT, _SecondT]:
     """Run two operations together, canceling and draining the sibling on error."""
     left = asyncio.create_task(first)
-    right = asyncio.create_task(second)
+
+    async def run_second() -> _SecondT:
+        # A local validation error can finish the first task without yielding.
+        if left.done():
+            left.result()
+        return await second()
+
+    right = asyncio.create_task(run_second())
     await _wait_for_tasks(left, right)
     return left.result(), right.result()
 

@@ -117,6 +117,6 @@ async def read_with_dashboard_links(
 ) -> tuple[_ItemT, dict[str, str], list[str]]:
     """Read an item and its optional dashboard base concurrently."""
     item, (base, warnings) = await gather_pair(
-        read, get_dashboard_base(client, warning=warning)
+        read, lambda: get_dashboard_base(client, warning=warning)
     )
     return item, build_links(base, item) if base is not None else {}, warnings

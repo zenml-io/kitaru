@@ -52,7 +52,12 @@ from kitaru.cli import (
     links,
     sessions,
 )
-from kitaru.cli.output import OutputContext, reset_output_context, set_output_context
+from kitaru.cli.output import (
+    CLIError,
+    OutputContext,
+    reset_output_context,
+    set_output_context,
+)
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.exceptions import APIError
 
@@ -781,6 +786,22 @@ async def test_session_read_overlaps_info_and_keeps_link_failures_advisory(
     else:
         assert result.links == {"dashboard": f"{DASHBOARD_BASE}/sessions/{session_id}"}
         assert result.warnings == []
+
+
+async def test_invalid_cohort_version_does_not_start_a_dashboard_request() -> None:
+    called = False
+
+    async def info() -> ServerInfoResponse:
+        nonlocal called
+        called = True
+        return _dashboard_info()
+
+    client = SimpleNamespace(
+        base_url="https://api.example.com", info=SimpleNamespace(get=info)
+    )
+    with pytest.raises(CLIError):
+        await cohorts.get_cohort_version_result(client, "cohort@bad")
+    assert not called
 
 
 async def test_failed_primary_read_cancels_and_drains_dashboard_lookup() -> None:

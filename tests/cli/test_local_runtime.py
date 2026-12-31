@@ -399,7 +399,12 @@ async def test_interactive_start_streams_pull_and_compose_progress(
         paths=runtime_paths,
     )
 
-    assert progress == ["server ready", "db ready", "server ready", "db ready"]
+    assert progress == [
+        f"[{server_image}] server ready",
+        f"[{server_image}] db ready",
+        "server ready",
+        "db ready",
+    ]
     assert ("pull", "--platform", "linux/amd64", server_image) in runner.stream_calls
     compose_call = next(call for call in runner.stream_calls if "up" in call)
     assert compose_call[:3] == ("compose", "--progress", "plain")
@@ -663,6 +668,9 @@ async def test_developer_override_must_exist_locally(
     """A developer image override never causes an implicit registry pull."""
     runner = FakeDockerRunner()
     runner.results[("image", "inspect", "kitaru-dev:test")] = ProcessResult(
+        1, "", "missing"
+    )
+    runner.results[("image", "inspect", local_runtime.POSTGRES_IMAGE)] = ProcessResult(
         1, "", "missing"
     )
     monkeypatch.setenv(local_runtime.LOCAL_IMAGE_ENV, "kitaru-dev:test")

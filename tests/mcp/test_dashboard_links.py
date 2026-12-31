@@ -93,3 +93,15 @@ async def test_dashboard_info_refreshes_after_expiry_or_when_stateless(
         "https://new.example.com",
         [],
     )
+
+
+async def test_dashboard_info_never_crosses_server_origins() -> None:
+    info = ServerInfoResponse(version="1", auth_scheme=AuthScheme.NONE, ui_version="1")
+    state = _state(AsyncMock(return_value=info))
+    assert (await get_dashboard_info(state, warning="failed"))[
+        1
+    ] == "https://api.example.com"
+    cast(Any, state.client).base_url = "https://second.example.com"
+    assert (await get_dashboard_info(state, warning="failed"))[
+        1
+    ] == "https://second.example.com"

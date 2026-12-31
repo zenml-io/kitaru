@@ -273,19 +273,28 @@ async def start_local_runtime(
         if running and not upgrade and not port_changed:
             action = "reused"
         else:
-            await gather_pair(
-                _ensure_image(
-                    runner,
-                    image,
-                    pull_if_missing=not overridden,
-                    refresh=upgrade and not overridden,
-                    platform="linux/amd64",
-                    progress=progress,
-                ),
-                _ensure_image(
+
+            async def ensure_postgres() -> None:
+                await _ensure_image(
                     runner, POSTGRES_IMAGE, pull_if_missing=True, progress=progress
-                ),
-            )
+                )
+
+            if overridden:
+                # Fail on a missing local build before contacting a registry.
+                await _ensure_image(runner, image, pull_if_missing=False)
+                await ensure_postgres()
+            else:
+                await gather_pair(
+                    _ensure_image(
+                        runner,
+                        image,
+                        pull_if_missing=True,
+                        refresh=upgrade,
+                        platform="linux/amd64",
+                        progress=progress,
+                    ),
+                    ensure_postgres,
+                )
             if upgrade:
                 action = "upgraded"
             elif port_changed:
@@ -731,7 +740,7 @@ async def _ensure_image(
         await _stream_container_command(
             runner,
             tuple(arguments),
-            progress=progress,
+            progress=lambda line: progress(f"[{image}] {line}"),
             timeout=600,
             failure_message=f"{runner.runtime.title()} could not pull {image!r}.",
         )
