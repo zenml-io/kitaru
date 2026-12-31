@@ -90,8 +90,8 @@ __all__ = [
 ]
 
 NODE_BATCH_SIZE = 200
-# Each upload holds a request connection and briefly needs another one
-# to allocate its session number. Leave room in the default pool of five.
+# A single import should not fill the default five-connection pool.
+# Allocating a session number briefly requires a second connection.
 _MAX_CONCURRENT_INGESTS = 4
 MAX_RATE_LIMIT_RETRIES = 10
 # Time kept free before the worker kills the process, for canceling running
@@ -614,15 +614,24 @@ async def ingest_session(
         Created session, None only when the same agent already has a session
         with the requested source provider and external id.
     """
-    nodes = flatten_nodes(parsed.nodes)
+    return await _create_session(
+        client,
+        session_request(parsed, agent_id, provider, origin),
+        flatten_nodes(parsed.nodes),
+    )
+
+
+async def _create_session(
+    client: KitaruAPIClient,
+    session: SessionCreateRequest,
+    nodes: list[SessionNodeCreateRequest],
+) -> SessionResponse | None:
+    """Write a validated tree atomically, skipping existing external ids."""
     if len(nodes) > MAX_INITIAL_NODES:
         raise _SessionTooLarge(
             f"An imported session can have at most {MAX_INITIAL_NODES} initial nodes"
         )
-    request = SessionIngestRequest(
-        session=session_request(parsed, agent_id, provider, origin),
-        nodes=nodes,
-    )
+    request = SessionIngestRequest(session=session, nodes=nodes)
     try:
         return await client.sessions.ingest(request)
     except APIError as exc:
@@ -640,10 +649,11 @@ async def ingest_session(
 
 
 async def _ingest_nodes(
-    client: KitaruAPIClient, session_id: uuid.UUID, nodes: list[ImportedNode]
+    client: KitaruAPIClient,
+    session_id: uuid.UUID,
+    requests: list[SessionNodeCreateRequest],
 ) -> None:
-    """Flatten imported nodes and ingest them into a session in batches."""
-    requests = flatten_nodes(nodes)
+    """Append validated nodes to a session in batches."""
     for start in range(0, len(requests), NODE_BATCH_SIZE):
         batch = requests[start : start + NODE_BATCH_SIZE]
         await client.sessions.ingest_nodes(
@@ -789,7 +799,10 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
         )
 
     async def _ingest(
-        item: ImportedSession, index: int, previous: asyncio.Task[None] | None
+        item: ImportedSession,
+        nodes: list[SessionNodeCreateRequest],
+        index: int,
+        previous: asyncio.Task[None] | None,
     ) -> None:
         nonlocal skipped
         if previous is not None:
@@ -799,11 +812,11 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
             # preceding write finishes. A failed create leaves it free to retry.
             session_id = session_ids.get(item.external_id)
             if session_id is not None:
-                await _ingest_nodes(client, session_id, item.nodes)
+                await _ingest_nodes(client, session_id, nodes)
                 skipped += 1
                 return
-            session = await ingest_session(
-                client, item, details.agent_id, details.provider
+            session = await _create_session(
+                client, session_request(item, details.agent_id, details.provider), nodes
             )
         except (APIError, _SessionTooLarge) as exc:
             _record_failure(
@@ -848,12 +861,15 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
                         if limit is not None and len(session_ids) >= limit:
                             limit_reached = True
                             return
+                        # Validate before dispatch so a malformed tree stops the
+                        # source without cancelling earlier uploads.
+                        nodes = flatten_nodes(item.nodes)
                         # Chain only colliding ids within the bounded window.
                         key = item.external_id
                         previous = next(
                             (t for t in reversed(pending) if pending[t] == key), None
                         )
-                        task = uploads.create_task(_ingest(item, line, previous))
+                        task = uploads.create_task(_ingest(item, nodes, line, previous))
                         pending[task] = key
                         while pending and _at_capacity():
                             await _wait_for_upload()
@@ -864,8 +880,7 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
             try:
                 await _submit_items(uploads)
             except SessionImportError as exc:
-                # A parser or fetcher failure still saves every earlier item.
-                # Let the uploads drain before writing the partial result.
+                # Let earlier uploads finish before writing the partial result.
                 fatal = exc
             # TaskGroup alone treats cancelled children as successful exits.
             while pending:
@@ -873,10 +888,7 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
     except ExceptionGroup as errors:
         # The task process reports str(exc). Preserve the upload error rather
         # than replacing it with the task group's generic message.
-        first = errors.exceptions[0]
-        if not isinstance(first, SessionImportError):
-            raise first from errors
-        fatal = first
+        raise errors.exceptions[0] from errors
 
     if fatal is not None:
         _record_failure(line + 1, ImportFailure(line=line + 1, error=str(fatal)))

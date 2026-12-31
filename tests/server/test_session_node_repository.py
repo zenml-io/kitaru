@@ -331,7 +331,7 @@ async def test_get_by_external_ids_empty_when_none_stored(setup: Setup) -> None:
 async def test_get_by_external_ids_bulk_fetch(setup: Setup) -> None:
     """Bulk-load stored nodes keyed by external id, missing ids omitted."""
     repository, session_id, _ = setup
-    await repository.upsert_batch(
+    await repository.create_batch(
         session_id,
         [_node(0, session_id=session_id), _node(1, session_id=session_id)],
     )

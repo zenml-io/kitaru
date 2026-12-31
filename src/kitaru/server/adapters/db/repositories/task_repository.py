@@ -231,12 +231,14 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
         Returns:
             Stored task.
         """
-        # Concurrent imports may share the lock. Never take a shared lock on
-        # an agent task first: two result writers could deadlock upgrading it.
+        # KEY SHARE blocks the FOR UPDATE used by claims, sweeps and task
+        # reports, but lets heartbeats and cancel stamps take NO KEY UPDATE.
+        # Agent result writers must take FOR UPDATE directly to avoid two
+        # writers deadlocking on a lock upgrade.
         statement = (
             select(TaskORM)
             .where(TaskORM.id == task_id, TaskORM.kind != TaskKind.AGENT.value)
-            .with_for_update(read=True)
+            .with_for_update(read=True, key_share=True)
         )
         row = (await self._session.scalars(statement)).one_or_none()
         if row is None:
@@ -488,8 +490,8 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
 
         Returns:
             Cancel request time of the task, falling back to its job's, by id
-            for every stamped task, and the owned in-flight candidates whose
-            lock was held elsewhere and so were left unstamped.
+            for every stamped task, and the owned in-flight candidates
+            skipped due to conflicting locks.
         """
         if not task_ids:
             return {}, set()
@@ -512,7 +514,7 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
             select(TaskORM.id)
             .where(TaskORM.id.in_(candidate_ids), *candidate_filter)
             .order_by(TaskORM.id.asc())
-            .with_for_update(skip_locked=True)
+            .with_for_update(key_share=True, skip_locked=True)
         )
         statement = (
             update(TaskORM)
@@ -532,15 +534,17 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
     async def lock_by_jobs(
         self, job_ids: Sequence[uuid.UUID], nowait: bool = False
     ) -> None:
-        """Lock the jobs' non-terminal task rows in id order.
+        """Lock the jobs' non-terminal task rows for cancellation in id order.
+
+        Both this acquisition and the cancel stamp use ``FOR NO KEY UPDATE``
+        so concurrent imports can keep writing sessions for a running task.
 
         Args:
             job_ids: Ids the tasks belong to.
-            nowait: Whether to fail instead of waiting when another
-                transaction holds one of the rows.
+            nowait: Whether to fail instead of waiting for a conflicting lock.
 
         Raises:
-            DBAPIError: ``nowait`` is set and a row is held elsewhere.
+            DBAPIError: ``nowait`` is set and a conflicting lock is held.
         """
         if not job_ids:
             return
@@ -551,7 +555,7 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
                 not_(TaskORM.status.in_(TERMINAL_STATUS_VALUES)),
             )
             .order_by(TaskORM.id.asc())
-            .with_for_update(nowait=nowait)
+            .with_for_update(key_share=True, nowait=nowait)
         )
         await self._session.execute(statement)
 
@@ -576,7 +580,7 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
                 TaskORM.cancel_requested_at.is_(None),
             )
             .order_by(TaskORM.id.asc())
-            .with_for_update()
+            .with_for_update(key_share=True)
         )
         statement = (
             update(TaskORM)

@@ -213,9 +213,9 @@ class TaskRepository(Protocol):
         """Stamp heartbeat_at on the worker's in-flight tasks among the ids.
 
         Writes only the heartbeat column, so a stamp cannot overwrite fields
-        concurrent writers committed since the caller last read the tasks. A
-        row locked by another open transaction is left unstamped rather than
-        waited on.
+        concurrent writers committed since the caller last read the tasks.
+        An open import session write allows heartbeats. A conflicting lock
+        leaves the task unstamped for this tick.
 
         Args:
             task_ids: Candidate task ids.
@@ -224,20 +224,19 @@ class TaskRepository(Protocol):
 
         Returns:
             Cancel request time of the task, falling back to its job's, by id
-            for every stamped task, and the owned in-flight candidates whose
-            lock was held elsewhere and so were left unstamped.
+            for every stamped task, and the owned in-flight candidates
+            skipped due to conflicting locks.
         """
         ...
 
     async def lock_by_jobs(
         self, job_ids: Sequence[uuid.UUID], nowait: bool = False
     ) -> None:
-        """Lock the jobs' non-terminal task rows in id order.
+        """Lock the jobs' non-terminal task rows for cancellation in id order.
 
         Args:
             job_ids: Ids the tasks belong to.
-            nowait: Whether to fail instead of waiting when another
-                transaction holds one of the rows.
+            nowait: Whether to fail instead of waiting for a conflicting lock.
         """
         ...
 

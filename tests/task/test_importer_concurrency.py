@@ -169,6 +169,51 @@ async def test_failed_or_duplicate_uploads_release_capacity_in_source_order(
     ]
 
 
+@pytest.mark.parametrize("invalid_tree", [True, False])
+async def test_fatal_import_error_drains_earlier_uploads(
+    task_app: TaskAppFixture,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    invalid_tree: bool,
+) -> None:
+    """Keep earlier uploads when the source or a later node tree is invalid."""
+    started = asyncio.Event()
+    closed = asyncio.Event()
+    create = task_app.client.sessions.ingest
+
+    async def fetch(_query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
+        try:
+            yield b"0"
+            await started.wait()
+            if not invalid_tree:
+                raise importer.SessionImportError("fetch failed")
+            yield b"1"
+            yield b"2"
+        finally:
+            closed.set()
+
+    async def ingest(request: SessionIngestRequest) -> SessionResponse:
+        assert request.session.external_id == "first"
+        started.set()
+        await closed.wait()
+        await asyncio.sleep(0)
+        return await create(request)
+
+    monkeypatch.setattr(task_app.client.sessions, "ingest", ingest)
+    items: list[importer.ImportedItem] = [
+        imported_session("first"),
+        imported_session("bad", [imported_node("same"), imported_node("same")]),
+        imported_session("never"),
+    ]
+    error = "not unique" if invalid_tree else "fetch failed"
+    async with asyncio.timeout(3):
+        with pytest.raises(importer.SessionImportError, match=error):
+            await _run_import(task_app, tmp_path, monkeypatch, items, fetch=fetch)
+    stats = ImportStats.model_validate_json((tmp_path / "result.json").read_bytes())
+    assert (stats.created, stats.failed, stats.skipped) == (1, 1, 0)
+    assert stats.fatal_error and error in stats.fatal_error
+
+
 async def test_cancel_stops_pulling_items_and_joins_every_upload(
     task_app: TaskAppFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

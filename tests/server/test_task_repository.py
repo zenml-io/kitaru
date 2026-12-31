@@ -217,6 +217,7 @@ async def test_create_and_get(setup: Setup) -> None:
     assert created.updated is not None
     loaded = await setup.tasks.get(created.id)
     assert loaded == created
+    assert await setup.tasks.get_for_session_create(created.id) == created
 
 
 async def test_create_many_round_trips_tasks(setup: Setup) -> None:
@@ -257,6 +258,8 @@ async def test_get_not_found(setup: Setup) -> None:
     missing_id = uuid.uuid4()
     with pytest.raises(TaskNotFound, match=f"Task {missing_id} was not found"):
         await setup.tasks.get(missing_id)
+    with pytest.raises(TaskNotFound):
+        await setup.tasks.get_for_session_create(missing_id)
 
 
 async def test_get_many(setup: Setup) -> None:
@@ -307,6 +310,7 @@ async def test_import_task_round_trips_its_fields(setup: Setup) -> None:
     created = await setup.tasks.create(task)
     assert isinstance(created, ImportTask)
     assert created.import_id == import_id
+    assert await setup.tasks.get_for_session_create(created.id) == created
 
 
 async def test_analysis_task_round_trips_its_fields(setup: Setup) -> None:

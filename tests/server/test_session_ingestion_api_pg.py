@@ -3,11 +3,13 @@
 import asyncio
 import uuid
 from collections.abc import AsyncGenerator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
 from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import AsyncSession
 from test_import_worker_diagnostics_pg import _claim_task, _register_worker
 from test_task_input_deleted_pg import _agent_run_job
 
@@ -18,6 +20,7 @@ from kitaru.server.adapters.db.repositories.session_node_repository import (
 from kitaru.server.adapters.db.repositories.session_repository import (
     SQLSessionRepository,
 )
+from kitaru.server.adapters.db.repositories.task_repository import SQLTaskRepository
 from kitaru.server.domain.session import Session
 from kitaru.server.domain.session_node import SessionNode
 from kitaru.transport import IDEMPOTENCY_KEY_HEADER
@@ -176,6 +179,72 @@ async def test_import_task_allows_overlapping_session_inserts(
         for task in (first, second):
             assert task.result().status_code == 201, task.result().text
         assert first.result().json()["number"] != second.result().json()["number"]
+
+
+async def test_import_ingest_allows_heartbeat_and_cancel_but_fences_requeue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep the worker live and deliver cancellation during an open ingest."""
+    apps: list[FastAPI] = []
+    async with lifespan_client(
+        db_settings(TASK_SWEEP_INTERVAL_SECONDS=0), mutate_app=apps.append
+    ) as client:
+        agent = (await client.post("/api/v1/agents", json={"name": "live"})).json()
+        headers = await _start_import(client, agent["id"])
+        engine = apps[0].state.database.engine
+        cutoff = datetime.now(UTC) + timedelta(days=1)
+        inserted: asyncio.Future[uuid.UUID] = asyncio.get_running_loop().create_future()
+        release = asyncio.Event()
+        create = SQLSessionRepository.create
+
+        async def hold_insert(
+            repository: SQLSessionRepository, session: Session
+        ) -> Session:
+            # The attempt must be fenced even before the session's foreign
+            # key takes its own lock on the task.
+            assert session.task_id is not None
+            async with AsyncSession(engine) as db:
+                tasks = SQLTaskRepository(db)
+                assert await tasks.claim_stale(session.task_id, cutoff) is None
+            stored = await create(repository, session)
+            inserted.set_result(session.task_id)
+            await release.wait()
+            return stored
+
+        monkeypatch.setattr(SQLSessionRepository, "create", hold_insert)
+        async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+            ingest = group.create_task(
+                client.post(
+                    "/api/v1/sessions/ingest",
+                    json=_body(agent["id"], 1),
+                    headers=headers,
+                )
+            )
+            task_id = await inserted
+            async with AsyncSession(engine) as db:
+                tasks = SQLTaskRepository(db)
+                task = await tasks.get(task_id)
+                assert task.worker_id is not None
+                now = datetime.now(UTC)
+                assert await tasks.stamp_heartbeats([task.id], task.worker_id, now) == (
+                    {task.id: None},
+                    set(),
+                )
+                await db.commit()
+                cancel = await client.post(f"/api/v1/jobs/{task.job_id}/cancel")
+                assert cancel.status_code == 200, cancel.text
+                updated = await tasks.get(task.id)
+                assert updated.heartbeat_at == now
+                assert updated.cancel_requested_at is not None
+                assert await tasks.stamp_heartbeats(
+                    [task.id], task.worker_id, datetime.now(UTC)
+                ) == ({task.id: updated.cancel_requested_at}, set())
+                await db.commit()
+                assert await tasks.claim_stale(task.id, cutoff) is None
+            release.set()
+        assert ingest.result().status_code == 201, ingest.result().text
+        async with AsyncSession(engine) as db:
+            assert await SQLTaskRepository(db).claim_stale(task.id, cutoff) is not None
 
 
 async def test_concurrent_agent_task_creates_link_one_result(
