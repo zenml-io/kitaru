@@ -17,7 +17,7 @@ import asyncio
 import shlex
 
 import modal
-from modal.exception import NotFoundError
+from modal.exception import ConflictError, NotFoundError
 
 from kitaru.server.application.models.worker import EphemeralWorkerSpec
 from kitaru.server.ephemeral_worker_settings import EphemeralWorkerSettings
@@ -71,7 +71,7 @@ class ModalEphemeralWorkers:
         client, app = await self._get_client_and_app()
         try:
             await self._create_sandbox(spec, client, app)
-        except NotFoundError:
+        except (NotFoundError, ConflictError):
             # Only retry a confirmed app replacement. An unrelated missing
             # resource must not cause another attempt to start the same job.
             if self._app is app:

@@ -26,7 +26,7 @@ from pydantic import SecretStr
 pytest.importorskip("modal")
 
 import modal
-from modal.exception import NotFoundError
+from modal.exception import ConflictError, NotFoundError
 
 from kitaru import images
 from kitaru.server.adapters.ephemeral_workers.modal import ModalEphemeralWorkers
@@ -326,14 +326,18 @@ async def test_start_retries_a_failed_app_lookup(
     assert len(fake_modal.sandbox_create.calls) == 2
 
 
-async def test_start_recovers_a_deleted_app_for_the_same_job(
-    fake_modal: _FakeModal, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "error",
+    [NotFoundError("missing app"), ConflictError("App state is APP_STATE_STOPPED")],
+)
+async def test_start_recovers_a_replaced_app_for_the_same_job(
+    fake_modal: _FakeModal, monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
     """A fresh app id permits a single retry with the original worker spec."""
     replacement = SimpleNamespace(app_id="ap-new")
     lookup = AsyncMock(side_effect=[fake_modal.app, replacement])
     monkeypatch.setattr(modal.App, "lookup", SimpleNamespace(aio=lookup))
-    create = AsyncMock(side_effect=[None, NotFoundError("missing app"), None, None])
+    create = AsyncMock(side_effect=[None, error, None, None])
     monkeypatch.setattr(modal.Sandbox, "create", SimpleNamespace(aio=create))
     ephemeral_workers = ModalEphemeralWorkers(_settings())
 
@@ -352,7 +356,14 @@ async def test_start_recovers_a_deleted_app_for_the_same_job(
     assert calls[1].kwargs["name"] == calls[2].kwargs["name"]
 
 
-@pytest.mark.parametrize("error", [NotFoundError("missing image"), TimeoutError()])
+@pytest.mark.parametrize(
+    "error",
+    [
+        NotFoundError("missing image"),
+        ConflictError("name already in use"),
+        TimeoutError(),
+    ],
+)
 async def test_start_does_not_repeat_an_unrelated_sandbox_failure(
     fake_modal: _FakeModal, monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
@@ -365,5 +376,5 @@ async def test_start_does_not_repeat_an_unrelated_sandbox_failure(
         await ephemeral_workers.start(_spec())
     assert create.await_count == 2
     assert len(fake_modal.app_lookup.calls) == (
-        2 if isinstance(error, NotFoundError) else 1
+        1 if isinstance(error, TimeoutError) else 2
     )
