@@ -123,8 +123,14 @@ async def test_rejects_malformed_or_concatenated_members(data: bytes) -> None:
     assert "gzip" in result.json()["detail"].lower()
 
 
+@pytest.mark.parametrize(
+    "root_path, base_url",
+    [("/tenant", "http://test/tenant/"), ("/a", "http://test/")],
+)
 async def test_limits_actual_wire_and_decoded_bytes(
     monkeypatch: pytest.MonkeyPatch,
+    root_path: str,
+    base_url: str,
 ) -> None:
     """Reject oversized requests even without a truthful Content-Length."""
     monkeypatch.setattr(
@@ -132,8 +138,8 @@ async def test_limits_actual_wire_and_decoded_bytes(
     )
     app = create_app(local_settings())
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app, root_path="/tenant"),
-        base_url="http://test/tenant/",
+        transport=httpx.ASGITransport(app=app, root_path=root_path),
+        base_url=base_url,
     ) as client:
         path = f"api/v1/sessions/{uuid.uuid4()}/nodes"
         for data in (gzip.compress(b" " * 1025), b"X" * 1025):

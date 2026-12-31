@@ -61,10 +61,14 @@ class IngestCompressionMiddleware:
             receive: Incoming request messages.
             send: Outgoing response messages.
         """
-        if scope["type"] != "http" or not is_trace_upload(
-            scope["method"],
-            scope["path"].removeprefix(scope.get("root_path", "").rstrip("/")),
-        ):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope["path"]
+        root = scope.get("root_path", "").rstrip("/")
+        if root and path.startswith(f"{root}/"):
+            path = path[len(root) :]
+        if not is_trace_upload(scope["method"], path):
             await self.app(scope, receive, send)
             return
         headers = Headers(scope=scope)
