@@ -127,6 +127,9 @@ async def test_upload_reuses_content_only_on_the_write_backend(
         16,
     )
     with patch.object(s3, "put", wraps=s3.put) as put:
+        same, created = await uploader.upload_blob(_chunks(b"42"), "text/plain", ACTOR)
+        assert not created and same.id == first.id
+        put.assert_not_awaited()
         second, created = await uploader.upload_blob(
             _chunks(b"42"), "application/json", ACTOR
         )

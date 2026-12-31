@@ -149,6 +149,9 @@ class S3BlobDataStore:
         Args:
             sha256: Content hash.
         """
-        await obstore.delete_async(self._store, self._key(sha256))
-        self._delete_generation += 1
-        self._cached_bytes -= len(self._cache.pop(sha256, b""))
+        try:
+            await obstore.delete_async(self._store, self._key(sha256))
+        finally:
+            # S3 may have deleted the object even if the response was lost.
+            self._delete_generation += 1
+            self._cached_bytes -= len(self._cache.pop(sha256, b""))

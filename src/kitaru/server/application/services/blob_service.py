@@ -82,7 +82,7 @@ class BlobService:
         store = self._data_stores.get_write_store()
         registry = await self._repository.get_many_by_sha256s([sha256])
         existing = registry.get((sha256, media_type))
-        if existing is not None and existing.stored_in == backend:
+        if existing is not None:
             return existing, False
 
         # Media types share content, but a different backend may lack the bytes.

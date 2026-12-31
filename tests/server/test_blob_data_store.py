@@ -256,6 +256,31 @@ async def test_s3_cache_only_keeps_matching_content_until_delete(
         await store.get(key)
 
 
+async def test_s3_failed_delete_invalidates_cached_content(
+    s3_endpoint: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lost delete response does not imply the object still exists."""
+    import obstore
+
+    store, _ = _create_s3_store(s3_endpoint, monkeypatch)
+    key = hashlib.sha256(b"content").hexdigest()
+    await store.put(key, b"content")
+    assert await store.get(key) == b"content"
+    delete = obstore.delete_async
+
+    async def lose_response(bucket: Any, path: str) -> None:
+        await delete(bucket, path)
+        raise TimeoutError
+
+    with (
+        patch.object(obstore, "delete_async", lose_response),
+        pytest.raises(TimeoutError),
+    ):
+        await store.delete(key)
+    with pytest.raises(BlobContentNotFound):
+        await store.get(key)
+
+
 async def test_s3_in_flight_read_cannot_repopulate_a_deleted_key(
     s3_endpoint: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
