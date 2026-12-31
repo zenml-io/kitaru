@@ -14,16 +14,19 @@
 """Evaluator plugin contract and the evaluation flow."""
 
 import inspect
-import uuid
+import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from kitaru.api_models.v1.evaluation import EvaluationResult
 from kitaru.api_models.v1.session import SessionDetailResponse
-from kitaru.api_models.v1.session_node import SessionNodeResponse
+from kitaru.api_models.v1.session_node import (
+    SessionNodeResponse,
+    SessionWithNodesResponse,
+)
 from kitaru.api_models.v1.task import (
     EvaluationBaselineContext,
     EvaluationTaskDetails,
@@ -31,7 +34,12 @@ from kitaru.api_models.v1.task import (
 )
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.task.plugins import PluginLoadError, load_plugin_entrypoint, load_source_ref
-from kitaru.task.task_io import get_required_env, write_task_result
+from kitaru.task.task_io import (
+    TaskProcessSpec,
+    get_required_env,
+    read_task_spec,
+    write_task_result,
+)
 
 __all__ = [
     "EvaluationBaselineContext",
@@ -142,13 +150,21 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
         EvaluationError: The task is not an evaluator task, the plugin fails
             to load, or the evaluator invocation fails validation.
     """
-    spec = await client.tasks.get_spec(uuid.UUID(task_id))
+    spec = await read_task_spec(client, task_id)
     details = spec.details
     if not isinstance(details, EvaluationTaskDetails):
         raise EvaluationError(f"Task {task_id} is not an evaluator task")
+    if isinstance(spec, TaskProcessSpec) and "KITARU_TASK_SESSION_PATH" in os.environ:
+        path = Path(get_required_env("KITARU_TASK_SESSION_PATH"))
+        try:
+            full = SessionWithNodesResponse.model_validate_json(path.read_bytes())
+        except ValidationError as exc:
+            raise EvaluationError("Invalid evaluator session file.") from exc
+        if full.session.id != details.input_session_id:
+            raise EvaluationError("The session file belongs to a different session.")
+    else:
+        full = await client.sessions.get_with_nodes(details.input_session_id)
     evaluator = _resolve_evaluator(details)
-
-    full = await client.sessions.get_with_nodes(details.input_session_id)
     view = SessionView(
         session=full.session, nodes=full.nodes, baseline=details.baseline
     )

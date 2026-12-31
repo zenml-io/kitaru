@@ -186,6 +186,24 @@ async def test_get_not_found(api_client: KitaruAPIClient) -> None:
         await api_client.sessions.get(uuid.uuid4())
 
 
+async def test_get_without_payloads(api_client: KitaruAPIClient) -> None:
+    """Keep the current session metadata while skipping both payloads."""
+    created = await api_client.sessions.create(
+        SessionCreateRequest(
+            agent_id=uuid.uuid4(),
+            origin=SessionOrigin.RECORDED,
+            inputs={"prompt": "hi"},
+            outputs={"answer": "hello"},
+            metadata={"case": "greeting"},
+        )
+    )
+    full = await api_client.sessions.get(created.id)
+    assert full.inputs == {"prompt": "hi"}
+    assert full.outputs == {"answer": "hello"}
+    metadata = await api_client.sessions.get(created.id, include_payloads=False)
+    assert metadata == full.model_copy(update={"inputs": None, "outputs": None})
+
+
 async def test_list_and_iter(api_client: KitaruAPIClient) -> None:
     """List and iterate sessions through the SDK."""
     agent_id = uuid.uuid4()

@@ -62,7 +62,7 @@ from kitaru.api_models.v1.task import (
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.exceptions import APIError
 from kitaru.task.plugins import PluginLoadError, load_plugin_entrypoint, load_source_ref
-from kitaru.task.task_io import get_required_env, write_task_result
+from kitaru.task.task_io import get_required_env, read_task_spec, write_task_result
 
 __all__ = [
     "MAX_IMPORT_FAILURES",
@@ -736,8 +736,7 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
         SessionImportError: The task is not an importer task, the plugin
             fails to load, or the fetcher or parser crashes mid-stream.
     """
-    task_uuid = uuid.UUID(task_id)
-    spec = await client.tasks.get_spec(task_uuid)
+    spec = await read_task_spec(client, task_id)
     seconds_left = _get_seconds_left(spec.timeout_seconds)
     loop = asyncio.get_running_loop()
     _RATE_LIMIT_DEADLINE.set(

@@ -21,7 +21,13 @@ from typing import Any, cast
 from kitaru.api_models.v1.base import Page
 from kitaru.api_models.v1.hook import TaskHook
 from kitaru.api_models.v1.job import JobKind, JobResponse, JobStatus
-from kitaru.api_models.v1.session import SessionOrigin, SessionResponse, SessionStatus
+from kitaru.api_models.v1.session import (
+    SessionDetailResponse,
+    SessionOrigin,
+    SessionResponse,
+    SessionStatus,
+)
+from kitaru.api_models.v1.session_node import SessionWithNodesResponse
 from kitaru.api_models.v1.task import (
     AgentTaskDetails,
     AnalysisTaskDetails,
@@ -471,6 +477,17 @@ class FakeSessionsResource:
         """Initialize the resource with empty scripted responses and call logs."""
         self.list_calls: list[Any] = []
         self.list_responses: deque[Any] = deque()
+
+    async def get_with_nodes(self, session_id: uuid.UUID) -> SessionWithNodesResponse:
+        """Return a complete empty session for an evaluator task."""
+        return SessionWithNodesResponse(
+            session=SessionDetailResponse(
+                **make_session_response(id=session_id).model_dump(),
+                inputs=None,
+                outputs=None,
+            ),
+            nodes=[],
+        )
 
     async def list(self, params: Any = None) -> Page[SessionResponse]:
         """Record the call and return the next scripted list result."""

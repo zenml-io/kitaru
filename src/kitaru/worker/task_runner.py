@@ -29,6 +29,7 @@ from kitaru.api_models.v1.hook import TaskHook
 from kitaru.api_models.v1.imports import ImportStats
 from kitaru.api_models.v1.session import SessionListParams, SessionStatus
 from kitaru.api_models.v1.task import (
+    EvaluationTaskDetails,
     TaskKind,
     TaskResponse,
     TaskSpecResponse,
@@ -42,10 +43,11 @@ from kitaru.client.exceptions import (
     AuthenticationError,
     AuthorizationError,
 )
+from kitaru.task.task_io import TaskProcessSpec
 from kitaru.worker.context import ExecutionContext
 from kitaru.worker.handlers import HANDLERS
 from kitaru.worker.hooks import Hook, HookContext, build_hooks
-from kitaru.worker.process import run_task_process
+from kitaru.worker.process import ProcessResult, run_task_process
 
 logger = logging.getLogger(__name__)
 
@@ -104,42 +106,59 @@ class TaskRunner:
             "Task %s attempt %s running the %s process.", task.id, attempt, label
         )
 
-        handler = HANDLERS[spec.kind]
-        try:
-            process = await handler.prepare(self._ctx, task.id, spec, token)
-        except Exception as exc:
-            return await self._fail(
-                client, task, attempt, f"Failed to prepare the {label} process: {exc}"
-            )
-
         with tempfile.TemporaryDirectory(
             prefix="kitaru-task-", ignore_cleanup_errors=True
         ) as work_dir:
-            result_path = Path(work_dir) / "result.json"
-            process = process._replace(
-                env={**process.env, "KITARU_TASK_RESULT_PATH": str(result_path)}
-            )
-            hooks = build_hooks(spec.hooks)
-            hook_ctx = HookContext(
-                task_id=task.id,
-                scratch_dir=Path(work_dir),
-                canceled=canceled,
-                process=process,
-            )
-            error = await _run_hook_setups(hook_ctx, spec.hooks, hooks)
-            if error is not None:
-                return await self._fail(client, task, attempt, error)
-            result = await run_task_process(hook_ctx.process, canceled)
-            hook_error = await _run_hook_teardowns(
-                hook_ctx, spec.hooks, hooks, result.returncode == 0
-            )
-
-            if result.returncode == 0:
-                if hook_error is not None:
-                    return await self._fail(client, task, attempt, hook_error)
-                return await self._succeed(
-                    client, task, spec, attempt, label, result_path
+            scratch_dir = Path(work_dir)
+            result_path = scratch_dir / "result.json"
+            try:
+                handler = HANDLERS[spec.kind]
+                process = await handler.prepare(self._ctx, task.id, spec, token)
+                process.env["KITARU_TASK_RESULT_PATH"] = str(result_path)
+                if spec.kind is not TaskKind.AGENT:
+                    inputs = TaskProcessSpec(
+                        task_id=spec.task_id,
+                        timeout_seconds=spec.timeout_seconds,
+                        details=spec.details,
+                    )
+                    process.env["KITARU_TASK_SPEC_PATH"] = await asyncio.to_thread(
+                        _write_input, scratch_dir, inputs.model_dump_json().encode()
+                    )
+                hook_ctx = HookContext(
+                    task_id=task.id,
+                    scratch_dir=scratch_dir,
+                    canceled=canceled,
+                    process=process,
                 )
+                ready = True
+                if isinstance(spec.details, EvaluationTaskDetails):
+                    ready = await self._stage_session(
+                        client, spec.details.input_session_id, hook_ctx
+                    )
+            except Exception as exc:
+                return await self._fail(
+                    client,
+                    task,
+                    attempt,
+                    f"Failed to prepare the {label} process: {exc}",
+                )
+            if ready:
+                hooks = build_hooks(spec.hooks)
+                error = await _run_hook_setups(hook_ctx, spec.hooks, hooks)
+                if error is not None:
+                    return await self._fail(client, task, attempt, error)
+                result = await run_task_process(hook_ctx.process, canceled)
+                hook_error = await _run_hook_teardowns(
+                    hook_ctx, spec.hooks, hooks, result.returncode == 0
+                )
+                if result.returncode == 0:
+                    if hook_error is not None:
+                        return await self._fail(client, task, attempt, hook_error)
+                    return await self._succeed(
+                        client, task, spec, attempt, label, result_path
+                    )
+            else:
+                result = ProcessResult(None, "")
             if result.returncode is not None:
                 return await self._fail_exit(
                     client,
@@ -177,6 +196,47 @@ class TaskRunner:
                 TaskUpdateRequest(status=TaskStatus.TIMED_OUT, error=error),
             )
             return updated if updated is not None else task
+
+    async def _stage_session(
+        self, client: KitaruAPIClient, session_id: uuid.UUID, ctx: HookContext
+    ) -> bool:
+        """Copy the evaluator input within the task's cancellation and time limits.
+
+        Args:
+            client: Client authenticated as the current task.
+            session_id: Session to score.
+            ctx: Task's private directory, process, and cancellation signal.
+
+        Returns:
+            Whether the evaluator can start with the remaining time budget.
+        """
+        if ctx.canceled.is_set():
+            return False
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + ctx.process.timeout_seconds
+        fetch = asyncio.create_task(self._ctx.session_cache.get(client, session_id))
+        cancel = asyncio.create_task(ctx.canceled.wait())
+        try:
+            done, _ = await asyncio.wait(
+                (fetch, cancel),
+                timeout=ctx.process.timeout_seconds,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if fetch not in done or ctx.canceled.is_set():
+                return False
+            path = await asyncio.to_thread(
+                _write_input, ctx.scratch_dir, fetch.result()
+            )
+        finally:
+            fetch.cancel()
+            cancel.cancel()
+            await asyncio.gather(fetch, cancel, return_exceptions=True)
+        remaining = deadline - loop.time()
+        if remaining <= 0 or ctx.canceled.is_set():
+            return False
+        ctx.process.env["KITARU_TASK_SESSION_PATH"] = path
+        ctx.process = ctx.process._replace(timeout_seconds=remaining)
+        return True
 
     async def _succeed(
         self,
@@ -474,6 +534,15 @@ class TaskRunner:
                 "Failed to update task %s to %s: %s", task_id, request.status, exc
             )
             return None
+
+
+def _write_input(work_dir: Path, content: bytes) -> str:
+    """Write a private copy of a task input under its temporary directory."""
+    with tempfile.NamedTemporaryFile(
+        dir=work_dir, suffix=".json", delete=False
+    ) as file:
+        file.write(content)
+        return file.name
 
 
 async def _run_hook_setups(
