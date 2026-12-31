@@ -159,8 +159,8 @@ async def test_rate_limit_retries_within_the_analyst_budget(
     for request in requests:
         assert request.extensions["timeout"]["connect"] == 5
         assert request.extensions["timeout"]["read"] == 60
-    assert config.editor_timeout_seconds == 60
-    assert config.total_timeout_seconds == 120
+    assert config.analyst_timeout_seconds == config.editor_timeout_seconds == 120
+    assert config.total_timeout_seconds == 180
 
 
 @pytest.mark.parametrize("has_usage", [False, True])

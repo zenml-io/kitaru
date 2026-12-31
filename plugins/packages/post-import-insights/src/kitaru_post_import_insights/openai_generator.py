@@ -172,7 +172,7 @@ class OpenAIInsightGenerator:
         timeout_seconds: float,
         max_output_tokens: int,
     ) -> ModelStageResponse[Any]:
-        """Make one bounded request and return only provider-neutral values."""
+        """Run a bounded stage and return only provider-neutral values."""
         payload = json.dumps(
             projection,
             ensure_ascii=False,
@@ -190,9 +190,9 @@ class OpenAIInsightGenerator:
                 "text_format": output_type,
                 "max_output_tokens": max_output_tokens,
                 "store": False,
-                # A stalled connection should leave time for the SDK to retry.
+                # Keep each attempt short enough to retry within the stage budget.
                 "timeout": self._timeout(
-                    timeout_seconds, connect=min(5.0, timeout_seconds)
+                    min(60.0, timeout_seconds), connect=min(5.0, timeout_seconds)
                 ),
             }
             if config.reasoning_effort is not None:

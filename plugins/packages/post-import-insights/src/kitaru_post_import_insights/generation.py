@@ -48,9 +48,9 @@ class ModelGenerationConfig(_GenerationModel):
 
     model: str = Field(min_length=1, max_length=255)
     reasoning_effort: Literal["low", "medium", "high"] | None = None
-    total_timeout_seconds: float = Field(default=120.0, gt=0, le=120)
-    analyst_timeout_seconds: float = Field(default=60.0, gt=0, le=120)
-    editor_timeout_seconds: float = Field(default=60.0, gt=0, le=120)
+    total_timeout_seconds: float = Field(default=180.0, gt=0, le=300)
+    analyst_timeout_seconds: float = Field(default=120.0, gt=0, le=120)
+    editor_timeout_seconds: float = Field(default=120.0, gt=0, le=120)
     max_input_bytes: int = Field(default=512_000, ge=1_000, le=10_000_000)
     analyst_max_output_tokens: int = Field(default=1_000, ge=64, le=8_000)
     editor_max_output_tokens: int = Field(default=2_500, ge=64, le=8_000)

@@ -159,11 +159,16 @@ class FakeOpenAI:
 
     def __init__(self, plans: list[Any], held: dict[str, dict[int, float]]) -> None:
         self.plans = plans
+        self.decisions_retries: int | None = None
         self.held = held
         self.prompts: list[str] = []
         self.cache_keys: list[str] = []
         self.responses = SimpleNamespace(parse=self._parse)
         self.decisions = SimpleNamespace(create=self._decide)
+
+    def with_options(self, *, max_retries: int) -> "FakeOpenAI":
+        self.decisions_retries = max_retries
+        return self
 
     async def _parse(self, *, input: str, **_kwargs: Any) -> SimpleNamespace:
         self.prompts.append(input)
@@ -628,11 +633,16 @@ async def test_decisions_bound_in_flight_requests(
         await analyze_session_findings([s.session.id for s in sessions], **params) == []
     )
     assert peak == expected
+    assert client.decisions_retries == 5
     assert len(client.cache_keys) == len(sessions)
 
 
-@pytest.mark.parametrize("limit", [0, -1, 33, True, 2.5])
-async def test_invalid_concurrency_fails_before_reading_sessions(limit: Any) -> None:
+@pytest.mark.parametrize("limit", [0, -1, 33, True, 2.5, None])
+async def test_invalid_concurrency_fails_before_reading_sessions(
+    limit: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(session_findings, "import_openai", pytest.fail)
+    monkeypatch.setattr(session_findings, "KitaruAPIClient", pytest.fail)
     with pytest.raises(ValueError, match="decisions_concurrency"):
         await analyze_session_findings([uuid.uuid4()], decisions_concurrency=limit)
 

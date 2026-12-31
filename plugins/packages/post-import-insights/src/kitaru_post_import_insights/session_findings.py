@@ -74,7 +74,7 @@ COUNTEREXAMPLE_MAX_PROBABILITY = 0.5
 DECISIONS_CONCURRENCY = 16
 # One failed decision aborts the run. The SDK honors Retry-After and
 # otherwise backs off with jitter on 429s, keeping the request in its slot.
-MAX_RETRIES = 2
+DECISIONS_MAX_RETRIES = 5
 REQUEST_TIMEOUT_SECONDS = 300
 # One large tool payload must not crowd the other sessions out of the prompt.
 MAX_VALUE_LENGTH = 2000
@@ -558,11 +558,12 @@ async def find_problems(
     # Every request starts with the same system prompt, which one key lets the
     # provider cache across the sessions.
     cache_key = hashlib.sha256(system_prompt.encode()).hexdigest()[:32]
+    decisions_client = client.with_options(max_retries=DECISIONS_MAX_RETRIES)
     async with aclosing(
         stream_bounded(
             (
                 _answer_checks(
-                    client,
+                    decisions_client,
                     decisions_model,
                     f"{header}## The session\n{text}",
                     questions,
@@ -728,7 +729,7 @@ async def analyze_session_findings(
         return []
     client = import_openai().AsyncOpenAI(
         api_key=get_openai_credential(),
-        max_retries=MAX_RETRIES,
+        max_retries=2,
         timeout=REQUEST_TIMEOUT_SECONDS,
     )
     # Keep each session's compact record and transcript, not its full trace.
