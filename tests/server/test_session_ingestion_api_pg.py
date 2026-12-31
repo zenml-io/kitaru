@@ -1,25 +1,24 @@
 """Atomic session ingestion tests against PostgreSQL."""
 
+import asyncio
 import uuid
 from collections.abc import AsyncGenerator
-from typing import Annotated, Any
+from typing import Any
 
 import httpx
 import pytest
-from fastapi import Depends, FastAPI
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from fastapi import FastAPI
+from test_import_worker_diagnostics_pg import _claim_task, _register_worker
+from test_task_input_deleted_pg import _agent_run_job
 
-from conftest import db_settings, lifespan_client
-from kitaru.server.adapters.rest.dependencies import (
-    get_engine,
-    get_payload_store,
-    get_session,
-    get_session_node_service,
+from conftest import capture_statements, db_settings, lifespan_client
+from kitaru.server.adapters.db.repositories.session_node_repository import (
+    SQLSessionNodeRepository,
 )
-from kitaru.server.application.models.auth import AuthContext
-from kitaru.server.application.models.session_node import SessionNodeUpsert
-from kitaru.server.application.payload_store import PayloadStore
-from kitaru.server.application.services.session_node_service import SessionNodeService
+from kitaru.server.adapters.db.repositories.session_repository import (
+    SQLSessionRepository,
+)
+from kitaru.server.domain.session import Session
 from kitaru.server.domain.session_node import SessionNode
 from kitaru.transport import IDEMPOTENCY_KEY_HEADER
 
@@ -92,6 +91,128 @@ async def test_ingest_rejects_oversized_trace_without_echoing_nodes(
     assert "input" not in error
 
 
+async def _start_import(client: httpx.AsyncClient, agent_id: str) -> dict[str, str]:
+    """Return a running import task's authorization header."""
+    response = await client.post(
+        "/api/v1/imports",
+        json={
+            "agent_id": agent_id,
+            "importer": "kitaru/kitaru-jsonl",
+            "source": {"type": "api", "query": {"trace_ids": []}},
+        },
+    )
+    assert response.status_code == 201, response.text
+    claimed = await _claim_task(client, await _register_worker(client, "importer"))
+    return {"Authorization": f"Bearer {claimed['token']}"}
+
+
+async def test_ingest_reads_usage_once_and_never_downloads_payloads() -> None:
+    """Only the final usage calculation needs to read a new session's nodes."""
+    apps: list[FastAPI] = []
+    async with lifespan_client(
+        db_settings(PAYLOAD_OFFLOAD_THRESHOLD_BYTES=64), mutate_app=apps.append
+    ) as client:
+        agent = (await client.post("/api/v1/agents", json={"name": "bulk"})).json()
+        headers = await _start_import(client, agent["id"])
+        body = _body(agent["id"], 401)
+        body["nodes"][0]["parent_external_id"] = "node-400"
+        body["nodes"][-1].update(node_type="tool_call", tool_name="search", tokens=None)
+        body["nodes"][200].update(cost=None, tokens={"input_tokens": 1})
+        with capture_statements(apps[0].state.database.engine) as statements:
+            response = await client.post(
+                "/api/v1/sessions/ingest", json=body, headers=headers
+            )
+        assert response.status_code == 201, response.text
+        stored = response.json()
+        assert stored["llm_call_count"] == 400
+        assert stored["tool_call_count"] == 1
+        assert stored["tokens"]["input_tokens"] == 400
+        assert stored["tokens"]["output_tokens"] is None
+        assert stored["cost"] is None
+        assert stored["tags"] == []
+        full = (await client.get(f"/api/v1/sessions/{stored['id']}/full")).json()
+        assert len(full["nodes"]) == 401
+        assert full["nodes"][0]["parent_external_id"] == "node-400"
+        assert full["nodes"][-1]["cache_key"] is not None
+        assert full["session"]["outputs"] == body["session"]["outputs"]
+
+        reads = [" ".join(s.split()) for s in statements if s.startswith("SELECT")]
+        assert sum(" FROM session_node " in s for s in reads) == 1
+        assert sum(s.startswith("UPDATE session SET") for s in statements) == 1
+        assert sum(" FROM task " in s for s in reads) == 1
+        assert sum(" FROM tag_link " in s for s in reads) <= 1
+        assert not any(" FROM session " in s and "FOR UPDATE" in s for s in reads)
+        assert not any(" FROM blob_content " in s for s in reads)
+
+
+async def test_import_task_allows_overlapping_session_inserts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two writes for one import can both reach INSERT before either commits."""
+    async with lifespan_client(db_settings()) as client:
+        agent = (await client.post("/api/v1/agents", json={"name": "overlap"})).json()
+        headers = await _start_import(client, agent["id"])
+        barrier = asyncio.Barrier(2)
+        create = SQLSessionRepository.create
+
+        async def create_together(
+            repository: SQLSessionRepository, session: Session
+        ) -> Session:
+            await asyncio.wait_for(barrier.wait(), timeout=5)
+            return await create(repository, session)
+
+        monkeypatch.setattr(SQLSessionRepository, "create", create_together)
+
+        async def ingest(external_id: str) -> httpx.Response:
+            body = _body(agent["id"], 1)
+            body["session"]["external_id"] = external_id
+            return await client.post(
+                "/api/v1/sessions/ingest", json=body, headers=headers
+            )
+
+        async with asyncio.TaskGroup() as group:
+            first = group.create_task(ingest("first"))
+            second = group.create_task(ingest("second"))
+        for task in (first, second):
+            assert task.result().status_code == 201, task.result().text
+        assert first.result().json()["number"] != second.result().json()["number"]
+
+
+async def test_concurrent_agent_task_creates_link_one_result(
+    client: httpx.AsyncClient,
+) -> None:
+    """Only one concurrent request can link an agent task's result session."""
+    agent = (await client.post("/api/v1/agents", json={"name": "agent-run"})).json()
+    await _agent_run_job(client, agent["id"])
+    claimed = await _claim_task(client, await _register_worker(client, "agent"))
+    headers = {"Authorization": f"Bearer {claimed['token']}"}
+    body = {"origin": "recorded", "inputs": None, "outputs": None}
+    responses = await asyncio.gather(
+        client.post("/api/v1/sessions", json=body, headers=headers),
+        client.post("/api/v1/sessions", json=body, headers=headers),
+    )
+    assert sorted(response.status_code for response in responses) == [201, 409]
+    conflict = next(response for response in responses if response.status_code == 409)
+    assert "already links a result session" in conflict.json()["detail"]
+
+
+async def test_terminal_recording_accepts_only_an_empty_initial_batch(
+    client: httpx.AsyncClient,
+) -> None:
+    """Apply the same session status gate to bulk and incremental node writes."""
+    agent = (await client.post("/api/v1/agents", json={"name": "terminal"})).json()
+    body = _body(agent["id"], 1)
+    body["session"].update(origin="recorded", imported_from=None)
+    rejected = await client.post("/api/v1/sessions/ingest", json=body)
+    assert rejected.status_code == 409
+    assert "does not accept node ingestion" in rejected.json()["detail"]
+    assert (await client.get("/api/v1/sessions")).json()["items"] == []
+    body["nodes"] = []
+    accepted = await client.post("/api/v1/sessions/ingest", json=body)
+    assert accepted.status_code == 201, accepted.text
+    assert accepted.json()["llm_call_count"] == 0
+
+
 async def test_ingest_retry_preserves_successful_duplicate(
     client: httpx.AsyncClient,
 ) -> None:
@@ -119,32 +240,21 @@ async def test_ingest_late_node_failure_rolls_back_before_retry(
     fail = True
     calls = 0
 
-    def configure(app: FastAPI) -> None:
-        def node_service(
-            session: Annotated[AsyncSession, Depends(get_session)],
-            engine: Annotated[AsyncEngine, Depends(get_engine)],
-            payload_store: Annotated[PayloadStore, Depends(get_payload_store)],
-        ) -> SessionNodeService:
-            service = get_session_node_service(session, engine, payload_store)
-            original_ingest = service.ingest_nodes
+    create_batch = SQLSessionNodeRepository.create_batch
 
-            async def ingest(
-                session_id: uuid.UUID,
-                batch: list[SessionNodeUpsert],
-                actor: AuthContext,
-            ) -> list[SessionNode]:
-                nonlocal calls
-                calls += 1
-                if fail and calls == 2:
-                    raise RuntimeError("injected late node failure")
-                return await original_ingest(session_id, batch, actor=actor)
+    async def insert(
+        repository: SQLSessionNodeRepository,
+        session_id: uuid.UUID,
+        nodes: list[SessionNode],
+    ) -> None:
+        nonlocal calls
+        calls += 1
+        if fail and calls == 2:
+            raise RuntimeError("injected late node failure")
+        await create_batch(repository, session_id, nodes)
 
-            monkeypatch.setattr(service, "ingest_nodes", ingest)
-            return service
-
-        app.dependency_overrides[get_session_node_service] = node_service
-
-    async with lifespan_client(db_settings(), mutate_app=configure) as client:
+    monkeypatch.setattr(SQLSessionNodeRepository, "create_batch", insert)
+    async with lifespan_client(db_settings()) as client:
         agent = (await client.post("/api/v1/agents", json={"name": "retry"})).json()
         body = _body(agent["id"])
         with pytest.raises(RuntimeError, match="injected late node failure"):

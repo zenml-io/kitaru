@@ -1,0 +1,1 @@
+- Imports now upload up to four sessions concurrently and process repeated updates to the same session in order. The server calculates usage once per new session and skips downloading just-stored payloads.

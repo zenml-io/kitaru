@@ -72,6 +72,20 @@ class TaskRepository(Protocol):
         """
         ...
 
+    async def get_for_session_create(self, task_id: uuid.UUID) -> Task:
+        """Lock the task against attempt changes, exclusively for agent tasks.
+
+        Args:
+            task_id: Id of the task.
+
+        Raises:
+            TaskNotFound: No task has this id.
+
+        Returns:
+            Stored task.
+        """
+        ...
+
     async def get_many(self, task_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, Task]:
         """Bulk-load tasks by id, keyed by id, missing ids omitted.
 

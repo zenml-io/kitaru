@@ -20,8 +20,6 @@ from kitaru.server.application.services.session_node_service import SessionNodeS
 from kitaru.server.application.services.session_service import SessionService
 from kitaru.server.domain.session import Session
 
-_NODE_BATCH_SIZE = 200
-
 
 class SessionIngestionService:
     """Session ingestion use cases."""
@@ -53,9 +51,9 @@ class SessionIngestionService:
             Created session with updated node rollups.
         """
         session = await self._sessions.create_session(command, actor=actor)
-        # Bound SQL parameter counts while retaining one request transaction.
-        for start in range(0, len(nodes), _NODE_BATCH_SIZE):
-            await self._nodes.ingest_nodes(
-                session.id, nodes[start : start + _NODE_BATCH_SIZE], actor=actor
-            )
-        return await self._sessions.get_session(session.id, actor=actor)
+        if not nodes:
+            return session
+        await self._nodes.create_initial_nodes(session, nodes, actor=actor)
+        return await self._sessions.get_session(
+            session.id, include_payloads=False, actor=actor
+        )

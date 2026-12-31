@@ -30,7 +30,7 @@ from sqlalchemy import (
     update,
 )
 
-from kitaru.api_models.v1.task import TaskStatus
+from kitaru.api_models.v1.task import TaskKind, TaskStatus
 from kitaru.api_models.v1.worker import WorkerScope
 from kitaru.server.adapters.db.filtering import FilterBinding, compile_filter_expression
 from kitaru.server.adapters.db.orm.job import JobORM
@@ -217,6 +217,30 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
             Stored task.
         """
         row = await self._get_row(task_id, exclusive=exclusive)
+        return row.to_domain()
+
+    async def get_for_session_create(self, task_id: uuid.UUID) -> Task:
+        """Lock the task against attempt changes, exclusively for agent tasks.
+
+        Args:
+            task_id: Id of the task.
+
+        Raises:
+            TaskNotFound: No task has this id.
+
+        Returns:
+            Stored task.
+        """
+        # Concurrent imports may share the lock. Never take a shared lock on
+        # an agent task first: two result writers could deadlock upgrading it.
+        statement = (
+            select(TaskORM)
+            .where(TaskORM.id == task_id, TaskORM.kind != TaskKind.AGENT.value)
+            .with_for_update(read=True)
+        )
+        row = (await self._session.scalars(statement)).one_or_none()
+        if row is None:
+            return await self.get(task_id, exclusive=True)
         return row.to_domain()
 
     async def get_many(self, task_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, Task]:

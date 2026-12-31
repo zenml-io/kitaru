@@ -358,6 +358,10 @@ class FakeTaskRepository:
             raise TaskNotFound(task_id)
         return task.model_copy()
 
+    async def get_for_session_create(self, task_id: uuid.UUID) -> Task:
+        """Load the task, with no row locking in memory."""
+        return await self.get(task_id)
+
     async def get_many(self, task_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, Task]:
         """Bulk-load tasks by id, keyed by id, missing ids omitted.
 

@@ -137,6 +137,23 @@ class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
         exclude = {column.key for column in deferred}
         return {row.external_id: row.to_domain(exclude=exclude) for row in rows}
 
+    async def create_batch(
+        self, session_id: uuid.UUID, nodes: list[SessionNode]
+    ) -> None:
+        """Insert a batch of initial nodes with fresh ids.
+
+        Args:
+            session_id: Id of the new session.
+            nodes: Nodes with distinct external ids.
+
+        Raises:
+            SessionNotFound: No session has this id.
+        """
+        await self._add_all(
+            [SessionNodeORM.from_domain(node) for node in nodes],
+            {SESSION_NODE_SESSION_ID_FOREIGN_KEY: lambda: SessionNotFound(session_id)},
+        )
+
     async def upsert_batch(
         self, session_id: uuid.UUID, nodes: list[SessionNode]
     ) -> list[SessionNode]:

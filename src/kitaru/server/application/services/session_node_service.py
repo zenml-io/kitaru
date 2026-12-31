@@ -37,11 +37,18 @@ from kitaru.server.application.services.resource_access import (
 )
 from kitaru.server.domain.ids import uuid7
 from kitaru.server.domain.payload import Payload
-from kitaru.server.domain.session import combine_rollups, rollup_delta
+from kitaru.server.domain.session import (
+    Session,
+    SessionRollups,
+    combine_rollups,
+    rollup_delta,
+)
 from kitaru.server.domain.session_node import (
     SessionNode,
     node_rollup_contribution,
 )
+
+_NODE_BATCH_SIZE = 200
 
 
 def _get_node_payloads(nodes: list[SessionNode]) -> list[Payload]:
@@ -135,6 +142,69 @@ class SessionNodeService:
             include_payloads=False,
         )
 
+        resolved = self._build_nodes(session_id, batch, existing_by_external_id)
+        deltas = [
+            rollup_delta(
+                node_rollup_contribution(existing_by_external_id.get(node.external_id)),
+                node_rollup_contribution(node),
+            )
+            for node in resolved
+        ]
+        await self._payload_store.offload(
+            _get_node_payloads(resolved), session.owner_id
+        )
+        stored = await self._repository.upsert_batch(session_id, resolved)
+        usage = await self._repository.get_usage(session_id)
+        await self._sessions.apply_rollups(session_id, combine_rollups(deltas), usage)
+        return stored
+
+    async def create_initial_nodes(
+        self, session: Session, nodes: list[SessionNodeUpsert], actor: AuthContext
+    ) -> None:
+        """Insert a new session's nodes and compute its rollups once.
+
+        Args:
+            session: Session just created in this transaction, with the
+                producing task's running state and attempt already checked.
+            nodes: Complete initial nodes with distinct external ids.
+            actor: Caller context.
+        """
+        check_task_session_write(session.id, session.task_id, actor)
+        session.check_node_ingest()
+        # Keep payloads and SQL parameters bounded. No other request can
+        # see the new session or have written any of its nodes yet.
+        counts: list[SessionRollups] = []
+        for start in range(0, len(nodes), _NODE_BATCH_SIZE):
+            batch = self._build_nodes(
+                session.id, nodes[start : start + _NODE_BATCH_SIZE], {}
+            )
+            await self._payload_store.offload(
+                _get_node_payloads(batch), session.owner_id
+            )
+            await self._repository.create_batch(session.id, batch)
+            counts.append(
+                combine_rollups(node_rollup_contribution(node) for node in batch)
+            )
+
+        usage = await self._repository.get_usage(session.id)
+        await self._sessions.apply_rollups(session.id, combine_rollups(counts), usage)
+
+    @staticmethod
+    def _build_nodes(
+        session_id: uuid.UUID,
+        batch: list[SessionNodeUpsert],
+        existing_by_external_id: dict[str, SessionNode],
+    ) -> list[SessionNode]:
+        """Build nodes, preserving the ids of any existing external ids.
+
+        Args:
+            session_id: Id of the owning session.
+            batch: Nodes to store.
+            existing_by_external_id: Existing nodes keyed by their external id.
+
+        Returns:
+            Resolved nodes in batch order.
+        """
         resolved: list[SessionNode] = []
         for item in batch:
             existing_node = existing_by_external_id.get(item.external_id)
@@ -181,20 +251,7 @@ class SessionNodeService:
             )
             resolved.append(node)
 
-        deltas = [
-            rollup_delta(
-                node_rollup_contribution(existing_by_external_id.get(node.external_id)),
-                node_rollup_contribution(node),
-            )
-            for node in resolved
-        ]
-        await self._payload_store.offload(
-            _get_node_payloads(resolved), session.owner_id
-        )
-        stored = await self._repository.upsert_batch(session_id, resolved)
-        usage = await self._repository.get_usage(session_id)
-        await self._sessions.apply_rollups(session_id, combine_rollups(deltas), usage)
-        return stored
+        return resolved
 
     async def list_nodes(
         self, session_node_filter: SessionNodeFilter, actor: AuthContext
