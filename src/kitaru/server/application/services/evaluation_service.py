@@ -23,12 +23,16 @@ from kitaru.server.application.interfaces.evaluation_repository import (
 from kitaru.server.application.interfaces.session_repository import (
     SessionRepository,
 )
+from kitaru.server.application.interfaces.task_repository import TaskRepository
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.models.evaluation import (
     EvaluationCreate,
     EvaluationFilter,
 )
-from kitaru.server.application.services.resource_access import check_task_session_read
+from kitaru.server.application.services.resource_access import (
+    check_task_running_attempt,
+    check_task_session_evaluate,
+)
 from kitaru.server.domain.evaluation import DuplicateEvaluationNameInBatch, Evaluation
 
 
@@ -39,6 +43,7 @@ class EvaluationService:
         self,
         repository: EvaluationRepository,
         session_repository: SessionRepository,
+        task_repository: TaskRepository,
     ) -> None:
         """Initialize the service.
 
@@ -46,9 +51,11 @@ class EvaluationService:
             repository: Evaluation repository.
             session_repository: Session repository, for the create existence
                 check.
+            task_repository: Task repository, for the running-attempt fence.
         """
         self._repository = repository
         self._sessions = session_repository
+        self._tasks = task_repository
 
     async def get_evaluation(
         self, evaluation_id: uuid.UUID, actor: AuthContext
@@ -133,9 +140,13 @@ class EvaluationService:
             actor: Caller context.
 
         Raises:
+            TaskNotFound: A task principal names a task that no longer exists.
+            TaskNotRunning: A task principal's task is not running.
+            TaskAttemptMismatch: A task principal's token is fenced by an
+                attempt the task has moved past.
             SessionNotFound: No session has this id.
             SessionAccessDenied: A task principal neither owns the session nor
-                holds a grant covering it.
+                holds a direct session grant covering it.
             SessionNotEvaluatable: The session is in progress.
             DuplicateEvaluationNameInBatch: The request names the same
                 evaluation twice.
@@ -145,12 +156,13 @@ class EvaluationService:
         Returns:
             Stored evaluations in request order.
         """
+        task = await check_task_running_attempt(actor, self._tasks)
         # Lock the session so a concurrent delete cannot land between this
         # read and the create insert, whose foreign key would otherwise fail.
         session = await self._sessions.get(
             session_id, include_payloads=False, exclusive=True
         )
-        await check_task_session_read(session, actor, self._sessions)
+        check_task_session_evaluate(session, actor, task)
         session.check_evaluate()
         seen: set[str] = set()
         for command in commands:

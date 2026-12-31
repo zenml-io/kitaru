@@ -22,6 +22,7 @@ import pytest
 
 from kitaru.api_models.v1.session import SessionOrigin, SessionStatus, TokenUsage
 from kitaru.api_models.v1.session_node import NodeStatus, NodeType
+from kitaru.api_models.v1.task import TaskStatus
 from kitaru.cache_keys import compute_tool_cache_key
 from kitaru.server.application.models.auth import (
     AuthContext,
@@ -582,9 +583,19 @@ def _task_principal(
 
 
 async def test_ingest_nodes_denies_a_task_principal_for_another_tasks_session(
-    service: SessionNodeService, session_repository: FakeSessionRepository
+    service: SessionNodeService,
+    session_repository: FakeSessionRepository,
+    task_repository: FakeTaskRepository,
 ) -> None:
     """Reject a task principal ingesting nodes into a session it does not own."""
+    caller_task = await task_repository.create(
+        AgentTask(
+            job_id=uuid.uuid4(),
+            agent_version_id=uuid.uuid4(),
+            status=TaskStatus.RUNNING,
+            attempt=1,
+        )
+    )
     session = await create_session(
         session_repository,
         uuid.uuid4(),
@@ -592,15 +603,25 @@ async def test_ingest_nodes_denies_a_task_principal_for_another_tasks_session(
         task_id=uuid.uuid4(),
         status=SessionStatus.IN_PROGRESS,
     )
-    actor = _task_principal(uuid.uuid4())
+    actor = _task_principal(caller_task.id)
     with pytest.raises(SessionAccessDenied):
         await service.ingest_nodes(session.id, [_llm_node("n0")], actor=actor)
 
 
 async def test_ingest_nodes_denies_a_task_principal_for_its_input_session(
-    service: SessionNodeService, session_repository: FakeSessionRepository
+    service: SessionNodeService,
+    session_repository: FakeSessionRepository,
+    task_repository: FakeTaskRepository,
 ) -> None:
     """Reject a task principal writing nodes into its read-only input session."""
+    caller_task = await task_repository.create(
+        AgentTask(
+            job_id=uuid.uuid4(),
+            agent_version_id=uuid.uuid4(),
+            status=TaskStatus.RUNNING,
+            attempt=1,
+        )
+    )
     session = await create_session(
         session_repository,
         uuid.uuid4(),
@@ -608,7 +629,7 @@ async def test_ingest_nodes_denies_a_task_principal_for_its_input_session(
         task_id=uuid.uuid4(),
         status=SessionStatus.IN_PROGRESS,
     )
-    actor = _task_principal(uuid.uuid4(), granted_session_id=session.id)
+    actor = _task_principal(caller_task.id, granted_session_id=session.id)
     with pytest.raises(SessionAccessDenied):
         await service.ingest_nodes(session.id, [_llm_node("n0")], actor=actor)
 
@@ -620,7 +641,12 @@ async def test_ingest_nodes_allows_a_task_principal_for_its_own_session(
 ) -> None:
     """Allow a task principal to ingest nodes into the session it owns."""
     task = await task_repository.create(
-        AgentTask(job_id=uuid.uuid4(), agent_version_id=uuid.uuid4(), attempt=1)
+        AgentTask(
+            job_id=uuid.uuid4(),
+            agent_version_id=uuid.uuid4(),
+            status=TaskStatus.RUNNING,
+            attempt=1,
+        )
     )
     task_id = task.id
     session = await create_session(

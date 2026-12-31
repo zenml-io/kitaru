@@ -149,7 +149,9 @@ async def _client(
         )
     )
     evaluation_service = EvaluationService(
-        repository=evaluation_repository, session_repository=session_repository
+        repository=evaluation_repository,
+        session_repository=session_repository,
+        task_repository=tasks,
     )
     agents = FakeAgentRepository()
     jobs = FakeJobRepository(tasks=tasks)

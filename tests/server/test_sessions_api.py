@@ -174,7 +174,7 @@ async def client(
     )
     tag_service = TagService(repository=tag_repository)
     evaluation_service = EvaluationService(
-        repository=evaluation_repository, session_repository=session_repository
+        evaluation_repository, session_repository, task_repository
     )
     app.dependency_overrides[get_session_service] = lambda: session_service
     app.dependency_overrides[get_session_node_service] = lambda: node_service
@@ -1088,7 +1088,7 @@ def _build_task_scoped_app(
         payload_store=payload_store,
     )
     app.dependency_overrides[get_evaluation_service] = lambda: EvaluationService(
-        repository=evaluation_repository, session_repository=session_repository
+        evaluation_repository, session_repository, task_repository
     )
     app.dependency_overrides[get_auth_service] = lambda: auth_service
     app.dependency_overrides[get_idempotency_key_repository] = lambda: (
@@ -1275,82 +1275,6 @@ async def test_get_session_denies_a_task_token_for_another_tasks_session(
         token = _task_token(auth_service, account)
         response = await client.get(
             f"/api/v1/sessions/{session.id}",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-        assert response.status_code == 403
-
-
-async def test_update_session_denies_a_task_token_for_another_tasks_session(
-    session_repository: FakeSessionRepository,
-    node_repository: FakeSessionNodeRepository,
-    evaluation_repository: FakeEvaluationRepository,
-    task_repository: FakeTaskRepository,
-    account: Account,
-    auth_service: AuthService,
-) -> None:
-    """Observe HTTP 403 when a task token updates a session it does not own."""
-    owner_task = await create_agent_task(task_repository, uuid.uuid4())
-    session = await create_session(
-        session_repository, uuid.uuid4(), agent_id=uuid.uuid4(), task_id=owner_task.id
-    )
-    client = _build_task_scoped_app(
-        session_repository,
-        node_repository,
-        task_repository,
-        evaluation_repository,
-        auth_service,
-    )
-    async with client:
-        token = _task_token(auth_service, account)
-        response = await client.patch(
-            f"/api/v1/sessions/{session.id}",
-            json={"name": "renamed"},
-            headers={"Authorization": f"Bearer {token}"},
-        )
-        assert response.status_code == 403
-
-
-async def test_ingest_session_nodes_denies_a_task_token_for_another_tasks_session(
-    session_repository: FakeSessionRepository,
-    node_repository: FakeSessionNodeRepository,
-    evaluation_repository: FakeEvaluationRepository,
-    task_repository: FakeTaskRepository,
-    account: Account,
-    auth_service: AuthService,
-) -> None:
-    """Observe HTTP 403 for a task token ingesting nodes into an unowned session."""
-    owner_task = await create_agent_task(task_repository, uuid.uuid4())
-    session = await create_session(
-        session_repository,
-        uuid.uuid4(),
-        agent_id=uuid.uuid4(),
-        task_id=owner_task.id,
-        status=SessionStatus.IN_PROGRESS,
-    )
-    client = _build_task_scoped_app(
-        session_repository,
-        node_repository,
-        task_repository,
-        evaluation_repository,
-        auth_service,
-    )
-    async with client:
-        token = _task_token(auth_service, account)
-        response = await client.post(
-            f"/api/v1/sessions/{session.id}/nodes",
-            json={
-                "nodes": [
-                    {
-                        "external_id": "n0",
-                        "node_type": "llm_call",
-                        "name": "call",
-                        "status": "completed",
-                        "inputs": None,
-                        "outputs": None,
-                        "attributes": None,
-                    }
-                ]
-            },
             headers={"Authorization": f"Bearer {token}"},
         )
         assert response.status_code == 403

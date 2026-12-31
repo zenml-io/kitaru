@@ -1,0 +1,1 @@
+- Restricted task-principal session creation to agent and import tasks, required a running current attempt on task-principal session, node, and evaluation writes, and blocked read-only import/session-group grants from posting manual evaluations.
