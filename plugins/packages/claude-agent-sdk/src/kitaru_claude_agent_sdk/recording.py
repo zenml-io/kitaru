@@ -269,6 +269,9 @@ class _AssistantTurn:
             self.usage = get_token_usage(message.usage)
 
 
+_Nodes = dict[str, SessionNodeCreateRequest]
+
+
 @dataclass
 class InvocationRecorder:
     """Mutable Kitaru state isolated to one Claude query invocation."""
@@ -283,12 +286,8 @@ class InvocationRecorder:
     batch_size: int = DEFAULT_BATCH_SIZE
     finalized: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    _buffer: dict[str, SessionNodeCreateRequest] = field(
-        default_factory=dict, repr=False
-    )
-    _uploaded_open: dict[str, SessionNodeCreateRequest] = field(
-        default_factory=dict, repr=False
-    )
+    _buffer: _Nodes = field(default_factory=dict, repr=False)
+    _uploaded_open: _Nodes = field(default_factory=dict, repr=False)
     _assistant_turns: dict[str, _AssistantTurn] = field(
         default_factory=dict, repr=False
     )
@@ -296,12 +295,8 @@ class InvocationRecorder:
     _effective_tool_inputs: dict[str, dict[str, Any]] = field(
         default_factory=dict, repr=False
     )
-    _tool_nodes: dict[str, SessionNodeCreateRequest] = field(
-        default_factory=dict, repr=False
-    )
-    _task_nodes: dict[str, SessionNodeCreateRequest] = field(
-        default_factory=dict, repr=False
-    )
+    _tool_nodes: _Nodes = field(default_factory=dict, repr=False)
+    _task_nodes: _Nodes = field(default_factory=dict, repr=False)
     _hook_events: dict[str, list[str]] = field(default_factory=dict, repr=False)
     _tool_policy_events: dict[str, list[dict[str, Any]]] = field(
         default_factory=dict, repr=False
@@ -560,14 +555,24 @@ class InvocationRecorder:
                 if terminal is not None:
                     tokens = self._get_unrecorded_tokens(terminal)
                 if error_text is not None and self._uploaded_open:
-                    # A rejected batch may contain both new calls and updates.
-                    # Close only the snapshots the server acknowledged.
+                    # The server may have committed a terminal result before
+                    # the response was lost. Retry it separately from cleanup.
+                    finished = {}
+                    for key, node in self._buffer.items():
+                        if (
+                            key in self._uploaded_open
+                            and node.status is not NodeStatus.IN_PROGRESS
+                        ):
+                            finished[key] = node
+                            del self._uploaded_open[key]
                     self._buffer = self._uploaded_open.copy()
                     self._fail_unfinished_nodes(ended_at, error_text)
-                    try:
-                        await self._flush(MAX_BATCH_SIZE)
-                    except Exception as persistence_error:
-                        first_failure = first_failure or persistence_error
+                    for group in (self._buffer, finished):
+                        self._buffer = group
+                        try:
+                            await self._flush(MAX_BATCH_SIZE)
+                        except Exception as persistence_error:
+                            first_failure = first_failure or persistence_error
                 failed = error_text is not None
                 session_outputs = (
                     terminal.result if terminal is not None and not failed else None

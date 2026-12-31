@@ -635,8 +635,10 @@ async def test_failed_terminal_flush_closes_open_calls_and_omits_root_remainder(
     assert latest["open"].status is NodeStatus.FAILED
 
 
-async def test_rejected_tool_does_not_block_closing_an_uploaded_tool(
+@pytest.mark.parametrize("lost_response", [False, True])
+async def test_failed_flush_preserves_finished_tools_and_closes_open_calls(
     monkeypatch: pytest.MonkeyPatch,
+    lost_response: bool,
 ) -> None:
     client = _use_client(monkeypatch)
     ingest = client.sessions.ingest_nodes
@@ -647,12 +649,14 @@ async def test_rejected_tool_does_not_block_closing_an_uploaded_tool(
     ) -> list[Any]:
         if any(node.external_id == "rejected" for node in request.nodes):
             raise failure
-        return await ingest(session_id, request)
+        stored = await ingest(session_id, request)
+        if lost_response and any(node.outputs == "ok" for node in request.nodes):
+            raise failure
+        return stored
 
+    names = ("open", "updated") if lost_response else ("open", "updated", "rejected")
     assistant = AssistantMessage(
-        content=[
-            ToolUseBlock(name, "lookup", {}) for name in ("open", "updated", "rejected")
-        ],
+        content=[ToolUseBlock(name, "lookup", {}) for name in names],
         model="claude-test",
         usage={"input_tokens": 7, "output_tokens": 1},
     )
@@ -668,7 +672,8 @@ async def test_rejected_tool_does_not_block_closing_an_uploaded_tool(
     assert caught.value.__cause__ is failure
     latest = {node.external_id: node for node in nodes(client)}
     assert latest["open"].status is NodeStatus.FAILED
-    assert latest["updated"].status is NodeStatus.FAILED
+    assert latest["updated"].status is NodeStatus.COMPLETED
+    assert latest["updated"].outputs == "ok"
     assert "rejected" not in latest
     assert latest[ROOT_EXTERNAL_ID].tokens.output_tokens == 2
 

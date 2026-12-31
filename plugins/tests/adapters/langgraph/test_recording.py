@@ -466,6 +466,56 @@ async def test_cancelled_pressure_flush_accounts_for_the_waiting_finish(
     assert recorder.budget.buffered_bytes == 0
 
 
+async def test_cancelled_short_circuited_tool_preserves_chain_inputs(
+    fake_client: Any,
+) -> None:
+    recorder = await _start_recorder(batch_size=1)
+    root_id, child_id = uuid.uuid4(), uuid.uuid4()
+    await recorder.start_chain(
+        name="root", inputs={}, run_id=root_id, parent_run_id=None
+    )
+    calls = [
+        {"type": "tool_call", "name": "lookup", "id": call_id, "args": {}}
+        for call_id in ("t", "next")
+    ]
+    await recorder.start_chain(
+        name="child",
+        inputs=calls,
+        run_id=child_id,
+        parent_run_id=root_id,
+    )
+    sessions = fake_client.instances[0].sessions
+    ingest = sessions.ingest_nodes
+
+    async def cancel(*_: Any) -> None:
+        raise asyncio.CancelledError
+
+    sessions.ingest_nodes = cancel
+    with pytest.raises(asyncio.CancelledError):
+        await recorder.finish_chain(
+            run_id=child_id,
+            outputs={
+                "messages": [
+                    ToolMessage("ok", tool_call_id=call["id"]) for call in calls
+                ]
+            },
+            error=None,
+        )
+    sessions.ingest_nodes = ingest
+    await recorder.finalize(error=asyncio.CancelledError())
+    chain = [
+        node
+        for _, batch in sessions.node_batches
+        for node in batch.nodes
+        if node.name == "child"
+    ]
+    assert chain[-1].status is NodeStatus.COMPLETED
+    assert chain[-1].inputs == chain[0].inputs == calls
+    assert sessions.updated[-1][1].metadata["recording_truncated"]
+    assert sessions.updated[-1][1].metadata["dropped_nodes"] == 1
+    assert sessions.updated[-1][1].metadata["dropped_bytes"] > 0
+
+
 async def test_cancelled_chain_upload_drains_on_failure(fake_client: Any) -> None:
     recorder = await _start_recorder(batch_size=2)
     callback = AsyncKitaruCallback(recorder)

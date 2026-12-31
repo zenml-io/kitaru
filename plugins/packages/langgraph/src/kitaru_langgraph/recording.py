@@ -463,10 +463,13 @@ class InvocationRecorder:
                 await self._record_unexecuted_tools(run_id, outputs)
             except asyncio.CancelledError:
                 # The chain completed before its short-circuited tools uploaded.
+                self.budget.dropped_nodes += len(self.tool_attempts.pop(run_id, {}))
                 if pending := self.pending_runs.get(run_id):
+                    self.budget.dropped_bytes += capture_value(
+                        outputs, self.policy
+                    ).encoded_bytes
                     self.pending_runs[run_id] = replace(
                         pending,
-                        inputs=None,
                         interrupted_end=(NodeStatus.COMPLETED, datetime.now(UTC)),
                     )
                 raise
@@ -703,9 +706,10 @@ class InvocationRecorder:
             error_text = UnsupportedWorkerInterruptError.__name__
         for pending in list(self.pending_runs.values()):
             if pending.interrupted_end is not None:
-                await self.buffer_node(
-                    pending.create_chain_end(*pending.interrupted_end)
-                )
+                end = pending.create_chain_end(*pending.interrupted_end)
+                if not await self.buffer_node(end) and not self.writes_disabled:
+                    end.inputs = None
+                    await self.buffer_node(end)
         metadata: dict[str, Any] = {
             "interrupted": interrupted,
             "recording_truncated": (
