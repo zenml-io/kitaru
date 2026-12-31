@@ -15,6 +15,8 @@ This directory contains the Kitaru development and release Dockerfiles. The main
 
 The development and release client, server, and worker builds resolve dependencies from the committed `uv.lock`. The release builds then install the matching published Kitaru wheel without resolving its dependencies again. This keeps container releases reproducible while allowing the Python package and container publishing processes to be recovered or run independently.
 
+The release worker also installs the published `kitaru-evaluator` wheel at the version in the evaluator manifest. The build allows 30 minutes for a coordinated plugin release after core publication. If the wheel is still unavailable, rerun the build after the pinned version reaches PyPI.
+
 The release builders fail when `KITARU_VERSION` is missing, differs from the version in `pyproject.toml`, is unavailable on PyPI, or declares dependencies that are incompatible with the lockfile.
 
 ## Stages

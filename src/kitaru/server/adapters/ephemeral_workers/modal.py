@@ -13,9 +13,11 @@
 #  permissions and limitations under the License.
 """Ephemeral workers backed by Modal sandboxes."""
 
+import asyncio
 import shlex
 
 import modal
+from modal.exception import ConflictError, NotFoundError
 
 from kitaru.server.application.models.worker import EphemeralWorkerSpec
 from kitaru.server.ephemeral_worker_settings import EphemeralWorkerSettings
@@ -36,19 +38,29 @@ class ModalEphemeralWorkers:
         self._command = shlex.split(settings.command)
         self._timeout_seconds = settings.timeout_seconds
         self._client: modal.Client | None = None
+        self._app: modal.App | None = None
+        self._lookup_lock = asyncio.Lock()
 
-    async def _get_client(self) -> modal.Client:
-        """Get the Modal client, opening it on the first call.
+    async def _get_client_and_app(self) -> tuple[modal.Client, modal.App]:
+        """Open the client and resolve the app once per backend.
 
         Returns:
-            Authenticated client.
+            Authenticated client and its app.
         """
-        if self._client is None:
-            self._client = await modal.Client.from_credentials.aio(
-                self._modal_settings.token_id,
-                self._modal_settings.token_secret.get_secret_value(),
-            )
-        return self._client
+        async with self._lookup_lock:
+            if self._client is None:
+                self._client = await modal.Client.from_credentials.aio(
+                    self._modal_settings.token_id,
+                    self._modal_settings.token_secret.get_secret_value(),
+                )
+            if self._app is None:
+                self._app = await modal.App.lookup.aio(
+                    self._modal_settings.app_name,
+                    client=self._client,
+                    environment_name=self._modal_settings.environment,
+                    create_if_missing=True,
+                )
+            return self._client, self._app
 
     async def start(self, spec: EphemeralWorkerSpec) -> None:
         """Start a worker for a job.
@@ -56,13 +68,23 @@ class ModalEphemeralWorkers:
         Args:
             spec: Ephemeral worker spec.
         """
-        client = await self._get_client()
-        app = await modal.App.lookup.aio(
-            self._modal_settings.app_name,
-            client=client,
-            environment_name=self._modal_settings.environment,
-            create_if_missing=True,
-        )
+        client, app = await self._get_client_and_app()
+        try:
+            await self._create_sandbox(spec, client, app)
+        except (NotFoundError, ConflictError):
+            # Only retry a confirmed app replacement. An unrelated missing
+            # resource must not cause another attempt to start the same job.
+            if self._app is app:
+                self._app = None
+            client, replacement = await self._get_client_and_app()
+            if replacement.app_id == app.app_id:
+                raise
+            await self._create_sandbox(spec, client, replacement)
+
+    async def _create_sandbox(
+        self, spec: EphemeralWorkerSpec, client: modal.Client, app: modal.App
+    ) -> None:
+        """Launch one sandbox with this worker's credentials and resource limits."""
         await modal.Sandbox.create.aio(
             *self._command,
             app=app,

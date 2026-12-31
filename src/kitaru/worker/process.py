@@ -27,7 +27,7 @@ from collections.abc import Collection
 from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
@@ -100,35 +100,39 @@ _FIRST_PARTY_KITARU_PACKAGES = frozenset(
 
 
 @cache
-def _uv_supports_package_age_exceptions() -> bool:
-    """Check whether uv accepts package-specific exclude-newer overrides."""
+def _get_uv_cutoff_format() -> Literal["duration", "timestamp"] | None:
+    """Probe the package-specific cutoff syntax accepted by this uv."""
+    # uv parses options before --help without resolving or installing anything.
+    # The flag landed in 0.8.4, but durations require 0.9.17.
     try:
-        result = subprocess.run(
-            ["uv", "run", "--help"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=5,
-        )
-        supported = (
-            result.returncode == 0 and "--exclude-newer-package" in result.stdout
-        )
+        for value in ("0 days", "2000-01-01T00:00:00Z"):
+            result = subprocess.run(
+                ["uv", "run", "--exclude-newer-package", f"kitaru={value}", "--help"],
+                capture_output=True,
+                check=False,
+                timeout=5,
+            )
+            if result.returncode == 0:
+                return "duration" if value == "0 days" else "timestamp"
     except (OSError, subprocess.TimeoutExpired):
-        supported = False
-    if not supported:
-        logger.warning(
-            "Installed uv does not support --exclude-newer-package; upgrade uv "
-            "to 0.8.4 or newer to resolve newly published Kitaru packages "
-            "under an exclude-newer cutoff"
-        )
-    return supported
+        pass
+    logger.warning(
+        "Installed uv does not support --exclude-newer-package; upgrade uv "
+        "to 0.8.4 or newer to resolve newly published Kitaru packages "
+        "under an exclude-newer cutoff"
+    )
+    return None
 
 
-def _get_package_age_cutoff() -> str:
-    """Return the current UTC time as an RFC 3339 exclude-newer cutoff."""
-    # uv accepts relative durations such as "0 days" only from 0.9.17, while
-    # --exclude-newer-package itself exists from 0.8.4 and accepts timestamps.
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+def _get_package_age_cutoff() -> str | None:
+    """Keep the cutoff argument stable where uv can compute the time itself."""
+    cutoff_format = _get_uv_cutoff_format()
+    if cutoff_format == "duration":
+        return "0 days"
+    if cutoff_format == "timestamp":
+        # Older workers must still accept releases published after startup.
+        return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return None
 
 
 class TaskProcess(NamedTuple):
@@ -448,11 +452,7 @@ def get_python_run_argv(
     ]
     # The worker may run inside a checkout whose exclude-newer cutoff predates
     # a pinned Kitaru plugin and the core release required by that plugin.
-    allows_fresh_kitaru = False
-    supports_package_age_exceptions: bool | None = None
-    # Read the clock per call so a long-running worker still accepts releases
-    # published after it started.
-    cutoff = _get_package_age_cutoff()
+    cutoff = None
     for dependency in dependencies:
         requirement = Requirement(dependency)
         package = canonicalize_name(requirement.name)
@@ -463,14 +463,12 @@ def get_python_run_argv(
             and specifiers[0].operator == "=="
             and "*" not in specifiers[0].version
         ):
-            if supports_package_age_exceptions is None:
-                supports_package_age_exceptions = _uv_supports_package_age_exceptions()
-            if supports_package_age_exceptions:
-                if not allows_fresh_kitaru:
+            if cutoff is None:
+                cutoff = _get_package_age_cutoff()
+                if cutoff is not None:
                     parts.extend(["--exclude-newer-package", f"kitaru={cutoff}"])
-                    allows_fresh_kitaru = True
-                if package != "kitaru":
-                    parts.extend(["--exclude-newer-package", f"{package}={cutoff}"])
+            if cutoff is not None and package != "kitaru":
+                parts.extend(["--exclude-newer-package", f"{package}={cutoff}"])
         parts.extend(["--with", dependency])
     parts.extend(["python", "-m", module, *args])
     return parts

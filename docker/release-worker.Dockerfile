@@ -49,6 +49,7 @@ ARG KITARU_VERSION
 
 COPY --from=uv /uv /uvx /bin/
 COPY --chown=$USERNAME:$USER_GID pyproject.toml uv.lock ./
+COPY --chown=$USERNAME:$USER_GID plugins/packages/evaluator/pyproject.toml ./evaluator/
 COPY --chown=$USERNAME:$USER_GID docker/install-release-wheel.sh ./
 
 ENV UV_COMPILE_BYTECODE=1 \
@@ -60,15 +61,17 @@ ENV UV_COMPILE_BYTECODE=1 \
 
 USER $USERNAME
 
-# Install the worker dependencies from the lockfile, then install the matching
-# published Kitaru wheel without resolving its dependencies again. Keep a
-# snapshot of the resulting environment for inspection outside the container.
+# The release inventory checks the evaluator manifest against the server's
+# built-in pins. A coordinated evaluator release can only publish after core.
+# Allow 30 minutes at the default 15-second interval for its wheel to appear.
 RUN test -n "$KITARU_VERSION" && \
   test "$(uv version --short)" = "$KITARU_VERSION" && \
+  evaluator_version=$(uv version --short --project evaluator) && \
   uv sync --locked --no-dev --no-install-project --extra worker && \
   sh ./install-release-wheel.sh && \
+  KITARU_INSTALL_ATTEMPTS=121 sh ./install-release-wheel.sh kitaru-evaluator "$evaluator_version" && \
   uv pip check && \
-  python -c "import kitaru" && \
+  python -c "import kitaru, kitaru_evaluator" && \
   uv pip freeze > requirements.txt
 
 FROM base AS worker
