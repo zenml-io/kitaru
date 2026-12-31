@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Check credentials before an import starts. ElevenLabs has no count API, so there is no session or duration estimate. The `api` extra now requires a Kitaru release with import preflights.
+
 ## 0.2.0 - 2026-11-25
 
 - Import the `input_cache_write` usage category as `cache_write_input_tokens`. Input tokens still include it.

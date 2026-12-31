@@ -1,0 +1,1 @@
+- Importer rate-limit waits are capped at 5 minutes each, so an extreme or malformed `Retry-After` costs a retry instead of stalling an import.

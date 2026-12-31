@@ -21,6 +21,7 @@ from typing import Annotated, Any, Literal
 from packaging.requirements import InvalidRequirement, Requirement
 from pydantic import AfterValidator, Field, model_validator
 
+from kitaru.api_models.v1.analyzer import DEFAULT_INSIGHTS_ANALYZER
 from kitaru.base import FrozenModel
 from kitaru.server.domain.base import (
     ConflictError,
@@ -432,6 +433,39 @@ class EvaluatorConfig(PluginConfig):
         return self.evaluator_version_id
 
 
+class AnalyzerSessionLimits(FrozenModel):
+    """Sessions an analyzer needs and reads.
+
+    Attributes:
+        min_sessions: Fewest eligible sessions the analyzer runs on.
+        max_sessions: Most sessions the analyzer reads, None when unbounded.
+    """
+
+    min_sessions: int = Field(ge=1)
+    max_sessions: int | None = Field(default=None, ge=1)
+
+
+_INSIGHTS_SESSION_LIMITS = AnalyzerSessionLimits(min_sessions=5, max_sessions=1000)
+ANALYZER_SESSION_LIMITS: dict[str, AnalyzerSessionLimits] = {
+    "kitaru/post-import-insights": _INSIGHTS_SESSION_LIMITS,
+    DEFAULT_INSIGHTS_ANALYZER: _INSIGHTS_SESSION_LIMITS,
+}
+_DEFAULT_SESSION_LIMITS = AnalyzerSessionLimits(min_sessions=1)
+
+
+def get_analyzer_session_limits(analyzer: str) -> AnalyzerSessionLimits:
+    """Return the sessions an analyzer needs and reads.
+
+    Args:
+        analyzer: Analyzer name.
+
+    Returns:
+        The analyzer's declared limits, one session and no cap when it
+        declares none.
+    """
+    return ANALYZER_SESSION_LIMITS.get(analyzer, _DEFAULT_SESSION_LIMITS)
+
+
 class AnalyzerConfig(PluginConfig):
     """Analyzer config."""
 
@@ -448,9 +482,4 @@ class AnalyzerConfig(PluginConfig):
         """Return the explicit minimum or the analyzer's default."""
         if self.min_sessions is not None:
             return self.min_sessions
-        if self.analyzer in {
-            "kitaru/post-import-insights",
-            "kitaru/openai-post-import-insights",
-        }:
-            return 5
-        return 1
+        return get_analyzer_session_limits(self.analyzer).min_sessions

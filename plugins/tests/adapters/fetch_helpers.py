@@ -15,7 +15,15 @@
 
 from collections.abc import AsyncIterator
 
+from kitaru.api_models.v1.imports import ImportFailure
 
-async def collect_payloads(payloads: AsyncIterator[bytes]) -> list[bytes]:
-    """Collect all payloads yielded by a fetch call."""
-    return [payload async for payload in payloads]
+
+async def collect_payloads(
+    payloads: AsyncIterator[bytes] | AsyncIterator[bytes | ImportFailure],
+) -> list[bytes]:
+    """Collect all payloads yielded by a fetch call, which must not fail."""
+    collected: list[bytes] = []
+    async for payload in payloads:
+        assert isinstance(payload, bytes), payload
+        collected.append(payload)
+    return collected

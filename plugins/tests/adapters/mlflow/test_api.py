@@ -150,10 +150,12 @@ async def test_window_batches_never_split_a_session(
         if doc["info"]["trace_metadata"].get("mlflow.trace.session")
         == "session-weather"
     ]
+    # Batches start from the newest session, so the session straddles the
+    # 25 trace boundary only when 24 newer traces precede it.
     for doc in session:
-        doc["info"]["request_time"] = "2026-09-29T13:00:00Z"
+        doc["info"]["request_time"] = "2026-09-29T11:00:00Z"
     tail = [_standalone(recorded[0], 99)]
-    tail[0]["info"]["request_time"] = "2026-09-29T14:00:00Z"
+    tail[0]["info"]["request_time"] = "2026-09-29T10:00:00Z"
     _install(monkeypatch, [*standalone, *session, *tail])
 
     payloads = await collect_payloads(
@@ -165,6 +167,31 @@ async def test_window_batches_never_split_a_session(
     [first, _] = _sessions(payloads)
     weather = next(s for s in first if s.external_id == "1:session-weather")
     assert len(weather.inputs["turns"]) == 2
+
+
+async def test_window_fetch_yields_newest_session_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Yield the newest session first so a capped import keeps the newest."""
+    recorded = _load_traces()
+    fake = _install(monkeypatch, recorded)
+    by_time = sorted(recorded, key=lambda doc: doc["info"]["request_time"])
+    [weather_1, weather_2, standalone_old, orders, standalone_new] = [
+        doc["info"]["trace_id"] for doc in by_time
+    ]
+
+    payloads = await collect_payloads(
+        fetch({"since": SINCE.isoformat(), "experiment_ids": ["1"]})
+    )
+
+    assert fake.gets == [standalone_new, orders, standalone_old, weather_1, weather_2]
+    [sessions] = _sessions(payloads)
+    assert [s.metadata["mlflow.trace_ids"] for s in sessions] == [
+        [standalone_new],
+        [orders],
+        [standalone_old],
+        [weather_1, weather_2],
+    ]
 
 
 async def test_trace_ids_hold_sessions_and_skip_missing_traces(

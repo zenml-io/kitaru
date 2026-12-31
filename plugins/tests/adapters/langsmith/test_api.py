@@ -13,20 +13,25 @@
 #  permissions and limitations under the License.
 """Focused contract tests for the LangSmith API fetch entrypoint."""
 
+import functools
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from langsmith import RateLimitError
+from langsmith import APIStatusError, Client, RateLimitError
 from langsmith.types.run import Run
-from langsmith.utils import LangSmithRateLimitError
+from langsmith.utils import LangSmithRateLimitError, get_env_var
 
 import kitaru_langsmith_importer.api as api_module
+from kitaru.api_models.v1.imports import ImportPhase, ImportStats
 from kitaru.api_models.v1.session import SessionStatus
 from kitaru.task import importer as importer_module
+from kitaru.task.import_progress import ImportProgress, listen_for_rate_limits
 from kitaru.task.importer import ImportedNode, ImportedSession
 from kitaru_langsmith_importer.adapter import _PARSER_PARAMS
 from kitaru_langsmith_importer.api import fetch, serialize_runs
@@ -189,7 +194,7 @@ async def test_importer_fetch_matches_api_fetch(
 async def test_fetch_by_trace_ids_bounds_concurrency_and_preserves_order(
     fake_langsmith_api: FakeLangSmith,
 ) -> None:
-    """Fetch at most the configured concurrency of traces at once, oldest first."""
+    """Fetch at most the configured concurrency of traces at once, in request order."""
     trace_ids = [str(uuid.uuid4()) for _ in range(4)]
     fake_langsmith_api.runs_builders = [build_complete_runs] * len(trace_ids)
     # Delays scramble completion order relative to submission order, so the
@@ -224,7 +229,7 @@ async def test_fetch_time_window_lists_roots_and_batches_runs_into_one_payload(
     """List root runs oldest first and read their runs in one range request.
 
     Three roots fit one batch, so a single range request covers all of them
-    and one payload carries three sessions.
+    and one payload carries three sessions, the newest first.
     """
     trace_ids = [str(uuid.uuid4()) for _ in range(3)]
     roots = [
@@ -278,7 +283,7 @@ async def test_fetch_time_window_lists_roots_and_batches_runs_into_one_payload(
         if isinstance(session, ImportedSession)
     ]
     assert [session.external_id for session in sessions] == [
-        f"{PROJECT_ID}:{trace_id}" for trace_id in trace_ids
+        f"{PROJECT_ID}:{trace_id}" for trace_id in reversed(trace_ids)
     ]
 
 
@@ -286,7 +291,7 @@ async def test_fetch_time_window_yields_one_payload_per_batch(
     fake_langsmith_api: FakeLangSmith, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Split the listing into batches and yield each batch's complete sessions."""
-    monkeypatch.setattr(api_module, "_TRACES_PER_BATCH", 1)
+    monkeypatch.setattr(api_module, "TRACES_PER_BATCH", 1)
     trace_id_1 = str(uuid.uuid4())
     trace_id_2 = str(uuid.uuid4())
     root_1 = build_root_run(trace_id_1, start_time=_at("10:00:00"))
@@ -308,14 +313,15 @@ async def test_fetch_time_window_yields_one_payload_per_batch(
         )
     )
 
-    # Batch ranges are contiguous: each starts where the previous ended.
+    # Batch ranges are contiguous and fetched newest first: each ends where
+    # the previously fetched one started.
     ranges = [
         (call["min_start_time"], _range_end(call["filter"]))
         for call in fake_langsmith_api.range_calls
     ]
     assert ranges == [
-        (since, _at("10:05:00")),
         (_at("10:05:00"), _at("10:05:03")),
+        (since, _at("10:05:00")),
     ]
     assert len(payloads) == 2
     first = [
@@ -328,20 +334,21 @@ async def test_fetch_time_window_yields_one_payload_per_batch(
         for session in parse(payloads[1], {})
         if isinstance(session, ImportedSession)
     ]
-    assert [session.external_id for session in first] == [f"{PROJECT_ID}:{trace_id_1}"]
-    assert [session.external_id for session in second] == [f"{PROJECT_ID}:{trace_id_2}"]
+    assert [session.external_id for session in first] == [f"{PROJECT_ID}:{trace_id_2}"]
+    assert [session.external_id for session in second] == [f"{PROJECT_ID}:{trace_id_1}"]
 
 
 async def test_fetch_time_window_holds_a_session_until_all_its_traces_are_complete(
     fake_langsmith_api: FakeLangSmith, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Release a group only after the batch covering its last trace end.
+    """Release a group only after the batch covering its first trace start.
 
-    Thread A spans trace-1 and trace-3 with trace-2 in between, so the
-    first batch yields nothing, the second yields trace-2 alone, and the
-    third yields thread A with both of its traces in one payload.
+    Thread A spans trace-1 and trace-3 with trace-2 in between. Batches are
+    fetched newest first, so the first batch, holding only trace-3, yields
+    nothing, the second yields trace-2 alone, and the third yields thread A
+    with both of its traces in one payload.
     """
-    monkeypatch.setattr(api_module, "_TRACES_PER_BATCH", 1)
+    monkeypatch.setattr(api_module, "TRACES_PER_BATCH", 1)
     thread_id = "thread-A"
     trace_id_1 = str(uuid.uuid4())
     trace_id_2 = str(uuid.uuid4())
@@ -379,11 +386,11 @@ async def test_fetch_time_window_holds_a_session_until_all_its_traces_are_comple
     }
 
 
-async def test_fetch_time_window_holds_a_long_trace_until_its_end_is_covered(
+async def test_fetch_time_window_holds_a_long_trace_until_its_start_is_covered(
     fake_langsmith_api: FakeLangSmith, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Keep a trace pending while a later batch may still hold its children."""
-    monkeypatch.setattr(api_module, "_TRACES_PER_BATCH", 1)
+    """Keep a child fetched in a newer batch until its trace's root is fetched."""
+    monkeypatch.setattr(api_module, "TRACES_PER_BATCH", 1)
     trace_id_1 = str(uuid.uuid4())
     trace_id_2 = str(uuid.uuid4())
     root_1 = build_root_run(
@@ -406,24 +413,69 @@ async def test_fetch_time_window_holds_a_long_trace_until_its_end_is_covered(
         fetch({"since": "2026-07-01T00:00:00Z", "until": "2026-07-24T11:00:00Z"})
     )
 
-    # trace-2 completes in the second batch, and trace-1 only once that
-    # batch's range reaches past its end at 10:06:40, so both release
-    # together in the same payload.
-    assert len(payloads) == 1
-    sessions = [
-        session
-        for session in parse(payloads[0], {})
-        if isinstance(session, ImportedSession)
-    ]
-    assert [session.external_id for session in sessions] == [
-        f"{PROJECT_ID}:{trace_id_1}",
-        f"{PROJECT_ID}:{trace_id_2}",
-    ]
-    assert {node.name for node in _flatten(sessions[0].nodes)} == {
+    # The newer batch fetches trace-2 and trace-1's late child, but only
+    # trace-2 is complete. trace-1 releases with the older batch that
+    # reaches back to its root start, carrying the held late child.
+    assert len(payloads) == 2
+    newer, older = (
+        [
+            session
+            for session in parse(payload, {})
+            if isinstance(session, ImportedSession)
+        ]
+        for payload in payloads
+    )
+    assert [session.external_id for session in newer] == [f"{PROJECT_ID}:{trace_id_2}"]
+    assert [session.external_id for session in older] == [f"{PROJECT_ID}:{trace_id_1}"]
+    assert {node.name for node in _flatten(older[0].nodes)} == {
         "kitaru-run",
         "llm-call",
         "late-child",
     }
+
+
+async def test_window_fetch_yields_newest_session_first(
+    fake_langsmith_api: FakeLangSmith, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Yield the newest session first so a capped import keeps the newest.
+
+    A thread is ordered by its earliest trace, so thread A, which starts
+    first, comes out last even though its second trace is newer than
+    trace-2.
+    """
+    monkeypatch.setattr(api_module, "TRACES_PER_BATCH", 1)
+    thread_id = "thread-A"
+    trace_ids = [str(uuid.uuid4()) for _ in range(4)]
+    roots = [
+        build_root_run(trace_ids[0], start_time=_at("10:00:00"), thread_id=thread_id),
+        build_root_run(trace_ids[1], start_time=_at("10:05:00")),
+        build_root_run(trace_ids[2], start_time=_at("10:10:00"), thread_id=thread_id),
+        build_root_run(trace_ids[3], start_time=_at("10:15:00")),
+    ]
+    fake_langsmith_api.root_run_listings = [roots]
+    seed_range_runs(fake_langsmith_api, roots)
+
+    payloads = await collect_payloads(
+        fetch({"since": "2026-07-01T00:00:00Z", "until": "2026-07-24T11:00:00Z"})
+    )
+
+    sessions = [
+        [
+            session
+            for session in parse(payload, {})
+            if isinstance(session, ImportedSession)
+        ]
+        for payload in payloads
+    ]
+    assert [[session.external_id for session in batch] for batch in sessions] == [
+        [f"{PROJECT_ID}:{trace_ids[3]}"],
+        [f"{PROJECT_ID}:{trace_ids[1]}"],
+        [f"{PROJECT_ID}:{thread_id}"],
+    ]
+    assert sessions[2][0].metadata["langsmith.trace_ids"] == [
+        trace_ids[0],
+        trace_ids[2],
+    ]
 
 
 async def test_fetch_time_window_drops_runs_of_unlisted_traces(
@@ -507,8 +559,8 @@ async def test_fetch_rejects_unknown_query_keys(
 async def test_fetch_time_window_bounds_concurrency_across_batches(
     fake_langsmith_api: FakeLangSmith, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Keep at most concurrency range requests in flight and yield in batch order."""
-    monkeypatch.setattr(api_module, "_TRACES_PER_BATCH", 1)
+    """Keep at most concurrency range requests in flight, yield newest batch first."""
+    monkeypatch.setattr(api_module, "TRACES_PER_BATCH", 1)
     trace_ids = [str(uuid.uuid4()) for _ in range(4)]
     roots = [
         build_root_run(trace_id, start_time=_at(f"10:0{index}:00"))
@@ -537,7 +589,7 @@ async def test_fetch_time_window_bounds_concurrency_across_batches(
         if isinstance(session, ImportedSession)
     ]
     assert [session.external_id for session in sessions] == [
-        f"{PROJECT_ID}:{trace_id}" for trace_id in trace_ids
+        f"{PROJECT_ID}:{trace_id}" for trace_id in reversed(trace_ids)
     ]
 
 
@@ -565,6 +617,67 @@ async def test_fetch_waits_out_a_rate_limit_and_succeeds(
     assert payloads == [serialize_runs(build_complete_runs(trace_id))]
 
 
+async def test_rate_limit_waits_show_in_import_progress(
+    fake_langsmith_api: FakeLangSmith, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(importer_module.asyncio, "sleep", AsyncMock())
+    trace_id = str(uuid.uuid4())
+    fake_langsmith_api.runs_builders = [build_complete_runs]
+    request = httpx.Request("POST", "https://api.smith.langchain.com/api/v2/runs/query")
+    response = httpx.Response(429, headers={"Retry-After": "7"}, request=request)
+    fake_langsmith_api.raise_once = RateLimitError(
+        "rate limit exceeded", response=response, body=None
+    )
+    client = MagicMock(tasks=MagicMock(update=AsyncMock()))
+    stats = ImportStats(created=0, skipped=0, failed=0)
+    progress = ImportProgress(client, uuid.uuid4(), lambda: stats)
+
+    with listen_for_rate_limits(progress.note_rate_limited):
+        payloads = await collect_payloads(fetch({"trace_ids": [trace_id]}))
+
+    assert payloads == [serialize_runs(build_complete_runs(trace_id))]
+    report = ImportStats.model_validate(client.tasks.update.await_args.args[1].result)
+    assert report.phase == ImportPhase.RATE_LIMITED
+    assert report.rate_limited_until is not None
+    assert report.rate_limited_until > datetime.now(UTC)
+
+
+async def test_fetch_retries_transient_v2_failures(
+    fake_langsmith_api: FakeLangSmith, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sleeps: list[float] = []
+
+    async def _sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(importer_module.asyncio, "sleep", _sleep)
+    trace_id = str(uuid.uuid4())
+    fake_langsmith_api.runs_builders = [build_complete_runs]
+    request = httpx.Request("POST", "https://api.smith.langchain.com/api/v2/runs/query")
+    fake_langsmith_api.raise_once = APIStatusError(
+        "unavailable", response=httpx.Response(503, request=request), body=None
+    )
+
+    payloads = await collect_payloads(fetch({"trace_ids": [trace_id]}))
+
+    assert sleeps == [1.0]
+    assert payloads == [serialize_runs(build_complete_runs(trace_id))]
+
+
+def test_import_client_leaves_rate_limits_to_kitaru(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LANGSMITH_API_KEY", "lsv2_test")
+    monkeypatch.setattr(
+        Client, "info", property(lambda self: SimpleNamespace(version="0.16.0"))
+    )
+    client = api_module.RateLimitAwareClient()
+    assert client.retry_config.total == 3
+    assert 429 not in client.retry_config.status_forcelist
+    assert 503 in client.retry_config.status_forcelist
+    assert client.runs._client.max_retries == 0
+
+
 async def test_fetch_waits_out_legacy_project_lookup_rate_limit(
     fake_langsmith_api: FakeLangSmith, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -583,7 +696,7 @@ async def test_fetch_waits_out_legacy_project_lookup_rate_limit(
 
     payloads = await collect_payloads(fetch({"trace_ids": [trace_id]}))
 
-    assert sleeps == [60.0]
+    assert sleeps == [10.0]
     assert payloads == [serialize_runs(build_complete_runs(trace_id))]
 
 
@@ -594,7 +707,7 @@ async def test_fetch_by_trace_ids_uses_epoch_without_since_and_honors_since(
     trace_id = str(uuid.uuid4())
     fake_langsmith_api.runs_builders = [build_complete_runs]
     await collect_payloads(fetch({"trace_ids": [trace_id]}))
-    assert fake_langsmith_api.trace_calls[-1]["min_start_time"] == api_module._EPOCH
+    assert fake_langsmith_api.trace_calls[-1]["min_start_time"] == api_module.EPOCH
 
     explicit_since = datetime(2026, 7, 1, tzinfo=UTC)
     fake_langsmith_api.runs_builders = [build_complete_runs]
@@ -602,6 +715,42 @@ async def test_fetch_by_trace_ids_uses_epoch_without_since_and_honors_since(
         fetch({"trace_ids": [trace_id], "since": explicit_since.isoformat()})
     )
     assert fake_langsmith_api.trace_calls[-1]["min_start_time"] == explicit_since
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "expected"),
+    [
+        ("https://smith.langchain.com", "https://api.smith.langchain.com"),
+        ("https://aws.smith.langchain.com/", "https://aws.api.smith.langchain.com"),
+        (
+            "eu.smith.langchain.com/o/org-1/projects/p/project-1?tab=0",
+            "https://eu.api.smith.langchain.com",
+        ),
+        ("https://api.smith.langchain.com", "https://api.smith.langchain.com"),
+        ("https://eu.api.smith.langchain.com", "https://eu.api.smith.langchain.com"),
+        ("https://langsmith.test/api", "https://langsmith.test/api"),
+        (
+            "https://smith.langchain.com.test/api",
+            "https://smith.langchain.com.test/api",
+        ),
+        (None, "https://api.smith.langchain.com"),
+    ],
+)
+def test_client_maps_the_web_app_url_to_its_api(
+    monkeypatch: pytest.MonkeyPatch, endpoint: str | None, expected: str
+) -> None:
+    """Read from the API when the connection names the web app of a region."""
+    monkeypatch.delenv("LANGCHAIN_ENDPOINT", raising=False)
+    monkeypatch.setenv("LANGSMITH_API_KEY", "test-key")
+    if endpoint is None:
+        monkeypatch.delenv("LANGSMITH_ENDPOINT", raising=False)
+    else:
+        monkeypatch.setenv("LANGSMITH_ENDPOINT", endpoint)
+    # The SDK caches the endpoint it reads for the whole process.
+    assert isinstance(get_env_var, functools._lru_cache_wrapper)
+    get_env_var.cache_clear()
+
+    assert api_module.RateLimitAwareClient().api_url == expected
 
 
 async def test_fetch_propagates_a_non_rate_limit_error(

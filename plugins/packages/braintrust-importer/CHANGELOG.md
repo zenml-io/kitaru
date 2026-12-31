@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Check credentials and estimate the sessions and duration of an import before it starts, from a BTQL count per time bucket. Durations hold to Braintrust's documented 20 BTQL requests a minute, two for each batch of traces. The `api` extra now requires a Kitaru release with import preflights.
+- Wait 30 instead of 5 seconds for a response, and retry connection errors, timeouts, and server errors when running on a Kitaru release with import preflights, so one of them no longer ends an import early.
+
 ## 0.5.0 - 2026-11-25
 
 - Import `prompt_cache_creation_tokens`, or the sum of the 5-minute and 1-hour creation metrics when Braintrust reports only those, as `cache_write_input_tokens`. Non-integer or negative values fail the session like the other token metrics.

@@ -33,6 +33,9 @@ from kitaru.cli.presentation_formatters import (
     format_evaluator_tasks as _format_evaluator_tasks,
 )
 from kitaru.cli.presentation_formatters import (
+    format_import_stats as _format_import_stats,
+)
+from kitaru.cli.presentation_formatters import (
     format_progress as _format_progress,
 )
 from kitaru.cli.presentation_formatters import (
@@ -177,7 +180,8 @@ _JOB_SECTIONS = (
     HumanSection(
         "Progress",
         (
-            HumanField("run.progress|summary|stats", "Progress"),
+            HumanField("run.progress|summary", "Progress"),
+            HumanField("stats", "Sessions", formatter=_format_import_stats),
             HumanField("job.error|run.error|error", "Error"),
         ),
     ),

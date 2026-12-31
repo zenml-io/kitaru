@@ -35,7 +35,13 @@ from kitaru.server.application.services.agent_version_resolution import (
 )
 from kitaru.server.domain.connection import ConnectionNotFound
 from kitaru.server.domain.imports import Import, ImportWithoutImporterVersion
-from kitaru.server.domain.plugin import Plugin, PluginVersion, ScriptPluginSource
+from kitaru.server.domain.plugin import (
+    DEFAULT_INSIGHTS_ANALYZER,
+    Plugin,
+    PluginVersion,
+    ScriptPluginSource,
+    get_analyzer_session_limits,
+)
 from kitaru.server.domain.plugin_compatibility import check_plugin_version_runnable
 from kitaru.server.domain.task import (
     AgentTask,
@@ -47,6 +53,8 @@ from kitaru.server.domain.task import (
     EvaluationBaselineContext,
     EvaluationTask,
     EvaluationTaskDetails,
+    ImportPreflightTask,
+    ImportPreflightTaskDetails,
     ImportSourceSpec,
     ImportTask,
     ImportTaskDetails,
@@ -119,6 +127,8 @@ class TaskSpecBuilder:
             return await self._import_spec(task)
         if isinstance(task, AnalysisTask):
             return await self._analysis_spec(task)
+        if isinstance(task, ImportPreflightTask):
+            return await self._import_preflight_spec(task)
         raise ValueError(f"Task {task.id} has no spec builder")
 
     async def _agent_spec(self, task: AgentTask) -> TaskSpec:
@@ -261,6 +271,51 @@ class TaskSpecBuilder:
                 agent_id=import_.agent_id,
                 params=import_.params,
                 max_sessions=import_.max_sessions,
+            ),
+        )
+
+    async def _import_preflight_spec(self, task: ImportPreflightTask) -> TaskSpec:
+        """Build the execution spec of an import preflight task.
+
+        Args:
+            task: Import preflight task.
+
+        Raises:
+            PluginVersionIdNotFound: The task names an unknown plugin version.
+            IncompatiblePluginVersion: The importer version cannot run on
+                this server.
+            ConnectionNotFound: The task names an unknown connection.
+            SecretNotFound: The connection names an unknown secret.
+            BlobNotFound: The script plugin names an unknown blob.
+
+        Returns:
+            Execution spec.
+        """
+        plugin_version = await self._plugins.get_version_by_id(task.plugin_version_id)
+        plugin = await self._plugins.get(plugin_version.plugin_id)
+        check_plugin_version_runnable(plugin, plugin_version)
+        env, secret_env, unset_env = await self._get_connection_env(
+            plugin, task.connection_id, task.env
+        )
+        return TaskSpec(
+            task_id=task.id,
+            kind=TaskKind.IMPORT_PREFLIGHT,
+            timeout_seconds=self._policy.import_preflight_timeout_seconds,
+            env=env,
+            secret_env=secret_env,
+            unset_env=unset_env,
+            details=ImportPreflightTaskDetails(
+                plugin=await self._plugin_spec(plugin_version),
+                provider=plugin.provider,
+                query=ImportQuery.model_validate(task.query),
+                params=task.params,
+                budget=task.budget.model_copy(
+                    update={"max_seconds": self._policy.importer_timeout_seconds}
+                ),
+                windows=task.windows,
+                analyzer_session_cap=get_analyzer_session_limits(
+                    DEFAULT_INSIGHTS_ANALYZER
+                ).max_sessions,
             ),
         )
 

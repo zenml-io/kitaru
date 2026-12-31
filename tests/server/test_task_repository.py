@@ -26,6 +26,7 @@ from worker_coverage_cases import COVERAGE_CASES, CoverageCase, CoverageIds
 
 from conftest import pg_session_with_engine, postgres_available
 from kitaru.api_models.v1.filter import FilterOp
+from kitaru.api_models.v1.import_preflight import ImportPreflightBudget
 from kitaru.api_models.v1.job import JobKind
 from kitaru.api_models.v1.task import TaskKind, TaskStatus
 from kitaru.api_models.v1.worker import (
@@ -69,6 +70,7 @@ from kitaru.server.domain.task import (
     AnalysisTask,
     DuplicateEvaluationTask,
     EvaluationTask,
+    ImportPreflightTask,
     ImportTask,
     Task,
     TaskNotFound,
@@ -298,6 +300,28 @@ async def test_evaluation_task_round_trips_its_connection_id(setup: Setup) -> No
 
     loaded = await setup.tasks.get(created.id)
     assert loaded == created
+
+
+async def test_import_preflight_round_trips_its_fields(setup: Setup) -> None:
+    """Preflight settings survive persistence without an import row."""
+    task = ImportPreflightTask(
+        job_id=setup.job_id,
+        plugin_version_id=setup.plugin_version_id,
+        agent_id=setup.agent_id,
+        connection_id=uuid.uuid4(),
+        query={"trace_ids": ["one"], "project_id": "project"},
+        params={"source_instance": "demo"},
+        windows=[3600, 604800],
+        budget=ImportPreflightBudget(session_cap=100),
+    )
+    created = await setup.tasks.create(task)
+    assert isinstance(created, ImportPreflightTask)
+    assert created.windows == task.windows
+    assert created.query == task.query
+    assert created.params == task.params
+    assert created.budget == task.budget
+    assert created.connection_id == task.connection_id
+    assert await setup.tasks.get(task.id) == created
 
 
 async def test_import_task_round_trips_its_fields(setup: Setup) -> None:

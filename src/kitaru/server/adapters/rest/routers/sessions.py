@@ -24,6 +24,8 @@ from kitaru.api_models.v1.session import (
     SessionCreateRequest,
     SessionDetailResponse,
     SessionEvaluationsRequest,
+    SessionExternalIdLookupRequest,
+    SessionExternalIdLookupResponse,
     SessionListParams,
     SessionResponse,
     SessionUpdateRequest,
@@ -135,6 +137,38 @@ async def ingest_session(
         actor=actor,
     )
     return session_to_response(session)
+
+
+@router.post("/external-ids/lookup", responses=error_responses(403, 404))
+async def lookup_session_external_ids(
+    body: SessionExternalIdLookupRequest,
+    service: Annotated[SessionService, Depends(get_session_service)],
+    actor: Annotated[AuthContext, Depends(authorize_with_task)],
+) -> SessionExternalIdLookupResponse:
+    """Find which external ids an agent's sessions from a source already carry.
+
+    Clients observe HTTP 200 on success, 403 when a task token does not belong
+    to an import task, 404 when its import is gone, and 422 when the agent is
+    not the one the import task creates sessions under or the body is invalid.
+
+    Args:
+        body: Agent, source system, and external ids to look up.
+        service: Session service.
+        actor: Caller context.
+
+    Returns:
+        Requested external ids that a session carries, in request order.
+    """
+    found = await service.find_external_ids(
+        body.agent_id, body.imported_from, body.external_ids, actor=actor
+    )
+    return SessionExternalIdLookupResponse(
+        external_ids=[
+            external_id
+            for external_id in dict.fromkeys(body.external_ids)
+            if external_id in found
+        ]
+    )
 
 
 @router.get("")

@@ -17,6 +17,10 @@ If the export has no embedded project ID, pass `--params '{"source_instance":"my
 
 See the [Langfuse import guide](https://docs.zenml.io/kitaru/guides/import-langfuse-traces) for accepted formats, parameters, deduplication behavior, and fidelity limits.
 
+## Langfuse Cloud plan
+
+API imports read the connection's `LANGFUSE_PLAN`, one of `hobby`, `core`, or `pro` (Pro and Enterprise), on Langfuse Cloud hosts (`cloud.langfuse.com`, `us.cloud.langfuse.com`, `jp.cloud.langfuse.com`, `hipaa.cloud.langfuse.com`). Import preflights size their duration and suggested window for that plan's API request limit. Without a valid value they report a duration per plan. Self-hosted servers have no plan limits.
+
 ## Malformed exports
 
 The importer rejects a grouped session with invalid costs, token counts, model fields, or payload text that cannot be serialized, while preserving unrelated sessions. Costs must be finite and nonnegative, token counts must be nonnegative, and optional model/provider fields must be strings or null. A trace rejected before session grouping does not invalidate another trace sharing its session ID.

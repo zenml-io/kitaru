@@ -318,7 +318,7 @@ def fake_braintrust_api(monkeypatch: pytest.MonkeyPatch) -> FakeBraintrust:
         api_module,
         "httpx",
         SimpleNamespace(
-            AsyncClient=lambda: _FakeAsyncClient(fake),
+            AsyncClient=lambda timeout: _FakeAsyncClient(fake),
             HTTPStatusError=httpx.HTTPStatusError,
             Response=httpx.Response,
         ),

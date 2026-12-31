@@ -1,0 +1,1 @@
+- Langfuse window imports read traces in batches of up to 50 exact trace ids instead of one trace at a time, so requests scale with the observations rather than the traces. Each batched read still returns every observation of its traces, late children past the window included, and expands every custom metadata key. Import preflights estimate the batched reads.

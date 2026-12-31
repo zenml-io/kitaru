@@ -885,6 +885,12 @@ class PhoenixTraceImporter:
             nodes=nodes,
         )
 
+    async def estimate(self, query: Any, budget: Any) -> Any:
+        """Check access and estimate the selection with the API extra."""
+        from .preflight import estimate
+
+        return await estimate(query, budget)
+
     async def fetch(self, query: dict[str, Any]) -> AsyncIterator[bytes]:
         """Fetch parser payloads from the Phoenix API."""
         from .api import fetch

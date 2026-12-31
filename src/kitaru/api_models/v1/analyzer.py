@@ -25,6 +25,9 @@ from kitaru.api_models.v1.base import (
 from kitaru.api_models.v1.filter import FilterableListParams
 from kitaru.api_models.v1.plugin import PluginSource
 
+# Insights analyzer the import flows offer, whose session cap bounds an import.
+DEFAULT_INSIGHTS_ANALYZER = "kitaru/openai-post-import-insights"
+
 
 class AnalyzerCreateRequest(RequestModel):
     """Analyzer create request."""
@@ -80,6 +83,14 @@ class AnalyzerResponse(TimestampedResponseModel):
     )
     latest_version: int = Field(
         description="Highest version number created for this analyzer."
+    )
+    min_sessions: int = Field(
+        default=1, ge=1, description="Fewest eligible sessions the analyzer runs on."
+    )
+    max_sessions: int | None = Field(
+        default=None,
+        description="Most sessions the analyzer reads, null when unbounded. An "
+        "import feeding it needs no more than this many, the newest first.",
     )
 
 

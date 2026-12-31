@@ -65,6 +65,7 @@ def get_ephemeral_scope(
     return WorkerScope(
         claims=[
             WorkerClaim(kind=TaskKind.IMPORTER),
+            WorkerClaim(kind=TaskKind.IMPORT_PREFLIGHT),
             WorkerClaim(kind=TaskKind.EVALUATOR),
             WorkerClaim(kind=TaskKind.ANALYZER),
         ],

@@ -213,3 +213,19 @@ def format_evaluator_tasks(value: Any) -> str:
             summary += f" [{', '.join(refs)}]"
         lines.append(summary)
     return "\n".join(lines)
+
+
+def format_import_stats(value: Any) -> str:
+    """Format an import's session counts and stop reason as short lines."""
+    if not isinstance(value, dict):
+        return str(value)
+    lines = [
+        f"{value.get('created', 0):,} created",
+        f"{value.get('skipped', 0):,} skipped (already imported)",
+        f"{value.get('failed', 0):,} failed",
+    ]
+    if value.get("limit_reached"):
+        lines.append("Stopped at the session limit")
+    if value.get("incomplete_reason"):
+        lines.append(f"Incomplete: {value['incomplete_reason']}")
+    return "\n".join(lines)

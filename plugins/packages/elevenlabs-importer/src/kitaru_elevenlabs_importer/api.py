@@ -28,7 +28,7 @@ from pydantic import ConfigDict, Field, field_validator, model_validator
 from kitaru.api_models.v1.imports import ImportQuery
 from kitaru.task.importer import retry_rate_limited, stream_bounded
 
-_BASE_URL = "https://api.elevenlabs.io/v1/convai/conversations"
+BASE_URL = "https://api.elevenlabs.io/v1/convai/conversations"
 
 
 def _validate_identifier(value: str) -> str:
@@ -89,23 +89,115 @@ class ElevenLabsImportQuery(ImportQuery):
         return self
 
 
-class _RateLimited(ValueError):
+class ElevenLabsRequestError(ValueError):
+    """An ElevenLabs request that failed with an HTTP status.
+
+    Attributes:
+        status_code: HTTP status of the response.
+    """
+
+    def __init__(self, status_code: int, message: str | None = None) -> None:
+        super().__init__(message or f"ElevenLabs request failed (HTTP {status_code})")
+        self.status_code = status_code
+
+
+class ElevenLabsUnreachableError(ValueError):
+    """An ElevenLabs request that got no response."""
+
+    def __init__(self) -> None:
+        super().__init__("ElevenLabs request failed")
+
+
+class ElevenLabsRateLimitError(ElevenLabsRequestError):
+    """An ElevenLabs request that the provider rate-limited.
+
+    Attributes:
+        delay: Seconds the provider asked to wait.
+    """
+
     def __init__(self, delay: float) -> None:
-        super().__init__("ElevenLabs rate limit exceeded")
+        super().__init__(429, "ElevenLabs rate limit exceeded")
         self.delay = delay
 
 
-def _get_retry_after(exc: Exception) -> float | None:
-    return exc.delay if isinstance(exc, _RateLimited) else None
+class MissingAPIKeyError(ValueError):
+    """The worker environment has no ElevenLabs API key."""
+
+    def __init__(self) -> None:
+        super().__init__("ELEVENLABS_API_KEY must be set in the worker environment")
+
+
+def get_retry_after(exc: Exception) -> float | None:
+    """Return the wait a rate-limit error asks for.
+
+    Args:
+        exc: Error a request raised.
+
+    Returns:
+        Seconds to wait, None when the error is not a rate limit.
+    """
+    return exc.delay if isinstance(exc, ElevenLabsRateLimitError) else None
+
+
+def get_api_key() -> str:
+    """Read the ElevenLabs API key from the worker environment.
+
+    Returns:
+        The API key.
+
+    Raises:
+        MissingAPIKeyError: The key is unset or blank.
+    """
+    api_key = os.environ.get("ELEVENLABS_API_KEY")
+    if not api_key or not api_key.strip():
+        raise MissingAPIKeyError
+    return api_key
+
+
+def create_client(api_key: str, timeout: float) -> httpx.AsyncClient:
+    """Create an HTTP client authenticated with an API key.
+
+    Args:
+        api_key: ElevenLabs API key.
+        timeout: Request timeout in seconds.
+
+    Returns:
+        The client.
+    """
+    return httpx.AsyncClient(
+        headers={"xi-api-key": api_key}, timeout=timeout, follow_redirects=False
+    )
+
+
+def get_listing_params(
+    since: datetime, until: datetime, page_size: int, agent_id: str | None
+) -> dict[str, Any]:
+    """Build conversation listing filters for finished calls in a range.
+
+    Args:
+        since: Range start.
+        until: Range end.
+        page_size: Conversations per page.
+        agent_id: Agent to restrict the listing to, if any.
+
+    Returns:
+        Query parameters.
+    """
+    params: dict[str, Any] = {
+        "call_start_after_unix": math.floor(since.timestamp()),
+        "call_start_before_unix": math.ceil(until.timestamp()),
+        "page_size": page_size,
+        "exclude_statuses": ["initiated", "in-progress", "processing"],
+    }
+    if agent_id is not None:
+        params["agent_id"] = agent_id
+    return params
 
 
 async def _get_response(
     client: httpx.AsyncClient, url: str, params: Any = None
 ) -> httpx.Response:
-    try:
-        response = await client.get(url, params=params)
-    except httpx.HTTPError:
-        raise ValueError("ElevenLabs request failed") from None
+    response = await client.get(url, params=params)
     if response.status_code == 429:
         try:
             delay = float(response.headers.get("retry-after", "1"))
@@ -113,18 +205,34 @@ async def _get_response(
             delay = 1
         if not math.isfinite(delay):
             delay = 1
-        raise _RateLimited(min(max(delay, 0), 60))
+        raise ElevenLabsRateLimitError(min(max(delay, 0), 60))
     if not response.is_success:
-        raise ValueError(f"ElevenLabs request failed (HTTP {response.status_code})")
+        raise ElevenLabsRequestError(response.status_code)
     return response
 
 
-async def _get_json(
-    client: httpx.AsyncClient, url: str, params: Any = None
+async def get_json(
+    client: httpx.AsyncClient, url: str = BASE_URL, params: Any = None
 ) -> dict[str, Any]:
-    response = await retry_rate_limited(
-        partial(_get_response, client, url, params), _get_retry_after
-    )
+    """Read one JSON object, waiting out rate limits where imports allow it.
+
+    Args:
+        client: Authenticated client.
+        url: Endpoint URL, the conversation listing by default.
+        params: Query parameters.
+
+    Returns:
+        The response object.
+
+    Raises:
+        ValueError: The response is not a JSON object.
+    """
+    try:
+        response = await retry_rate_limited(
+            partial(_get_response, client, url, params), get_retry_after
+        )
+    except httpx.HTTPError:
+        raise ElevenLabsUnreachableError from None
     try:
         document = response.json()
     except ValueError:
@@ -135,7 +243,19 @@ async def _get_json(
 
 
 async def _fetch_conversation(client: httpx.AsyncClient, conversation_id: str) -> bytes:
-    document = await _get_json(client, f"{_BASE_URL}/{conversation_id}")
+    """Read the complete details of one conversation.
+
+    Args:
+        client: Authenticated client.
+        conversation_id: ElevenLabs conversation ID.
+
+    Returns:
+        The details as UTF-8 JSON.
+
+    Raises:
+        ValueError: ElevenLabs returned another conversation.
+    """
+    document = await get_json(client, f"{BASE_URL}/{conversation_id}")
     if document.get("conversation_id") != conversation_id:
         raise ValueError("ElevenLabs returned a different conversation_id")
     return json.dumps(document).encode("utf-8")
@@ -155,12 +275,8 @@ async def fetch(query: dict[str, Any]) -> AsyncIterator[bytes]:
         ValueError: The query, credentials, or provider response is invalid.
     """
     parsed = ElevenLabsImportQuery.model_validate(query)
-    api_key = os.environ.get("ELEVENLABS_API_KEY")
-    if not api_key or not api_key.strip():
-        raise ValueError("ELEVENLABS_API_KEY must be set in the worker environment")
-    async with httpx.AsyncClient(
-        headers={"xi-api-key": api_key}, timeout=60, follow_redirects=False
-    ) as client:
+    api_key = get_api_key()
+    async with create_client(api_key, 60) as client:
         if parsed.trace_ids is not None:
             async with aclosing(
                 stream_bounded(
@@ -175,14 +291,7 @@ async def fetch(query: dict[str, Any]) -> AsyncIterator[bytes]:
                     yield payload
             return
         since, until = parsed.get_window()
-        params: dict[str, Any] = {
-            "call_start_after_unix": math.floor(since.timestamp()),
-            "call_start_before_unix": math.ceil(until.timestamp()),
-            "page_size": parsed.page_size,
-            "exclude_statuses": ["initiated", "in-progress", "processing"],
-        }
-        if parsed.agent_id is not None:
-            params["agent_id"] = parsed.agent_id
+        params = get_listing_params(since, until, parsed.page_size, parsed.agent_id)
         cursors: set[str] = set()
         seen_ids: set[str] = set()
         scanned = 0
@@ -190,7 +299,7 @@ async def fetch(query: dict[str, Any]) -> AsyncIterator[bytes]:
         while scanned < parsed.limit:
             pages += 1
             params["page_size"] = min(parsed.page_size, parsed.limit - scanned)
-            page = await _get_json(client, _BASE_URL, params)
+            page = await get_json(client, BASE_URL, params)
             rows = page.get("conversations")
             if not isinstance(rows, list):
                 raise ValueError("ElevenLabs listing lacks conversations array")

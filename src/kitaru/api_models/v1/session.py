@@ -25,6 +25,7 @@ from kitaru.api_models.v1.base import (
     JsonValue,
     OwnedResponseModel,
     RequestModel,
+    ResponseModel,
 )
 from kitaru.api_models.v1.evaluation import EvaluationResult
 from kitaru.api_models.v1.filter import FilterableListParams
@@ -144,6 +145,29 @@ class SessionEvaluationsRequest(RequestModel):
 
     evaluations: list[EvaluationResult] = Field(
         min_length=1, description="Evaluations to merge into the session."
+    )
+
+
+MAX_EXTERNAL_ID_LOOKUP = 500
+
+
+class SessionExternalIdLookupRequest(RequestModel):
+    """Session external id lookup request."""
+
+    agent_id: uuid.UUID = Field(description="Agent whose sessions are searched.")
+    imported_from: str = Field(description="Source system the sessions came from.")
+    external_ids: list[str] = Field(
+        min_length=1,
+        max_length=MAX_EXTERNAL_ID_LOOKUP,
+        description="External ids to look up.",
+    )
+
+
+class SessionExternalIdLookupResponse(ResponseModel):
+    """Session external id lookup response."""
+
+    external_ids: list[str] = Field(
+        description="Requested external ids that a session already carries."
     )
 
 

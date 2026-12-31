@@ -25,7 +25,7 @@ keywords = ["ai-agents", "elevenlabs", "kitaru", "observability", "traces"]
 dependencies = ["kitaru>=0.27.7"]
 
 [project.optional-dependencies]
-api = []
+api = ["kitaru==0.31.0+dev"]
 
 [project.urls]
 Homepage = "https://kitaru.ai"

@@ -22,6 +22,7 @@ from typing import Any
 from kitaru.api_models.v1.task import (
     ApiImportSourceSpec,
     BlobImportSourceSpec,
+    ImportPreflightTaskDetails,
     ImportTaskDetails,
     ScriptPluginSpec,
     TaskSpecResponse,
@@ -59,7 +60,7 @@ class ImportHandler:
         Returns:
             Process running the importer plugin against its payload.
         """
-        assert isinstance(spec.details, ImportTaskDetails)
+        assert isinstance(spec.details, (ImportTaskDetails, ImportPreflightTaskDetails))
         details = spec.details
         env = build_process_env(
             task_id, {}, spec.env, spec.secret_env, token, spec.unset_env
@@ -69,10 +70,14 @@ class ImportHandler:
             materializations["KITARU_TASK_PLUGIN_PATH"] = materialize_blob(
                 ctx, ctx.blob_cache, details.plugin.blob_id, details.plugin.sha256
             )
-        if isinstance(details.source, BlobImportSourceSpec):
+        if isinstance(details, ImportTaskDetails) and isinstance(
+            details.source, BlobImportSourceSpec
+        ):
             materializations["KITARU_TASK_PAYLOAD_PATH"] = materialize_blob(
                 ctx, ctx.payload_cache, details.source.blob_id, details.source.sha256
             )
+        if ctx.count_cache_root is not None:
+            env["KITARU_TASK_COUNT_CACHE_PATH"] = str(ctx.count_cache_root)
         paths = await asyncio.gather(*materializations.values())
         env.update(
             {key: str(path) for key, path in zip(materializations, paths, strict=True)}
@@ -81,11 +86,21 @@ class ImportHandler:
             dependencies = parse_inline_dependencies(
                 Path(env["KITARU_TASK_PLUGIN_PATH"])
             )
-        elif isinstance(details.source, ApiImportSourceSpec):
+        elif isinstance(details, ImportPreflightTaskDetails) or isinstance(
+            details.source, ApiImportSourceSpec
+        ):
             dependencies = [with_extra(details.plugin.requirement, API_EXTRA)]
         else:
             dependencies = [details.plugin.requirement]
-        argv = get_python_run_argv("kitaru.task", ["import"], dependencies)
+        argv = get_python_run_argv(
+            "kitaru.task",
+            [
+                "preflight"
+                if isinstance(details, ImportPreflightTaskDetails)
+                else "import"
+            ],
+            dependencies,
+        )
         return TaskProcess(
             command=argv,
             working_dir=None,

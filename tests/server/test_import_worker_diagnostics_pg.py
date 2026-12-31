@@ -94,6 +94,16 @@ async def test_import_reports_uncovered_analyzer_until_matching_worker_starts() 
 
         imported = await _claim_task(client, importer_token)
         assert imported["task"]["kind"] == "importer"
+        progress = {"created": 0, "skipped": 0, "failed": 0, "phase": "fetching"}
+        response = await client.patch(
+            f"/api/v1/tasks/{imported['task']['id']}",
+            json={"result": progress},
+            headers={"Authorization": f"Bearer {imported['token']}"},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "running"
+        response = await client.get(f"/api/v1/imports/{import_['id']}")
+        assert response.json()["stats"]["phase"] == "fetching"
         response = await client.post(
             "/api/v1/sessions",
             json={
@@ -110,6 +120,9 @@ async def test_import_reports_uncovered_analyzer_until_matching_worker_starts() 
             client, imported, {"created": 1, "skipped": 0, "failed": 0}
         )
 
+        response = await client.get(f"/api/v1/imports/{import_['id']}")
+        assert response.json()["stats"]["created"] == 1
+        assert response.json()["stats"]["phase"] is None
         response = await client.get(f"/api/v1/jobs/{job_id}")
         assert response.json()["status"] == "running"
         response = await client.get(
@@ -153,3 +166,48 @@ async def test_import_reports_uncovered_analyzer_until_matching_worker_starts() 
         assert response.status_code == 200, response.text
         assert response.json()["pending_task_count"] == 0
         assert response.json()["groups"] == []
+
+
+async def test_preflight_is_claimed_only_by_a_capable_worker() -> None:
+    """A worker without the new claim leaves the preflight pending."""
+    async with lifespan_client(db_settings()) as client:
+        response = await client.post(
+            "/api/v1/import-preflights",
+            json={
+                "importer": "kitaru/kitaru-jsonl",
+                "source": {"type": "api", "query": {"trace_ids": ["trace"]}},
+            },
+        )
+        assert response.status_code == 201, response.text
+        preflight = response.json()
+        url = f"/api/v1/import-preflights/{preflight['id']}"
+        legacy = await _register_worker(client, "importer")
+        response = await client.post(
+            "/api/v1/tasks/claim",
+            json={"max_tasks": 1},
+            headers={"Authorization": f"Bearer {legacy}"},
+        )
+        assert response.json()["tasks"] == []
+        worker = await _register_worker(client, "import_preflight")
+        claimed = await _claim_task(client, worker)
+        assert claimed["task"]["id"] == preflight["id"]
+        agent = await client.post("/api/v1/agents", json={"name": "preflight-agent"})
+        response = await client.post(
+            "/api/v1/sessions",
+            json={
+                "inputs": {},
+                "outputs": {},
+                "origin": "imported",
+                "agent_id": agent.json()["id"],
+            },
+            headers={"Authorization": f"Bearer {claimed['token']}"},
+        )
+        assert response.status_code == 403, response.text
+        assert (await client.get(url)).json()["status"] == "running"
+        await _complete_task(
+            client, claimed, {"supported": False, "access_check": {"status": "unknown"}}
+        )
+        completed = (await client.get(url)).json()
+        assert completed["status"] == "completed"
+        assert completed["result"]["supported"] is False
+        assert (await client.get("/api/v1/imports")).json()["items"] == []

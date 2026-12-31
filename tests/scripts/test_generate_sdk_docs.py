@@ -217,6 +217,18 @@ API_MODELS_DOC_EXCLUSIONS: dict[str, frozenset[str]] = {
     "kitaru.api_models.v1.evaluation": frozenset(
         {"EvaluationResult", "EvaluationName", "MAX_NAME_LENGTH"}
     ),
+    # The server picks this analyzer when an import asks for insights without
+    # naming one; developers pass the analyzer's name.
+    "kitaru.api_models.v1.analyzer": frozenset({"DEFAULT_INSIGHTS_ANALYZER"}),
+    # The import runtime calls the external id lookup for importers through
+    # kitaru.task.import_context; developers never send it themselves.
+    "kitaru.api_models.v1.session": frozenset(
+        {
+            "MAX_EXTERNAL_ID_LOOKUP",
+            "SessionExternalIdLookupRequest",
+            "SessionExternalIdLookupResponse",
+        }
+    ),
     # Published under kitaru.task.importer (reexports). ImportSource is an
     # annotated discriminated-union alias; the two concrete sources are the
     # developer-facing entry points. DEFAULT_FETCH_CONCURRENCY backs
@@ -226,6 +238,7 @@ API_MODELS_DOC_EXCLUSIONS: dict[str, frozenset[str]] = {
         {
             "ImportFailure",
             "ImportStats",
+            "ImportPhase",
             "MAX_IMPORT_FAILURES",
             "ImportSource",
             "DEFAULT_FETCH_CONCURRENCY",
@@ -285,6 +298,7 @@ UNPUBLISHED_RESOURCE_CLASSES = frozenset(
         "ConnectionsResource",
         "DevicesResource",
         "ImportersResource",
+        "ImportPreflightsResource",
         "ImportsResource",
         "InfoResource",
         "SecretsResource",

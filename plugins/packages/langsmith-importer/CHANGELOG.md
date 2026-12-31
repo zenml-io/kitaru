@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Check credentials and estimate the sessions and duration of an import before it starts, from the LangSmith run statistics endpoint. Listing pages are counted from root runs, which is what an import lists. The `api` extra now requires a Kitaru release with import preflights.
+- Wait out LangSmith rate limits during imports with Kitaru's own retries instead of the SDK's, so each wait shows in import progress as `rate_limited_until`. Imports allow up to 30 rate-limited retries per read and retry transient v2 API failures themselves.
+- Wait 10 instead of 60 seconds after a LangSmith rate limit that names no wait, matching the 10 second windows LangSmith limits requests in.
+- Accept the URL of the LangSmith Cloud web app, such as `https://eu.smith.langchain.com`, as `LANGSMITH_ENDPOINT` for imports and read from the API of its region.
+
 ## 0.6.1 - 2026-12-15
 
 - Require `langsmith>=0.16.12,<1` for the `api` and `adapter` extras so installations replace vulnerable `orjson` with `meteorjson`.

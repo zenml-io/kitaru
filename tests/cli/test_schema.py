@@ -602,8 +602,8 @@ def test_help_exposes_only_the_schema_command_surface(capsys) -> None:
     assert app_module.main(["worker", "start", "--help"]) == 0
     worker_help = _normalize_help_text(capsys.readouterr().out)
     assert (
-        "Defaults to evaluator, importer, and analyzer (agent tasks are opt-in "
-        "so local workers do not claim another machine's replays). Any --claim "
+        "Defaults to evaluator, importer, import_preflight and analyzer (local "
+        "workers do not claim another machine's replays). Any --claim "
         "replaces the defaults. agent=ID serves only that version."
     ) in worker_help
 

@@ -62,6 +62,7 @@ EXPECTED_IDEMPOTENT_ROUTES = {
     ("POST", "/api/v1/evaluations"),
     ("POST", "/api/v1/analyses"),
     ("POST", "/api/v1/session-runs"),
+    ("POST", "/api/v1/import-preflights"),
     ("POST", "/api/v1/imports"),
     ("POST", "/api/v1/imports/{import_id}/analyze"),
     ("POST", "/api/v1/agents"),

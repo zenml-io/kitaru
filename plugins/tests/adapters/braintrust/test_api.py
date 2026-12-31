@@ -75,7 +75,7 @@ async def test_trace_ids_chunks_separate_standalone_and_held_session_traces(
     fake_braintrust: FakeBraintrust, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Batch trace_ids into chunks, yield standalone traces per chunk, hold sessions."""
-    monkeypatch.setattr(api_module, "_TRACES_PER_BATCH", 2)
+    monkeypatch.setattr(api_module, "TRACES_PER_BATCH", 2)
     fake_braintrust.rows_builders_by_root_span_id = {
         "root-a": build_session_rows("sess-1"),
         "root-b": build_complete_rows,
@@ -117,7 +117,7 @@ async def test_trace_ids_chunk_concurrency_is_bounded_and_order_preserved(
     fake_braintrust: FakeBraintrust, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A trace_ids fetch bounds concurrency across chunks and keeps request order."""
-    monkeypatch.setattr(api_module, "_TRACES_PER_BATCH", 1)
+    monkeypatch.setattr(api_module, "TRACES_PER_BATCH", 1)
     trace_ids = ["root-a", "root-b", "root-c", "root-d"]
     fake_braintrust.rows_builders = [build_complete_rows] * len(trace_ids)
     # Delays scramble completion order relative to submission order, so the
@@ -141,7 +141,7 @@ async def test_window_batches_single_trace_sessions_at_the_batch_size(
     fake_braintrust: FakeBraintrust, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A window with many single-trace sessions issues one query per batch."""
-    monkeypatch.setattr(api_module, "_TRACES_PER_BATCH", 2)
+    monkeypatch.setattr(api_module, "TRACES_PER_BATCH", 2)
     root_span_ids = ["root-a", "root-b", "root-c", "root-d", "root-e"]
     fake_braintrust.list_pages = [(list(root_span_ids), None)]
     fake_braintrust.rows_builders_by_root_span_id = dict.fromkeys(
@@ -153,13 +153,13 @@ async def test_window_batches_single_trace_sessions_at_the_batch_size(
     )
 
     assert fake_braintrust.batch_queries == [
-        ["root-a", "root-b"],
-        ["root-c", "root-d"],
-        ["root-e"],
+        ["root-e", "root-d"],
+        ["root-c", "root-b"],
+        ["root-a"],
     ]
     assert len(payloads) == 3
     assert _external_ids(payloads) == [
-        f"project-1:{root_span_id}" for root_span_id in root_span_ids
+        f"project-1:{root_span_id}" for root_span_id in reversed(root_span_ids)
     ]
 
 
@@ -167,7 +167,7 @@ async def test_window_session_spanning_two_traces_is_never_split_across_batches(
     fake_braintrust: FakeBraintrust, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Merge same-session traces into one query even at a tight batch boundary."""
-    monkeypatch.setattr(api_module, "_TRACES_PER_BATCH", 1)
+    monkeypatch.setattr(api_module, "TRACES_PER_BATCH", 1)
     fake_braintrust.list_pages = [
         ([("root-a", "sess-1"), "root-b", ("root-c", "sess-1")], None)
     ]
@@ -181,12 +181,13 @@ async def test_window_session_spanning_two_traces_is_never_split_across_batches(
         fetch({"project_id": "project-1", "since": "2026-01-01T00:00:00+00:00"})
     )
 
-    # sess-1's two traces are packed into one batch despite the batch size
-    # of 1, since a group is never split. root-b starts its own batch.
-    assert fake_braintrust.batch_queries == [["root-a", "root-c"], ["root-b"]]
+    # root-b started after sess-1, so it comes first. sess-1's two traces
+    # are packed into one batch despite the batch size of 1, since a group
+    # is never split.
+    assert fake_braintrust.batch_queries == [["root-b"], ["root-a", "root-c"]]
     assert len(payloads) == 2
     shared_sessions = [
-        item for item in parse(payloads[0], {}) if isinstance(item, ImportedSession)
+        item for item in parse(payloads[1], {}) if isinstance(item, ImportedSession)
     ]
     assert len(shared_sessions) == 1
     shared_session = shared_sessions[0]
@@ -196,7 +197,7 @@ async def test_window_session_spanning_two_traces_is_never_split_across_batches(
     assert {node.trace_id for node in shared_session.nodes} == {"root-a", "root-c"}
 
     other_sessions = [
-        item for item in parse(payloads[1], {}) if isinstance(item, ImportedSession)
+        item for item in parse(payloads[0], {}) if isinstance(item, ImportedSession)
     ]
     assert len(other_sessions) == 1
     assert other_sessions[0].external_id == "project-1:root-b"
@@ -205,7 +206,7 @@ async def test_window_session_spanning_two_traces_is_never_split_across_batches(
 async def test_time_window_paginates_through_multiple_list_pages(
     fake_braintrust: FakeBraintrust,
 ) -> None:
-    """Follow the BTQL cursor across list pages and fetch ids in listing order."""
+    """Follow the BTQL cursor across list pages and fetch the newest id first."""
     fake_braintrust.list_pages = [
         (["root-a"], "cursor-1"),
         (["root-b"], None),
@@ -218,7 +219,7 @@ async def test_time_window_paginates_through_multiple_list_pages(
 
     assert len(fake_braintrust.list_queries) == 2
     assert fake_braintrust.list_cursors_received == [None, "cursor-1"]
-    assert fake_braintrust.requested == ["root-a", "root-b"]
+    assert fake_braintrust.requested == ["root-b", "root-a"]
     # Both roots pack into a single batch, so both traces land in one payload.
     assert len(payloads) == 1
 
@@ -243,13 +244,13 @@ async def test_window_batch_query_paginates_through_multiple_pages(
     assert len(fake_braintrust.batch_queries) == 1
     assert fake_braintrust.batch_cursors_received == [None, "1", "2", "3"]
     assert len(payloads) == 1
-    assert _external_ids(payloads) == ["project-1:root-a", "project-1:root-b"]
+    assert _external_ids(payloads) == ["project-1:root-b", "project-1:root-a"]
 
 
-async def test_window_uses_supported_btql_and_restores_creation_order(
+async def test_window_uses_supported_btql_and_orders_newest_creation_first(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Follow query-clause cursors and sort roots across pages by creation time."""
+    """Follow query-clause cursors and sort roots across pages, newest first."""
     requests: list[str] = []
 
     async def post(
@@ -271,10 +272,10 @@ async def test_window_uses_supported_btql_and_restores_creation_order(
                 data = {"data": [{"root_span_id": "older", "created": "2026-01-01"}]}
         else:
             assert (
-                "filter: (root_span_id = 'older') OR (root_span_id = 'newer')" in query
+                "filter: (root_span_id = 'newer') OR (root_span_id = 'older')" in query
             )
             data = {
-                "data": [*build_complete_rows("older"), *build_complete_rows("newer")]
+                "data": [*build_complete_rows("newer"), *build_complete_rows("older")]
             }
         return httpx.Response(200, json=data)
 
@@ -283,8 +284,68 @@ async def test_window_uses_supported_btql_and_restores_creation_order(
         fetch({"project_id": "project-1", "since": "2026-01-01T00:00:00Z"})
     )
 
-    assert _external_ids(payloads) == ["project-1:older", "project-1:newer"]
+    assert _external_ids(payloads) == ["project-1:newer", "project-1:older"]
     assert len(requests) == 3
+
+
+async def test_window_fetch_yields_newest_session_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Yield the newest session first so a capped import keeps the newest.
+
+    A session is ordered by its earliest root, and its roots stay together
+    in creation order.
+    """
+    listed = [
+        {"root_span_id": "middle", "created": "2026-01-02", "metadata": {}},
+        {
+            "root_span_id": "turn-1",
+            "created": "2026-01-01",
+            "metadata": {"session_id": "sess-1"},
+        },
+        {"root_span_id": "newest", "created": "2026-01-04", "metadata": {}},
+        {
+            "root_span_id": "turn-2",
+            "created": "2026-01-03",
+            "metadata": {"session_id": "sess-1"},
+        },
+    ]
+    builders = {
+        "newest": build_complete_rows,
+        "middle": build_complete_rows,
+        "turn-1": build_session_rows("sess-1"),
+        "turn-2": build_session_rows("sess-1"),
+    }
+    batch_filters: list[str] = []
+
+    async def post(
+        client: httpx.AsyncClient, api_url: str, body: dict[str, Any]
+    ) -> httpx.Response:
+        query = body["query"]
+        if query.startswith("select: root_span_id"):
+            return httpx.Response(200, json={"data": listed})
+        batch_filters.append(query)
+        order = ["newest", "middle", "turn-1", "turn-2"]
+        return httpx.Response(
+            200,
+            json={"data": [row for root in order for row in builders[root](root)]},
+        )
+
+    monkeypatch.setattr(api_module, "_post_btql", post)
+    payloads = await collect_payloads(
+        fetch({"project_id": "project-1", "since": "2026-01-01T00:00:00Z"})
+    )
+
+    [batch_filter] = batch_filters
+    assert (
+        "filter: (root_span_id = 'newest') OR (root_span_id = 'middle')"
+        " OR (root_span_id = 'turn-1') OR (root_span_id = 'turn-2')"
+    ) in batch_filter
+    assert _external_ids(payloads) == [
+        "project-1:newest",
+        "project-1:middle",
+        "project-1:sess-1",
+    ]
 
 
 async def test_exact_trace_fetch_includes_spans_after_first_page(
@@ -354,8 +415,8 @@ async def test_fetch_yields_nothing_for_an_empty_listing(
 async def test_fetch_bounds_concurrency_across_batches_and_preserves_order(
     fake_braintrust: FakeBraintrust, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A window fetch bounds in-flight batch queries, results stay oldest first."""
-    monkeypatch.setattr(api_module, "_TRACES_PER_BATCH", 1)
+    """A window fetch bounds in-flight batch queries, results stay newest first."""
+    monkeypatch.setattr(api_module, "TRACES_PER_BATCH", 1)
     root_span_ids = ["root-a", "root-b", "root-c", "root-d"]
     fake_braintrust.list_pages = [(list(root_span_ids), None)]
     fake_braintrust.rows_builders = [build_complete_rows] * len(root_span_ids)
@@ -379,7 +440,7 @@ async def test_fetch_bounds_concurrency_across_batches_and_preserves_order(
     assert len(fake_braintrust.batch_queries) == len(root_span_ids)
     assert len(payloads) == len(root_span_ids)
     assert _external_ids(payloads) == [
-        f"project-1:{root_span_id}" for root_span_id in root_span_ids
+        f"project-1:{root_span_id}" for root_span_id in reversed(root_span_ids)
     ]
 
 
@@ -412,15 +473,30 @@ async def test_fetch_waits_out_a_rate_limit_and_succeeds(
     assert payloads == [serialize_spans(build_complete_rows("root-a"))]
 
 
+async def test_fetch_retries_a_failed_connection(
+    fake_braintrust: FakeBraintrust, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Retry a connection timeout instead of ending the import early."""
+    monkeypatch.setattr(importer_module, "_TRANSIENT_BACKOFF_SECONDS", 0.0)
+    fake_braintrust.rows_builders = [build_complete_rows]
+    fake_braintrust.raise_once = httpx.ConnectTimeout("")
+
+    payloads = await collect_payloads(
+        fetch({"project_id": "project-1", "trace_ids": ["root-a"]})
+    )
+
+    assert payloads == [serialize_spans(build_complete_rows("root-a"))]
+
+
 async def test_fetch_propagates_a_non_rate_limit_error(
     fake_braintrust: FakeBraintrust,
 ) -> None:
-    """Propagate a non-429 error unchanged, without retrying."""
+    """Propagate a request error unchanged, without retrying."""
     fake_braintrust.raise_once = httpx.HTTPStatusError(
-        "server error",
+        "bad request",
         request=httpx.Request("POST", "https://api.braintrust.dev/btql"),
         response=httpx.Response(
-            500, request=httpx.Request("POST", "https://api.braintrust.dev/btql")
+            400, request=httpx.Request("POST", "https://api.braintrust.dev/btql")
         ),
     )
 

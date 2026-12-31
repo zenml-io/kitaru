@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Check credentials and estimate the sessions and duration of an import before it starts, from a SQL count of root records per time bucket. One batch of traces is read to time the import's reads. The `api` extra now requires a Kitaru release with import preflights.
+- Page through every trace and span an import or adapter run selects. Window imports used to stop silently at the query API's default of 100 traces, oldest first, and a trace over 10,000 spans was cut short.
+
 ## 0.5.1 - 2026-11-30
 
 - Support Logfire 6.

@@ -1,0 +1,1 @@
+- Fixed import preflights waiting forever when no worker picks them up. A preflight no worker claims within `KITARU_SERVER_IMPORT_PREFLIGHT_CLAIM_TIMEOUT_SECONDS` (default 15) now fails when read, with `failure_reason: "no_worker"` and an error saying to start a worker or import without the estimate. A worker that arrives later can no longer claim it.

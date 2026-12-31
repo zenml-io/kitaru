@@ -474,15 +474,16 @@ async def test_failed_import_stamps_error_and_appends_nothing(
     worker = await create_worker(services.workers, ACTOR.account.id)
 
     (running,) = await _claim_and_start(services, worker, 1)
-    await _finish(
-        services,
-        worker,
-        running,
-        TaskUpdate(status=TaskStatus.FAILED, error="parse failed"),
-    )
+    progress = {**STATS, "phase": "fetching"}
+    await _finish(services, worker, running, TaskUpdate(result=progress))
+    active = await services.imports.get(import_.id)
+    assert active.stats == ImportStats.model_validate(progress)
+    assert await _analysis_tasks(services, import_task.job_id) == []
+    failure = TaskUpdate(status=TaskStatus.FAILED, error="parse failed")
+    await _finish(services, worker, running, failure)
 
     stored = await services.imports.get(import_.id)
-    assert stored.stats is None
+    assert stored.stats == ImportStats.model_validate(STATS)
     assert stored.error == "parse failed"
     assert await _evaluator_tasks(services, import_task.job_id) == []
     assert await _analysis_tasks(services, import_task.job_id) == []

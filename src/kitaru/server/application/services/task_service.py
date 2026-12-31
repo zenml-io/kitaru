@@ -49,6 +49,7 @@ from kitaru.server.domain.plugin import IncompatiblePluginVersion
 from kitaru.server.domain.task import (
     AgentTask,
     IllegalTaskStatusTransition,
+    ImportTask,
     Task,
     TaskAccessDenied,
     TaskResultSessionMissing,
@@ -389,6 +390,8 @@ class TaskService:
     ) -> Task:
         """Apply an executor transition, fenced by the caller's claimed attempt.
 
+        A running import may report a partial result without changing status.
+
         Args:
             task_id: Id of the task.
             command: Transition to apply, built from the request's set fields.
@@ -398,10 +401,12 @@ class TaskService:
             TaskAccessDenied: The caller holds no task token, or its task
                 token names a different task.
             TaskNotFound: No task has this id.
-            TaskUpdateRequiresStatus: The command carries no status.
+            TaskUpdateRequiresStatus: The command carries neither a status
+                nor an import progress report.
             TaskAttemptMismatch: The token is fenced by an attempt the task
                 has moved past.
-            TaskResultTooLarge: The completion result exceeds the size cap.
+            TaskResultTooLarge: The completion or progress result exceeds the
+                size cap.
             IllegalTaskStatusTransition: The status is not one an executor
                 writes, or the transition is not allowed from the task's
                 current status.
@@ -414,9 +419,14 @@ class TaskService:
         ):
             raise TaskAccessDenied(task_id)
         task = await self._repository.get(task_id, exclusive=True)
-        if command.status is None:
+        if command.status is None and (
+            command.result is None or not isinstance(task, ImportTask)
+        ):
             raise TaskUpdateRequiresStatus(task_id)
         task.check_attempt(actor.principal.attempt)
+        if command.status is None:
+            self._check_result_size(command.result)
+            return await self._transitions.report_progress(task, command.result)
         now = datetime.now(UTC)
         transition: Callable[[Task], None]
         if command.status is TaskStatus.RUNNING:

@@ -155,6 +155,44 @@ async def test_retry_after_past_the_deadline_raises_without_sleeping(
     assert sleeps == []
 
 
+async def test_capped_rate_limit_wait_is_reported_only_if_it_fits_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Apply the wait cap before checking the deadline and reporting progress."""
+    waits: list[float] = []
+    sleeps: list[float] = []
+    original = _rate_limit_error(retry_after=3600)
+    calls = 0
+
+    async def _record_wait(seconds: float) -> None:
+        waits.append(seconds)
+
+    async def _sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    async def _call() -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise original
+        return "done"
+
+    monkeypatch.setattr(asyncio, "sleep", _sleep)
+    _set_deadline_in(600)
+    assert (
+        await retry_rate_limited(_call, _retry_after, on_rate_limited=_record_wait)
+        == "done"
+    )
+    assert waits == sleeps == [300.0]
+
+    calls = 0
+    _set_deadline_in(60)
+    with pytest.raises(RateLimitError) as raised:
+        await retry_rate_limited(_call, _retry_after, on_rate_limited=_record_wait)
+    assert raised.value is original
+    assert waits == sleeps == [300.0]
+
+
 _INVALID_RETRY_AFTER = [math.nan, math.inf, -math.inf, -5]
 
 

@@ -106,6 +106,7 @@ async def poll_job(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     initial_job: JobResponse | None = None,
+    emit_snapshots: bool = True,
 ) -> JobResponse:
     """Poll a job until it settles, emitting only meaningful changes."""
     if not math.isfinite(interval) or interval <= 0:
@@ -137,7 +138,8 @@ async def poll_job(
         fingerprint = dict(item)
         fingerprint.pop("updated", None)
         if fingerprint != previous:
-            emit_event("snapshot", item)
+            if emit_snapshots:
+                emit_event("snapshot", item)
             previous = fingerprint
 
         if job.status in _TERMINAL_EXIT_CODES:

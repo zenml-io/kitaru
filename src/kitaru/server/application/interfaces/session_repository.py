@@ -95,6 +95,21 @@ class SessionRepository(Protocol):
         """
         ...
 
+    async def find_external_ids(
+        self, agent_id: uuid.UUID, imported_from: str, external_ids: Sequence[str]
+    ) -> set[str]:
+        """Find which external ids an agent's sessions from a source carry.
+
+        Args:
+            agent_id: Agent whose sessions are searched.
+            imported_from: Source system the sessions came from.
+            external_ids: External ids to look up.
+
+        Returns:
+            The requested external ids that a session carries.
+        """
+        ...
+
     async def query(
         self, session_filter: SessionFilter, include_payloads: bool
     ) -> tuple[list[Session], str | None]:

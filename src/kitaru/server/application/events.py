@@ -37,6 +37,13 @@ class TaskTerminal(Event):
 
 
 @dataclass(frozen=True)
+class TaskProgressed(Event):
+    """Task progress event."""
+
+    task: Task
+
+
+@dataclass(frozen=True)
 class JobsSettled(Event):
     """Jobs settled event."""
 

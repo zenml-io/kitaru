@@ -44,6 +44,7 @@ from kitaru.server.application.events import (
     EventDispatcher,
     JobsSettled,
     ReplaysSettled,
+    TaskProgressed,
     TaskTerminal,
 )
 from kitaru.server.application.interfaces.evaluation_repository import (
@@ -136,6 +137,13 @@ def register_subscribers(
             replay_repository=replay_repository,
             experiment_repository=experiment_repository,
             task_repository=task_repository,
+        ),
+    )
+    dispatcher.register(
+        TaskProgressed,
+        partial(
+            import_pipeline.record_import_progress,
+            import_repository=import_repository,
         ),
     )
     dispatcher.register(

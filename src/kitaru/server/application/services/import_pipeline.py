@@ -15,13 +15,14 @@
 
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 
 from pydantic import ValidationError
 
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.imports import ImportStats
 from kitaru.api_models.v1.task import TaskOnFailure, TaskStatus
-from kitaru.server.application.events import TaskTerminal
+from kitaru.server.application.events import TaskProgressed, TaskTerminal
 from kitaru.server.application.interfaces.import_repository import ImportRepository
 from kitaru.server.application.interfaces.session_repository import SessionRepository
 from kitaru.server.application.interfaces.task_repository import TaskRepository
@@ -35,6 +36,42 @@ from kitaru.server.filtering import FilterCondition
 from kitaru.server.utils import paginate_all
 
 
+def _parse_stats(result: Any) -> ImportStats | None:
+    """Read import stats from a task result, None when it holds none."""
+    if result is None:
+        return None
+    try:
+        return ImportStats.model_validate(result)
+    except ValidationError:
+        return None
+
+
+async def record_import_progress(
+    event: TaskProgressed, import_repository: ImportRepository
+) -> None:
+    """Copy the partial stats a running import task reports onto its import.
+
+    A no-op when the task is not an import task, its import row is gone, or
+    the reported result is not import stats.
+
+    Args:
+        event: TaskProgressed event.
+        import_repository: Import repository.
+    """
+    task = event.task
+    if not isinstance(task, ImportTask):
+        return
+    stats = _parse_stats(task.result)
+    if stats is None:
+        return
+    try:
+        import_ = await import_repository.get(task.import_id)
+    except ImportNotFound:
+        return
+    import_.record_stats(stats)
+    await import_repository.update(import_)
+
+
 async def record_import_outcome(
     event: TaskTerminal,
     import_repository: ImportRepository,
@@ -45,10 +82,11 @@ async def record_import_outcome(
 
     A no-op when the terminal task is not an import task or its import row
     is gone. A completed task stamps the import's stats from its result. Any
-    other terminal status stamps the result's fatal error when the result
-    carries it, otherwise the task's error. Evaluator and analysis
-    tasks are appended only for a completed import that was not requested to
-    cancel and that names evaluators or analyzers, skipping sessions still in
+    other terminal status prefers the result's fatal error over the task's
+    error and retains the result or last progress report without a running
+    phase. Evaluator and analysis tasks are appended only for a completed
+    import not requested to cancel and that names evaluators or analyzers, skipping
+    sessions still in
     progress: one evaluator task per imported session and evaluator, and
     one analysis task per analyzer scoped to the import. Analyzers below
     their minimum session count are recorded as skipped without execution.
@@ -75,17 +113,18 @@ async def record_import_outcome(
         stats = ImportStats.model_validate(task.result)
         import_.record_stats(stats)
     else:
+        result_stats = _parse_stats(task.result)
         # Prefer the importer's fatal abort error over the worker's process
         # exit and stderr tail, which keep the raw log on the task for debugging.
-        error = task.error
-        if task.result is not None:
-            try:
-                diagnostic = ImportStats.model_validate(task.result)
-            except ValidationError:
-                diagnostic = None
-            if diagnostic is not None and diagnostic.fatal_error:
-                error = diagnostic.fatal_error
-        import_.record_error(error)
+        error = result_stats.fatal_error if result_stats else None
+        import_.record_error(error or task.error)
+        partial_stats = result_stats or import_.stats
+        if partial_stats is not None:
+            import_.record_stats(
+                partial_stats.model_copy(
+                    update={"phase": None, "rate_limited_until": None}
+                )
+            )
     await import_repository.update(import_)
     # Every live cancel path for an import job stamps cancel_requested_at on
     # its import task under lock, so a stamped task skips fan-out cleanly.

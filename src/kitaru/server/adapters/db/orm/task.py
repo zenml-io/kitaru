@@ -45,6 +45,7 @@ from kitaru.server.domain.task import (
     AgentTask,
     AnalysisTask,
     EvaluationTask,
+    ImportPreflightTask,
     ImportTask,
     Task,
 )
@@ -198,6 +199,16 @@ class TaskORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             row.inputs = task.params
         elif isinstance(task, ImportTask):
             row.import_id = task.import_id
+        elif isinstance(task, ImportPreflightTask):
+            row.plugin_version_id = task.plugin_version_id
+            row.connection_id = task.connection_id
+            row.agent_id = task.agent_id
+            row.inputs = {
+                "query": task.query,
+                "params": task.params,
+                "budget": task.budget.model_dump(mode="json"),
+                "windows": task.windows,
+            }
         elif isinstance(task, AnalysisTask):
             row.plugin_version_id = task.plugin_version_id
             row.agent_id = task.agent_id
@@ -281,6 +292,19 @@ class TaskORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
                 session_group_id=self.session_group_id,
                 connection_id=self.connection_id,
                 params=self.inputs if self.inputs is not None else {},
+                **shared,
+            )
+        if kind is TaskKind.IMPORT_PREFLIGHT:
+            assert self.plugin_version_id is not None
+            assert self.inputs is not None
+            return ImportPreflightTask(
+                plugin_version_id=self.plugin_version_id,
+                connection_id=self.connection_id,
+                agent_id=self.agent_id,
+                query=self.inputs["query"],
+                params=self.inputs["params"],
+                budget=self.inputs["budget"],
+                windows=self.inputs.get("windows", []),
                 **shared,
             )
         raise ValueError(f"Unknown task kind '{self.kind}'")

@@ -1298,9 +1298,8 @@ async def test_waited_session_import_returns_validated_stats_and_task_action(
         "status": "completed",
         "error": None,
     }
-    assert result.item["stats"] == ImportStats(
-        created=4, skipped=2, failed=0
-    ).model_dump(mode="json")
+    expected = ImportStats(created=4, skipped=2, failed=0)
+    assert result.item["stats"] == expected.model_dump(mode="json")
     assert result.item["tags"] == ["baseline", "discovery"]
     assert result.item["tagged_session_count"] == 4
     assert tag_calls == [(task.id, ["baseline", "discovery"])]
@@ -1741,7 +1740,6 @@ async def test_session_import_api_query_merges_options_and_uploads_nothing() -> 
 async def test_session_import_carries_a_resolved_connection() -> None:
     """A named connection resolves to the id sent on the API source."""
     client = StubImportClient()
-
     result = await sessions.import_sessions(
         client,
         None,
@@ -1755,7 +1753,6 @@ async def test_session_import_carries_a_resolved_connection() -> None:
         since="2026-08-01T00:00:00Z",
         connection="langfuse-prod",
     )
-
     [request] = client.requests
     assert isinstance(request.source, ApiImportSource)
     assert request.source.connection_id == client.connection.id
@@ -1772,7 +1769,6 @@ async def test_session_import_rejects_a_connection_with_a_payload_file(
     client = StubImportClient()
     payload = tmp_path / "traces.jsonl"
     payload.write_text("{}\n", encoding="utf-8")
-
     with pytest.raises(CLIError) as error:
         await sessions.import_sessions(
             client,

@@ -29,6 +29,9 @@ from kitaru.api_models.v1.base import (
 )
 from kitaru.api_models.v1.filter import FilterableListParams
 from kitaru.api_models.v1.hook import TaskHook
+from kitaru.api_models.v1.import_preflight import (
+    ImportPreflightBudget,
+)
 from kitaru.api_models.v1.imports import ImportQuery
 
 # Label naming the provider whose credentials the claiming worker must hold.
@@ -42,6 +45,7 @@ class TaskKind(StrEnum):
     EVALUATOR = "evaluator"
     IMPORTER = "importer"
     ANALYZER = "analyzer"
+    IMPORT_PREFLIGHT = "import_preflight"
 
 
 class TaskWaitReason(StrEnum):
@@ -121,7 +125,9 @@ class TaskResponse(TimestampedResponseModel):
         default=None, description="Agent version run by an agent task."
     )
     plugin_version_id: uuid.UUID | None = Field(
-        default=None, description="Plugin version run by an evaluator task."
+        default=None,
+        description="Plugin version run by an evaluator, analyzer, or import "
+        "preflight task.",
     )
     input_session_id: uuid.UUID | None = Field(
         default=None, description="Input session for an evaluator task."
@@ -131,7 +137,7 @@ class TaskResponse(TimestampedResponseModel):
         description="Import run by an importer task or analyzed by an analysis task.",
     )
     agent_id: uuid.UUID | None = Field(
-        default=None, description="Agent for an analysis task."
+        default=None, description="Agent for an analysis or import preflight task."
     )
     worker_id: uuid.UUID | None = Field(
         default=None, description="Worker that claimed the task."
@@ -160,7 +166,13 @@ class TaskUpdateRequest(RequestModel):
 
     status: TaskStatus | None = Field(default=None, description="New task status.")
     error: str | None = Field(default=None, description="New error.")
-    result: JsonValue | None = Field(default=None, description="New task result.")
+    result: JsonValue | None = Field(
+        default=None,
+        description=(
+            "New task result, or the partial result of a running import when "
+            "status is omitted."
+        ),
+    )
 
 
 class TaskListParams(FilterableListParams):
@@ -281,6 +293,29 @@ class ImportTaskDetails(ResponseModel):
     )
 
 
+class ImportPreflightTaskDetails(ResponseModel):
+    """Import preflight task details."""
+
+    kind: Literal["import_preflight"] = Field(default="import_preflight")
+    plugin: PluginSpec = Field(description="Importer plugin to load.")
+    provider: str | None = Field(
+        default=None, description="Source system the importer reads."
+    )
+    query: ImportQuery = Field(description="Provider selection to check.")
+    params: dict[str, JsonValue] = Field(
+        description="Parameters passed to the importer."
+    )
+    budget: ImportPreflightBudget = Field(description="Limits of a suggested window.")
+    windows: list[int] = Field(
+        default_factory=list, description="Look-back windows in seconds."
+    )
+    analyzer_session_cap: int | None = Field(
+        default=None,
+        description="Sessions the default insights analyzer reads, the newest "
+        "first. None when it reads every session.",
+    )
+
+
 class AnalysisTaskDetails(ResponseModel):
     """Analysis task details."""
 
@@ -302,7 +337,11 @@ class AnalysisTaskDetails(ResponseModel):
 
 
 TaskDetails = Annotated[
-    AgentTaskDetails | EvaluationTaskDetails | ImportTaskDetails | AnalysisTaskDetails,
+    AgentTaskDetails
+    | EvaluationTaskDetails
+    | ImportTaskDetails
+    | AnalysisTaskDetails
+    | ImportPreflightTaskDetails,
     Field(discriminator="kind"),
 ]
 
@@ -315,8 +354,8 @@ class TaskSpecResponse(ResponseModel):
     timeout_seconds: int = Field(description="Process timeout.")
     run: TaskRunSpec | None = Field(
         default=None,
-        description="Command to run, unset for evaluator, importer, and analyzer "
-        "tasks.",
+        description="Command to run, unset for evaluator, importer, analyzer, and "
+        "import preflight tasks.",
     )
     env: dict[str, str] = Field(description="Creator-set process environment extras.")
     secret_env: dict[str, str] = Field(

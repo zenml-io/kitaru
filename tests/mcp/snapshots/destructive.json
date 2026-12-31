@@ -666,10 +666,28 @@
               ],
               "description": "Analyzer logo URL."
             },
+            "max_sessions": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Most sessions the analyzer reads, null when unbounded. An import feeding it needs no more than this many, the newest first."
+            },
             "metadata": {
               "additionalProperties": true,
               "description": "Arbitrary metadata.",
               "type": "object"
+            },
+            "min_sessions": {
+              "default": 1,
+              "description": "Fewest eligible sessions the analyzer runs on.",
+              "minimum": 1,
+              "type": "integer"
             },
             "name": {
               "description": "Analyzer name.",
@@ -1962,7 +1980,8 @@
             "agent",
             "evaluator",
             "importer",
-            "analyzer"
+            "analyzer",
+            "import_preflight"
           ],
           "title": "TaskKind",
           "type": "string"
@@ -3541,6 +3560,18 @@
           "title": "ImportFailure",
           "type": "object"
         },
+        "ImportPhase": {
+          "description": "Import phase.",
+          "enum": [
+            "discovering",
+            "fetching",
+            "ingesting",
+            "rate_limited",
+            "completed"
+          ],
+          "title": "ImportPhase",
+          "type": "string"
+        },
         "ImportQuery": {
           "additionalProperties": true,
           "description": "Import query.",
@@ -3742,7 +3773,7 @@
                 }
               ],
               "default": null,
-              "description": "Stats from a completed import."
+              "description": "Stats of the import, updated while it runs and final once it finished."
             },
             "updated": {
               "description": "Last modification time.",
@@ -3795,10 +3826,73 @@
               "default": null,
               "description": "Error that aborted the import."
             },
+            "incomplete_reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Why the import stopped before reading everything its source selected, null when it read the whole source."
+            },
             "limit_reached": {
               "default": false,
               "description": "Whether the import stopped at its session limit.",
               "type": "boolean"
+            },
+            "newest_session_at": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Latest start time of the sessions created, null when none created carries one."
+            },
+            "oldest_session_at": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Earliest start time of the sessions created, null when none created carries one."
+            },
+            "phase": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImportPhase"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Phase a running import is in, completed once it finished, and null when the import failed or ran before phases were reported."
+            },
+            "rate_limited_until": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "When the provider rate limit the import is waiting out ends, set while the phase is rate_limited."
             },
             "skipped": {
               "description": "Sessions skipped as duplicates.",
@@ -5068,7 +5162,8 @@
             "agent",
             "evaluator",
             "importer",
-            "analyzer"
+            "analyzer",
+            "import_preflight"
           ],
           "title": "TaskKind",
           "type": "string"
@@ -5097,7 +5192,7 @@
                 }
               ],
               "default": null,
-              "description": "Agent for an analysis task."
+              "description": "Agent for an analysis or import preflight task."
             },
             "agent_version_id": {
               "anyOf": [
@@ -5247,7 +5342,7 @@
                 }
               ],
               "default": null,
-              "description": "Plugin version run by an evaluator task."
+              "description": "Plugin version run by an evaluator, analyzer, or import preflight task."
             },
             "result": {
               "description": "Task result, diagnostic output on a non-completed task."
@@ -14446,7 +14541,8 @@
             "import",
             "evaluation",
             "replay",
-            "analysis"
+            "analysis",
+            "import_preflight"
           ],
           "title": "JobKind",
           "type": "string"
@@ -22640,7 +22736,8 @@
             "import",
             "evaluation",
             "replay",
-            "analysis"
+            "analysis",
+            "import_preflight"
           ],
           "title": "JobKind",
           "type": "string"
@@ -23896,10 +23993,28 @@
               ],
               "description": "Analyzer logo URL."
             },
+            "max_sessions": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Most sessions the analyzer reads, null when unbounded. An import feeding it needs no more than this many, the newest first."
+            },
             "metadata": {
               "additionalProperties": true,
               "description": "Arbitrary metadata.",
               "type": "object"
+            },
+            "min_sessions": {
+              "default": 1,
+              "description": "Fewest eligible sessions the analyzer runs on.",
+              "minimum": 1,
+              "type": "integer"
             },
             "name": {
               "description": "Analyzer name.",
@@ -25220,7 +25335,8 @@
             "import",
             "evaluation",
             "replay",
-            "analysis"
+            "analysis",
+            "import_preflight"
           ],
           "title": "JobKind",
           "type": "string"

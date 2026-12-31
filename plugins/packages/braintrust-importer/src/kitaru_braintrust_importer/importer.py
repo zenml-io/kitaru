@@ -22,8 +22,7 @@ import json
 import math
 import re
 from collections import defaultdict
-from collections.abc import AsyncIterator, Iterator
-from contextlib import aclosing
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -38,6 +37,8 @@ from kitaru.task.importer import (
     ImportedNode,
     ImportedSession,
 )
+
+from .hooks import ApiHooks
 
 _MAX_NESTED_DEPTH = 64
 _SESSION_FIELDS = (
@@ -488,7 +489,7 @@ def _contains_tool_activity(value: Any, depth: int = 0) -> bool:
     return False
 
 
-def _parse_datetime(value: Any) -> datetime | None:
+def parse_datetime(value: Any) -> datetime | None:
     """Parse an ISO timestamp or Unix timestamp."""
     if value is None or value == "":
         return None
@@ -637,14 +638,12 @@ def _metrics(record: dict[str, Any]) -> dict[str, Any]:
 def _started_at(record: dict[str, Any]) -> datetime | None:
     """Return the span start timestamp."""
     metrics = _metrics(record)
-    return _parse_datetime(metrics.get("start")) or _parse_datetime(
-        record.get("created")
-    )
+    return parse_datetime(metrics.get("start")) or parse_datetime(record.get("created"))
 
 
 def _ended_at(record: dict[str, Any]) -> datetime | None:
     """Return the span end timestamp."""
-    return _parse_datetime(_metrics(record).get("end"))
+    return parse_datetime(_metrics(record).get("end"))
 
 
 def _node_type(record: dict[str, Any], *, full_export: bool) -> NodeType:
@@ -798,7 +797,7 @@ def _build_node_tree(
     return roots
 
 
-class BraintrustProjectLogImporter:
+class BraintrustProjectLogImporter(ApiHooks):
     """Parse Braintrust project logs and lower-fidelity UI exports."""
 
     def parse(
@@ -1155,14 +1154,6 @@ class BraintrustProjectLogImporter:
             framework=framework,
             nodes=_build_node_tree(nodes_with_parents),
         )
-
-    async def fetch(self, query: dict[str, Any]) -> AsyncIterator[bytes]:
-        """Fetch parser payloads from the Braintrust API."""
-        from .api import fetch
-
-        async with aclosing(fetch(query)) as payloads:
-            async for payload in payloads:
-                yield payload
 
 
 importer = BraintrustProjectLogImporter()

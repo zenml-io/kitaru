@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Check credentials and estimate the sessions and duration of an import before it starts, from the Phoenix GraphQL API. A project GraphQL does not know by name gets only the credential check. The `api` extra now requires a Kitaru release with import preflights.
+
 ## 0.5.0 - 2026-11-25
 
 - Normalize OpenInference messages and tool calls, preserve message text, and populate prompt, reply, system prompt, and visible reasoning selectors for readable imported model calls.

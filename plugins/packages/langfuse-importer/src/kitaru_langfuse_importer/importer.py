@@ -22,7 +22,6 @@ import math
 import re
 from collections import defaultdict
 from collections.abc import AsyncIterator, Iterator
-from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -1229,7 +1228,7 @@ def _get_project_identities(records: list[dict[str, Any]]) -> set[str]:
     return identities
 
 
-def _get_source_instance(projects: set[str], params: dict[str, Any]) -> str:
+def get_source_instance(projects: set[str], params: dict[str, Any]) -> str:
     """Resolve explicit identity, its provider alias, then embedded identity."""
     selected = _normalize_identity(params.get("source_instance"), "source_instance")
     alias = _normalize_identity(params.get("project_id"), "project_id")
@@ -1361,7 +1360,7 @@ class LangfuseJSONLImporter:
             raise InvalidImport(
                 f"Session '{source_id}' contains conflicting Langfuse project ids"
             )
-        source_instance = _get_source_instance(project_ids, params)
+        source_instance = get_source_instance(project_ids, params)
 
         warnings: list[str] = []
         if trace_fallback:
@@ -1674,20 +1673,17 @@ class LangfuseJSONLImporter:
             raise InvalidImport(f"Session cannot be serialized: {exc}") from exc
         return session
 
-    async def fetch(self, query: dict[str, Any]) -> AsyncIterator[bytes]:
-        """Fetch parser payloads from the Langfuse API.
+    async def estimate(self, query: Any, budget: Any) -> Any:
+        """Check access and estimate the selection with the API extra."""
+        from .preflight import estimate
 
-        Args:
-            query: Fetch query.
+        return await estimate(query, budget)
 
-        Yields:
-            Parser payload bytes.
-        """
+    def fetch(self, query: dict[str, Any]) -> AsyncIterator[bytes | ImportFailure]:
+        """Return Langfuse payloads or failures for unreadable records."""
         from .api import fetch
 
-        async with aclosing(fetch(query)) as payloads:
-            async for payload in payloads:
-                yield payload
+        return fetch(query)
 
 
 importer = LangfuseJSONLImporter()

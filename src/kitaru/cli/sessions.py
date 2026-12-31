@@ -24,6 +24,10 @@ import httpx
 from pydantic import ValidationError
 
 from kitaru.api_models.v1.filter import AndFilter, FilterCondition, FilterOp
+from kitaru.api_models.v1.import_preflight import (
+    ImportPreflightBudget,
+    ImportPreflightCreateRequest,
+)
 from kitaru.api_models.v1.imports import (
     ApiImportSource,
     BlobImportSource,
@@ -410,6 +414,12 @@ def _terminal_import_result(
 
     assert stats is not None
     warnings: list[str] = []
+    if stats.incomplete_reason:
+        warnings.append(
+            "The import is incomplete, it stopped before reading every selected "
+            "session. Run it again to add the missing ones; stored sessions are "
+            f"skipped. Reason: {stats.incomplete_reason}"
+        )
     if stats.failed:
         warnings.append(f"{stats.failed} item(s) failed to import.")
         warnings.extend(_format_import_failure(failure) for failure in stats.failures)
@@ -457,6 +467,7 @@ async def import_sessions(
     analyzer_params: Sequence[str] | None = None,
     analyzer_connections: Sequence[str] | None = None,
     media_type: str | None,
+    preflight: bool = False,
     max_upload_mib: int | None = None,
     max_sessions: int | None = None,
     wait: bool,
@@ -472,6 +483,13 @@ async def import_sessions(
     idempotency_key: str | None = None,
 ) -> CommandResult:
     """Upload a local payload or an API selection, then create one import job."""
+    if preflight and (
+        path is not None or tags or evaluators or analyzers or fail_on_failures
+    ):
+        raise CLIError(
+            "invalid_arguments",
+            "--preflight requires an API selection without post-import actions.",
+        )
     tags = _normalize_import_tags(tags, wait=wait)
     if fail_on_failures and not wait:
         raise CLIError(
@@ -662,6 +680,23 @@ async def import_sessions(
         identity["evaluators"] = evaluator_identity
     if analyzer_identity:
         identity["analyzers"] = analyzer_identity
+    if preflight:
+        assert isinstance(source, ApiImportSource)
+        # Set the cap even when None: an omitted cap makes the server
+        # estimate the analyzer's newest sessions, not every session imported.
+        budget = ImportPreflightBudget(session_cap=max_sessions)
+        check = await client.import_preflights.create(
+            ImportPreflightCreateRequest(
+                importer=importer_parent.name,
+                version=importer_version.version,
+                agent_id=agent_parent.id,
+                source=source,
+                params=parsed_params,
+                budget=budget,
+            ),
+            idempotency_key=idempotency_key,
+        )
+        return await receipts.get_preflight_result(client, check, wait_settings)
     request = ImportCreateRequest(
         importer=importer_parent.name,
         version=importer_version.version,

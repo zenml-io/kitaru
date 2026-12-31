@@ -1,0 +1,1 @@
+- LangSmith connections may now name the web app URL copied from the browser, such as `https://eu.smith.langchain.com`. Imports and preflights read from the API of that region instead of failing with a forbidden error.

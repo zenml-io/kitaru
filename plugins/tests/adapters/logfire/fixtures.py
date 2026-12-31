@@ -17,12 +17,14 @@ import asyncio
 import json
 import re
 import secrets
+import sqlite3
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 import kitaru_logfire_importer.adapter as adapter_module
@@ -34,24 +36,27 @@ BatchRowsBuilder = Callable[[list[str]], list[dict[str, Any]]]
 PROJECT_ID = "project-1"
 READ_TOKEN = "test-read-token"
 
-_POLL_COLUMNS = ("span_id", "parent_span_id", "end_timestamp")
+_POLL_COLUMNS = ("span_id", "parent_span_id", "start_timestamp", "end_timestamp")
 _POLL_SQL_PATTERN = re.compile(
-    r"SELECT span_id, parent_span_id, end_timestamp FROM records"
+    r"SELECT span_id, parent_span_id, start_timestamp, end_timestamp FROM records"
     r" WHERE trace_id = '(?P<trace_id>[0-9a-f]{32})'"
+    r" ORDER BY start_timestamp, span_id"
 )
 _FETCH_SQL_PATTERN = re.compile(
     r"SELECT \* FROM records WHERE trace_id = '(?P<trace_id>[0-9a-f]{32})'"
+    r" ORDER BY trace_id, start_timestamp, span_id"
 )
 _BATCH_SQL_PATTERN = re.compile(
     r"SELECT \* FROM records WHERE trace_id IN "
     r"\((?P<ids>'[0-9a-f]{32}'(?:, '[0-9a-f]{32}')*)\)"
+    r" ORDER BY trace_id, start_timestamp, span_id"
 )
 _LIST_SQL_PATTERN = re.compile(
     r"SELECT DISTINCT trace_id, start_timestamp, attributes FROM records "
     r"WHERE parent_span_id IS NULL "
     r"AND start_timestamp >= '(?P<since>[^']+)' "
     r"AND start_timestamp <= '(?P<until>[^']+)' "
-    r"ORDER BY start_timestamp"
+    r"ORDER BY start_timestamp, trace_id"
 )
 
 
@@ -164,6 +169,46 @@ def ndjson(rows: list[dict[str, Any]]) -> bytes:
     return b"\n".join(json.dumps(message).encode() for message in messages)
 
 
+class FakeRecordsTable:
+    """Query API fake running the SQL it receives over an in-memory table.
+
+    Like the real API, it returns 100 rows when a request names no limit and
+    never more than its maximum, both without an error.
+    """
+
+    def __init__(self, rows: list[dict[str, Any]], maximum: int = 10_000) -> None:
+        self.row_counts: list[int] = []
+        self._maximum = maximum
+        self._db = sqlite3.connect(":memory:")
+        columns = list(rows[0])
+        self._db.execute(f"CREATE TABLE records ({', '.join(columns)})")
+        self._db.executemany(
+            f"INSERT INTO records VALUES ({', '.join('?' * len(columns))})",
+            [
+                [
+                    json.dumps(value) if isinstance(value, dict) else value
+                    for value in row.values()
+                ]
+                for row in rows
+            ],
+        )
+
+    def respond(self, request: httpx.Request) -> httpx.Response:
+        """Answer one query request in the format its Accept header names."""
+        body = json.loads(request.content)
+        limit = min(body.get("limit", 100), self._maximum)
+        cursor = self._db.execute(f"{body['sql']} LIMIT {limit}")
+        names = [column[0] for column in cursor.description]
+        rows = [dict(zip(names, values, strict=True)) for values in cursor]
+        self.row_counts.append(len(rows))
+        for row in rows:
+            if "attributes" in row:
+                row["attributes"] = json.loads(row["attributes"])
+        if request.headers["accept"].startswith("application/json"):
+            return httpx.Response(200, json={"schema": {"fields": []}, "data": rows})
+        return httpx.Response(200, content=ndjson(rows))
+
+
 class _FakeQueryClient:
     """Query API client fake routing polls to the scripted rows."""
 
@@ -179,7 +224,7 @@ class _FakeQueryClient:
         return None
 
     async def query_json_rows(
-        self, sql: str, *, min_timestamp: datetime
+        self, sql: str, *, min_timestamp: datetime, limit: int
     ) -> dict[str, Any]:
         match = _POLL_SQL_PATTERN.fullmatch(sql)
         assert match is not None, f"unexpected poll query: {sql}"

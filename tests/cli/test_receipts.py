@@ -19,11 +19,12 @@ import json
 import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Literal
+from typing import Any, Literal
 
 import pytest
 from tests.cli.task_diagnostic_fakes import EmptyTaskDiagnostics
 
+from kitaru.api_models.v1.import_preflight import ImportPreflightResponse
 from kitaru.api_models.v1.job import JobKind, JobResponse, JobStatus
 from kitaru.cli import receipts
 from kitaru.cli.output import (
@@ -156,6 +157,83 @@ async def test_wait_uses_finite_defaults_then_consumes_all_tasks(
 
     assert job is terminal
     assert tasks == observed_tasks
+
+
+def _preflight(status: str, **fields: Any) -> ImportPreflightResponse:
+    """Build an import check in the given status."""
+    return ImportPreflightResponse.model_validate(
+        {
+            "created": "2026-12-18T11:52:42Z",
+            "updated": "2026-12-18T11:52:44Z",
+            "id": "6f1d3c1e-58b4-4f7e-9a51-0c3b2f9b7a10",
+            "job_id": "0b6f3a5e-6d1c-4b7a-8f0e-2a9c4d5e6f70",
+            "status": status,
+            "importer_version_id": "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+            "source": {"type": "api", "query": {"since": "2026-12-18T11:30:19Z"}},
+            "params": {},
+            "budget": {},
+            **fields,
+        }
+    )
+
+
+@pytest.mark.parametrize("mode", ["text", "jsonl"])
+async def test_preflight_wait_prints_check_snapshots_only_as_jsonl(
+    mode: Literal["text", "jsonl"],
+) -> None:
+    """Text output leaves out the raw check payload that JSONL streams."""
+    completed = _preflight(
+        "completed",
+        result={"supported": True, "access_check": {"status": "ok"}},
+    )
+
+    async def get_check(requested: uuid.UUID) -> ImportPreflightResponse:
+        return completed
+
+    client = SimpleNamespace(import_preflights=SimpleNamespace(get=get_check))
+    stdout = io.StringIO()
+    token = set_output_context(_output_context(mode, stdout))
+    try:
+        result = await receipts.get_preflight_result(
+            client, _preflight("pending"), (0.01, 5.0)
+        )
+    finally:
+        reset_output_context(token)
+
+    assert result.exit_code == 0
+    if mode == "text":
+        assert stdout.getvalue() == ""
+    else:
+        events = [json.loads(line) for line in stdout.getvalue().splitlines()]
+        assert [event["event"] for event in events] == ["snapshot", "snapshot"]
+
+
+async def test_preflight_wait_reports_a_check_no_worker_claimed() -> None:
+    """Return the server's no-worker failure instead of waiting out the timeout."""
+    reads = 0
+
+    async def get_check(requested: uuid.UUID) -> ImportPreflightResponse:
+        nonlocal reads
+        reads += 1
+        # The server fails an unclaimed check when it is read.
+        return _preflight(
+            "failed",
+            error="No worker picked up the check.",
+            failure_reason="no_worker",
+        )
+
+    client = SimpleNamespace(import_preflights=SimpleNamespace(get=get_check))
+    token = set_output_context(_output_context("text", io.StringIO()))
+    try:
+        result = await receipts.get_preflight_result(
+            client, _preflight("pending"), (0.01, 5.0)
+        )
+    finally:
+        reset_output_context(token)
+
+    assert result.exit_code == 1
+    assert reads == 1
+    assert result.item["failure_reason"] == "no_worker"
 
 
 async def test_wait_enriches_timeout_without_canceling_remote_work(

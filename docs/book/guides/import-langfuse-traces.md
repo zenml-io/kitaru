@@ -81,6 +81,8 @@ Omitting FILE and setting `--since` selects an API import: the worker calls the 
 
 The worker installs the package's `api` extra for an API import, which carries the provider client. A [connection](provider-connections.md) you name with `--connection`, or the provider's default connection, supplies `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANGFUSE_BASE_URL` (or the older `LANGFUSE_HOST` for a self-hosted instance). Without either, the worker's own environment does, and only a worker started with `--selector kitaru/requires-credentials=langfuse` claims the task. Each fetched trace is parsed the same way an uploaded export would be, so the `params` table above, and the dedup rules below, apply the same way.
 
+On Langfuse Cloud, also set `LANGFUSE_PLAN` on the connection to `hobby`, `core`, or `pro` (Pro and Enterprise), for example with `--set LANGFUSE_PLAN=core`. Langfuse Cloud reports its API request limit only once a request exceeds it, so without the plan an import preflight assumes the slowest plan, Hobby, and its durations and suggested window are conservative. With it, the preflight uses that plan's limit. Self-hosted Langfuse has no plan limits and ignores the setting. The import itself does not pace to the plan: it waits out the rate limits Langfuse reports.
+
 ## Dedup: one session per (imported_from, external_id) per agent
 
 Every imported session records `imported_from` (`langfuse`) and an `external_id` combining the selected source identity with the source session ID. This pair is unique per destination agent, so re-importing an overlapping export with the same identity **skips** what's already stored. The stats report it as `skipped`, not as an error. Skipped sessions are not updated with new nodes.

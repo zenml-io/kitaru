@@ -371,7 +371,7 @@ def fake_langsmith(monkeypatch: pytest.MonkeyPatch) -> FakeLangSmith:
 def fake_langsmith_api(monkeypatch: pytest.MonkeyPatch) -> FakeLangSmith:
     """Create a fake LangSmith SDK and route the fetch entrypoint to it."""
     fake = FakeLangSmith()
-    monkeypatch.setattr(api_module, "Client", lambda: fake.client)
+    monkeypatch.setattr(api_module, "RateLimitAwareClient", lambda: fake.client)
     monkeypatch.setattr(
         api_module, "get_tracer_project", lambda: fake.default_project_name
     )

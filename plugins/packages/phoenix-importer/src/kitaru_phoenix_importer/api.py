@@ -31,7 +31,14 @@ from pydantic import ConfigDict
 from kitaru.api_models.v1.imports import ImportQuery
 from kitaru.task.importer import retry_rate_limited, stream_bounded
 
-__all__ = ["fetch", "fetch_spans", "serialize_spans", "wait_for_spans"]
+__all__ = [
+    "TRACES_PER_BATCH",
+    "fetch",
+    "fetch_spans",
+    "get_retry_after",
+    "serialize_spans",
+    "wait_for_spans",
+]
 
 _POLL_INTERVAL = 2.0
 # The SDK pages in batches of at most 100, but limit caps the total returned.
@@ -39,7 +46,7 @@ _POLL_INTERVAL = 2.0
 _SPAN_LIMIT = sys.maxsize
 # get_spans places trace_ids on the query string with no documented cap, so
 # this only bounds request URL size and per-batch result volume.
-_TRACES_PER_BATCH = 25
+TRACES_PER_BATCH = 25
 
 
 def _parse_retry_after(value: str | None) -> float:
@@ -67,7 +74,7 @@ def _parse_retry_after(value: str | None) -> float:
     return max((when - datetime.now(UTC)).total_seconds(), 0.0)
 
 
-def _get_retry_after(exc: Exception) -> float | None:
+def get_retry_after(exc: Exception) -> float | None:
     """Return the Phoenix rate limit wait in seconds, or None otherwise.
 
     Args:
@@ -148,7 +155,7 @@ async def fetch_spans(
             trace_ids=[trace_id],
             limit=_SPAN_LIMIT,
         ),
-        _get_retry_after,
+        get_retry_after,
     )
 
 
@@ -198,7 +205,7 @@ def _span_start_time(span: Any) -> datetime | None:
 async def _list_root_trace_ids(
     client: AsyncClient, project: str, since: datetime, until: datetime
 ) -> list[str]:
-    """List root-span trace ids in a time window, oldest first.
+    """List root-span trace ids in a time window, newest first.
 
     Args:
         client: Phoenix client.
@@ -207,7 +214,8 @@ async def _list_root_trace_ids(
         until: Upper bound of span start time.
 
     Returns:
-        Trace ids ordered by ascending root span start time.
+        Trace ids ordered by descending root span start time, so an import
+        that stops at its session cap keeps the newest sessions.
     """
     # get_spans has no ordering parameter, so sort the root spans here
     # before collecting trace ids.
@@ -220,7 +228,7 @@ async def _list_root_trace_ids(
             end_time=until,
             limit=_SPAN_LIMIT,
         ),
-        _get_retry_after,
+        get_retry_after,
     )
     for span in spans:
         if span.get("parent_id") is not None:
@@ -229,11 +237,13 @@ async def _list_root_trace_ids(
         starts.setdefault(
             trace_id, _span_start_time(span) or datetime.min.replace(tzinfo=UTC)
         )
-    return sorted(starts, key=lambda trace_id: (starts[trace_id], trace_id))
+    return sorted(
+        starts, key=lambda trace_id: (starts[trace_id], trace_id), reverse=True
+    )
 
 
 def _chunk_trace_ids(trace_ids: list[str]) -> list[list[str]]:
-    """Split trace ids into ordered batches of at most _TRACES_PER_BATCH.
+    """Split trace ids into ordered batches of at most TRACES_PER_BATCH.
 
     Args:
         trace_ids: Trace ids in listing order.
@@ -242,8 +252,8 @@ def _chunk_trace_ids(trace_ids: list[str]) -> list[list[str]]:
         Batches in listing order.
     """
     return [
-        trace_ids[index : index + _TRACES_PER_BATCH]
-        for index in range(0, len(trace_ids), _TRACES_PER_BATCH)
+        trace_ids[index : index + TRACES_PER_BATCH]
+        for index in range(0, len(trace_ids), TRACES_PER_BATCH)
     ]
 
 
@@ -267,7 +277,7 @@ async def _fetch_batch_spans(
             trace_ids=batch,
             limit=_SPAN_LIMIT,
         ),
-        _get_retry_after,
+        get_retry_after,
     )
 
 
@@ -296,9 +306,9 @@ async def _fetch_batch_payload(
 
 
 async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
-    """Fetch one parser payload per batch of matching traces, oldest first.
+    """Fetch one parser payload per batch of matching traces, newest first.
 
-    Trace ids are chunked into batches of at most _TRACES_PER_BATCH and each
+    Trace ids are chunked into batches of at most TRACES_PER_BATCH and each
     batch is fetched with a single get_spans call covering every id in the
     batch. Batches are fetched concurrently,
     up to the query's concurrency, and yielded back in listing order, each
@@ -314,7 +324,7 @@ async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
         ValueError: The query is invalid.
 
     Yields:
-        One payload per fetched batch, oldest first, skipping a batch whose
+        One payload per fetched batch, newest first, skipping a batch whose
         traces have no spans.
     """
     parsed = PhoenixImportQuery.model_validate(query)

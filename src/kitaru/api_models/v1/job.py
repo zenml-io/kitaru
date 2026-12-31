@@ -41,6 +41,7 @@ class JobKind(StrEnum):
     EVALUATION = "evaluation"
     REPLAY = "replay"
     ANALYSIS = "analysis"
+    IMPORT_PREFLIGHT = "import_preflight"
 
 
 class JobResponse(OwnedResponseModel):

@@ -1,0 +1,1 @@
+- Fixed Braintrust import preflights estimating seconds for imports that take minutes. Estimates now respect Braintrust's documented limit of 20 BTQL requests a minute, so organizations with a raised limit see estimates that are too high.

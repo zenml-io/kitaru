@@ -20,7 +20,7 @@ from pydantic import BaseModel, SecretStr
 
 from kitaru.api_models.v1.imports import ImportQuery
 from kitaru.api_models.v1.task import TaskStatus
-from kitaru.server.api.bootstrap import OpenAIConnection
+from kitaru.server.api.bootstrap import LangfuseConnection, OpenAIConnection
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.imports import Import
@@ -272,6 +272,28 @@ async def test_analysis_spec_keeps_the_schema_keys_the_connection_sets(
     assert spec.env == {"LANGFUSE_PUBLIC_KEY": "pk"}
     assert spec.secret_env == {"LANGFUSE_SECRET_KEY": "sk"}
     assert spec.unset_env == ["LANGFUSE_BASE_URL"]
+
+
+@pytest.mark.parametrize("plan", ["core", None])
+async def test_langfuse_plan_reaches_the_task_env(
+    services: JobAndTaskServices, plan: str | None
+) -> None:
+    """A connection's Langfuse plan reaches the task, and an unset one is unset."""
+    env = {"LANGFUSE_PUBLIC_KEY": "pk", "LANGFUSE_BASE_URL": "https://cloud"}
+    if plan is not None:
+        env["LANGFUSE_PLAN"] = plan
+    spec = await build_connected_analysis_spec(
+        services, env=env, connection_schema=LangfuseConnection
+    )
+
+    assert spec.env == env
+    assert ("LANGFUSE_PLAN" in spec.unset_env) is (plan is None)
+
+
+def test_langfuse_connection_schema_lists_the_plans() -> None:
+    """Clients read the allowed plans from the connection schema."""
+    plan = LangfuseConnection.model_json_schema()["properties"]["LANGFUSE_PLAN"]
+    assert plan["anyOf"][0]["enum"] == ["hobby", "core", "pro"]
 
 
 async def build_connected_analysis_spec(

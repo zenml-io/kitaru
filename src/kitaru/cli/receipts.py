@@ -21,10 +21,16 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from kitaru.api_models.v1.import_preflight import (
+    CredentialStatus,
+    ImportPreflightResponse,
+    ImportPreflightStatus,
+)
 from kitaru.api_models.v1.job import JobResponse, JobStatus
 from kitaru.api_models.v1.task import TaskKind, TaskResponse, TaskStatus
 from kitaru.cli import jobs
-from kitaru.cli.output import CLIError, CommandResult, emit_event
+from kitaru.cli.output import CLIError, CommandResult, emit_event, get_output_context
+from kitaru.cli.preflight_text import render_preflight
 
 _DEFAULT_WAIT_INTERVAL = 2.0
 _DEFAULT_WAIT_TIMEOUT = 300.0
@@ -471,6 +477,7 @@ async def wait_for_terminal_tasks(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     initial_job: JobResponse | None = None,
+    emit_snapshots: bool = True,
 ) -> tuple[JobResponse, list[TaskResponse]]:
     """Wait for terminal job settlement, then fetch every task.
 
@@ -482,6 +489,7 @@ async def wait_for_terminal_tasks(
         clock: Monotonic clock, injectable for tests.
         sleep: Async sleep function, injectable for tests.
         initial_job: Created job already emitted by the caller, when available.
+        emit_snapshots: Whether to emit an event for each job change.
 
     Raises:
         CLIError: Polling validation or the local wait deadline fails.
@@ -499,6 +507,7 @@ async def wait_for_terminal_tasks(
             clock=clock,
             sleep=sleep,
             initial_job=initial_job,
+            emit_snapshots=emit_snapshots,
         )
     except CLIError as error:
         if error.kind != "timeout":
@@ -574,4 +583,68 @@ def terminal_job_error(
         kind,
         f"Job {job.id} settled as {job.status.value}.",
         details={"receipt": receipt},
+    )
+
+
+_SETTLED_PREFLIGHT_STATUSES = frozenset(
+    {
+        ImportPreflightStatus.COMPLETED,
+        ImportPreflightStatus.FAILED,
+        ImportPreflightStatus.CANCELED,
+    }
+)
+
+
+async def get_preflight_result(
+    client: Any,
+    check: ImportPreflightResponse,
+    wait_settings: tuple[float, float] | None,
+) -> CommandResult:
+    """Return the queued check or wait for its read-only sample.
+
+    Args:
+        client: API client.
+        check: Newly created check.
+        wait_settings: Poll interval and timeout when waiting.
+
+    Returns:
+        Preflight details and exit status.
+    """
+    if wait_settings is None:
+        return CommandResult(item=check.model_dump(mode="json"), event="created")
+    interval, timeout = wait_settings
+    deadline = time.monotonic() + timeout
+    # The rendered result replaces the raw check payload in text output.
+    streams = get_output_context().mode != "text"
+    if streams:
+        emit_event("snapshot", check.model_dump(mode="json"))
+    # Poll the check itself: reading it is what fails a check no worker
+    # claimed, so polling only its job would wait out the whole timeout.
+    while check.status not in _SETTLED_PREFLIGHT_STATUSES:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise CLIError(
+                "timeout",
+                f"Timed out waiting for import check {check.id}; remote work "
+                "continues.",
+                details={
+                    "preflight_id": str(check.id),
+                    "job_id": str(check.job_id),
+                    "last_status": check.status.value,
+                    "remote_continues": True,
+                },
+            )
+        await asyncio.sleep(min(interval, remaining))
+        previous, check = check.status, await client.import_preflights.get(check.id)
+        if streams and check.status != previous:
+            emit_event("snapshot", check.model_dump(mode="json"))
+    ok = (
+        check.result is not None
+        and check.result.access_check.status == CredentialStatus.OK
+    )
+    return CommandResult(
+        item=check.model_dump(mode="json"),
+        event="terminal",
+        exit_code=0 if ok else 1,
+        text=render_preflight(check),
     )
