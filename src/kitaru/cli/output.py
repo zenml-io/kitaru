@@ -16,6 +16,7 @@
 import json
 import traceback as traceback_module
 import unicodedata
+from contextlib import suppress
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
 from types import TracebackType
@@ -138,6 +139,22 @@ class OutputContext:
     stderr: TextIO
     rich: bool
     terminal_width: int | None = None
+    machine: bool = False
+    _last_diagnostic_warnings: tuple[str, ...] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+
+    def consume_diagnostic_warnings(
+        self, warnings: tuple[str, ...]
+    ) -> tuple[str, ...] | None:
+        """Return changed diagnostic warnings to render, or None to skip."""
+        if warnings == self._last_diagnostic_warnings:
+            return None
+        had_warnings = bool(self._last_diagnostic_warnings)
+        self._last_diagnostic_warnings = warnings
+        if not warnings and not had_warnings:
+            return None
+        return warnings
 
 
 _OUTPUT_CONTEXT: ContextVar[OutputContext | None] = ContextVar(
@@ -247,11 +264,44 @@ def emit_result(result: CommandResult) -> int:
     return result.exit_code
 
 
+def _is_interactive_stream(stream: TextIO | None) -> bool:
+    """Return whether a stream is available and attached to a terminal."""
+    if stream is None:
+        return False
+    try:
+        return bool(stream.isatty())
+    except (OSError, ValueError):
+        return False
+
+
+def _emit_diagnostic_text(
+    context: OutputContext, stream: TextIO, item: dict[str, Any]
+) -> None:
+    """Write human-readable worker-coverage updates to one stream."""
+    raw_warnings = item.get("warnings")
+    if not isinstance(raw_warnings, list):
+        return
+    warnings = tuple(
+        _escape_terminal_controls(redact(str(warning)), single_line=True)
+        for warning in raw_warnings
+    )
+    changed = context.consume_diagnostic_warnings(warnings)
+    if changed is None:
+        return
+    for warning in changed:
+        print(f"Warning: {warning}", file=stream, flush=True)
+    if not changed:
+        print("Worker coverage restored.", file=stream, flush=True)
+
+
 def emit_event(event: str, item: Any = None) -> None:
     """Write one append-only lifecycle event for a streaming command.
 
-    Explicit JSON suppresses intermediate events so it can return one final
-    document. Text and JSONL preserve lifecycle order on stdout.
+    Explicit JSON suppresses stdout intermediate events so it can return one
+    final document, forwarding diagnostics warnings to stderr only when stderr
+    is an interactive terminal and ``--machine`` is not set, so piped or
+    machine stderr remains a single JSON error object on failure. Text and
+    JSONL preserve lifecycle order on stdout.
 
     Args:
         event: Stable event name.
@@ -259,6 +309,14 @@ def emit_event(event: str, item: Any = None) -> None:
     """
     context = get_output_context()
     if context.mode == "json":
+        if (
+            event == "diagnostics"
+            and isinstance(item, dict)
+            and not context.machine
+            and _is_interactive_stream(context.stderr)
+        ):
+            with suppress(OSError, ValueError):
+                _emit_diagnostic_text(context, context.stderr, item)
         return
     if context.mode == "jsonl":
         _write_json(
@@ -273,11 +331,7 @@ def emit_event(event: str, item: Any = None) -> None:
         )
         return
     if event == "diagnostics" and isinstance(item, dict):
-        warnings = item.get("warnings", [])
-        for warning in warnings:
-            print(f"Warning: {redact(warning)}", file=context.stdout, flush=True)
-        if not warnings:
-            print("Worker coverage restored.", file=context.stdout, flush=True)
+        _emit_diagnostic_text(context, context.stdout, item)
         return
     suffix = "" if item is None else f": {_display_value(redact_data(item))}"
     print(f"{event}{suffix}", file=context.stdout, flush=True)
@@ -716,12 +770,12 @@ def _display_value(value: Any) -> str:
     return _escape_terminal_controls(str(value))
 
 
-def _escape_terminal_controls(value: str) -> str:
+def _escape_terminal_controls(value: str, *, single_line: bool = False) -> str:
     """Render unsafe terminal control characters as visible escapes."""
+    allowed = () if single_line else ("\n", "\t")
     return "".join(
         character
-        if character in {"\n", "\t"}
-        or not unicodedata.category(character).startswith("C")
+        if character in allowed or not unicodedata.category(character).startswith("C")
         else f"\\u{ord(character):04x}"
         for character in value
     )

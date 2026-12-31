@@ -188,7 +188,7 @@ async def _launch(
             non_interactive = True
         if machine is None and not is_offline(spec.path) and spec.path != ("doctor",):
             machine = read_config().cli.machine_mode
-        machine = bool(machine) or mode != "text" or not sys.stdout.isatty()
+        explicit_machine = bool(machine)
         output_context = OutputContext(
             command=spec.command,
             mode=mode,
@@ -196,7 +196,8 @@ async def _launch(
             traceback=traceback or debug,
             stdout=sys.stdout,
             stderr=sys.stderr,
-            rich=mode == "text" and sys.stdout.isatty() and not machine,
+            rich=mode == "text" and sys.stdout.isatty() and not explicit_machine,
+            machine=explicit_machine,
         )
     except CLIError as error:
         return _emit_early_error(
@@ -268,7 +269,7 @@ def _emit_root_result(
             debug=debug,
             traceback=traceback,
         )
-    machine = machine or mode != "text" or not sys.stdout.isatty()
+    explicit_machine = machine
     context = OutputContext(
         command="kitaru",
         mode=mode,
@@ -276,7 +277,8 @@ def _emit_root_result(
         traceback=traceback or debug,
         stdout=sys.stdout,
         stderr=sys.stderr,
-        rich=mode == "text" and sys.stdout.isatty() and not machine,
+        rich=mode == "text" and sys.stdout.isatty() and not explicit_machine,
+        machine=explicit_machine,
     )
     output_token = set_output_context(context)
     try:
@@ -402,6 +404,7 @@ def _emit_early_error(
         stdout=sys.stdout,
         stderr=sys.stderr,
         rich=(mode == "text" and sys.stderr.isatty() and not machine),
+        machine=machine,
     )
     token = set_output_context(context)
     try:
