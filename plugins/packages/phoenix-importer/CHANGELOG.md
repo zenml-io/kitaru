@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reuse spans from Phoenix time-window queries and fetch a trace again only when a span has no known end time or ends after the window.
+
 ## 0.5.0 - 2026-11-25
 
 - Normalize OpenInference messages and tool calls, preserve message text, and populate prompt, reply, system prompt, and visible reasoning selectors for readable imported model calls.

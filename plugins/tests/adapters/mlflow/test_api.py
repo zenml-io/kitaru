@@ -15,9 +15,11 @@
 
 import copy
 import json
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 import mlflow
@@ -167,6 +169,47 @@ async def test_window_batches_never_split_a_session(
     assert len(weather.inputs["turns"]) == 2
 
 
+@pytest.mark.parametrize("window", [True, False])
+async def test_fetch_overlaps_trace_reads_within_one_batch_in_input_order(
+    monkeypatch: pytest.MonkeyPatch, window: bool
+) -> None:
+    """The first get cannot finish until the second trace has been read."""
+    template = _load_traces()[0]
+    fake = _install(monkeypatch, [_standalone(template, i) for i in range(4)])
+    trace_ids = list(fake.traces)
+    original_get = fake.get_trace
+    second_read = Event()
+
+    def get_trace(trace_id: str) -> Trace:
+        if trace_id == trace_ids[0]:
+            assert second_read.wait(timeout=3), "trace reads ran serially"
+        trace = original_get(trace_id)
+        if trace_id == trace_ids[1]:
+            second_read.set()
+        return trace
+
+    monkeypatch.setattr(fake, "get_trace", get_trace)
+    query = {"since": SINCE.isoformat()} if window else {"trace_ids": trace_ids}
+    [payload] = await collect_payloads(fetch({**query, "concurrency": 2}))
+
+    assert fake.gets[:2] == [trace_ids[1], trace_ids[0]]
+    assert [t["info"]["trace_id"] for t in json.loads(payload)["traces"]] == trace_ids
+
+
+async def test_capped_fetch_stops_before_the_next_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(api_module, "_TRACES_PER_BATCH", 2)
+    template = _load_traces()[0]
+    fake = _install(monkeypatch, [_standalone(template, i) for i in range(4)])
+    trace_ids = list(fake.traces)
+
+    async with aclosing(fetch({"trace_ids": trace_ids, "concurrency": 1})) as payloads:
+        await anext(payloads)
+
+    assert fake.gets == trace_ids[:2]
+
+
 async def test_trace_ids_hold_sessions_and_skip_missing_traces(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -185,7 +228,7 @@ async def test_trace_ids_hold_sessions_and_skip_missing_traces(
     )
 
     assert not fake.searches
-    assert fake.gets == [weather_1, standalone, missing, weather_2]
+    assert sorted(fake.gets) == sorted([weather_1, standalone, missing, weather_2])
     [immediate, held] = _sessions(payloads)
     assert [s.metadata["mlflow.trace_ids"] for s in immediate] == [[standalone]]
     [weather] = held

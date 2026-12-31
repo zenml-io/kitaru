@@ -441,30 +441,31 @@ async def test_fetch_by_time_window_batches_many_single_trace_sessions(
     ] == trace_ids
 
 
-async def test_fetch_refetches_a_batch_per_trace_when_it_fills_the_row_limit(
+async def test_fetch_bisects_a_batch_when_it_fills_the_row_limit(
     fake_logfire: FakeLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fall back to one query per trace when a batch returns as many rows as the cap."""
-    monkeypatch.setattr(api_module, "_ROW_LIMIT", 2)
-    trace_ids = [TRACE_ID_1, TRACE_ID_2]
+    """Retry smaller groups and restore missing rows in listing order."""
+    monkeypatch.setattr(api_module, "_ROW_LIMIT", 4)
+    trace_ids = [TRACE_ID_1, TRACE_ID_2, TRACE_ID_3, TRACE_ID_4, TRACE_ID_5]
     fake_logfire.list_builders = [
         lambda: [
             build_list_row(trace_id, f"2026-07-24T09:0{index}:00Z")
             for index, trace_id in enumerate(trace_ids)
         ]
     ]
-    # Two traces of one row each fill a cap of two, each alone does not.
-    fake_logfire.batch_builders = [rows_for_ids(_standalone_rows)] * 3
+
+    def capped(ids: list[str]) -> list[dict[str, Any]]:
+        return [
+            row for trace_id in reversed(ids) for row in _standalone_rows(trace_id)
+        ][:4]
+
+    fake_logfire.batch_builders = [capped] * 3
 
     payloads = await collect_payloads(
         fetch({"since": "2026-07-24T09:00:00Z", "until": "2026-07-24T10:00:00Z"})
     )
 
-    assert fake_logfire.requested_batches == [
-        [TRACE_ID_1, TRACE_ID_2],
-        [TRACE_ID_1],
-        [TRACE_ID_2],
-    ]
+    assert fake_logfire.requested_batches == [trace_ids, trace_ids[:2], trace_ids[2:]]
     assert len(payloads) == 1
     sessions = [
         session

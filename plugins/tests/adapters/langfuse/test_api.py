@@ -773,21 +773,59 @@ async def test_real_sdk_http_transport_deserializes_rich_trace_into_parser(
     assert session.metadata["langfuse.releases"] == ["v5"]
 
 
+async def test_short_custom_metadata_needs_only_one_read(fake_langfuse):
+    row = build_observation_v2("root", "trace", metadata={"region": "eu"})
+    fake_langfuse.observations = [row]
+
+    trace = await fetch_trace("trace")
+
+    assert trace.observations == [row]
+    assert len(fake_langfuse.observation_calls) == 1
+
+
 async def test_custom_metadata_is_expanded_before_parser_join(fake_langfuse):
-    row = build_observation_v2(
-        "root", "trace", metadata={"conversation_key": "truncated"}
+    attributes = {"model": "z" * 300}
+    root = build_observation_v2(
+        "root",
+        "trace",
+        input="question",
+        metadata={"conversation_key": "x" * 200, "attributes": attributes},
     )
-    full = row.model_copy(update={"metadata": {"conversation_key": "x" * 300}})
+    child = build_observation_v2(
+        "child",
+        "trace",
+        parent_id="root",
+        output="answer",
+        metadata={"note": "y" * 200},
+    )
+    expanded_root = build_observation_v2(
+        "root", "trace", metadata={"conversation_key": "x" * 300}
+    )
+    expanded_child = build_observation_v2(
+        "child", "trace", parent_id="root", metadata={"note": "y" * 300}
+    )
+    # A new observation appeared between the I/O read and the metadata read.
+    extra = build_observation_v2("another", "trace", parent_id="root")
     fake_langfuse.observation_pages["trace"] = [
-        build_observations_page([row]),
-        build_observations_page([full]),
+        build_observations_page([child], cursor="root"),
+        build_observations_page([root]),
+        build_observations_page([extra, expanded_root], cursor="child"),
+        build_observations_page([expanded_child]),
     ]
     trace = await fetch_trace("trace")
-    assert trace.observations[0].metadata == {"conversation_key": "x" * 300}
-    assert (
-        fake_langfuse.observation_calls[1]["expand_metadata"]
-        == "attributes,conversation_key,resourceAttributes"
-    )
+    calls = fake_langfuse.observation_calls
+    assert [call["cursor"] for call in calls] == [None, "root", None, "child"]
+    assert all("io" in call["fields"].split(",") for call in calls[:2])
+    assert all(call["fields"] == "core,metadata" for call in calls[2:])
+    assert calls[-1]["expand_metadata"] == "conversation_key,note"
+    fetched_child, fetched_root = trace.observations
+    assert fetched_root.metadata == {
+        "conversation_key": "x" * 300,
+        "attributes": attributes,
+    }
+    assert fetched_child.metadata == {"note": "y" * 300}
+    assert fetched_root.input == "question"
+    assert fetched_child.output == "answer"
     [session] = list(
         parse(
             api_module.serialize_trace(trace), {"join_on": "metadata.conversation_key"}
@@ -795,6 +833,19 @@ async def test_custom_metadata_is_expanded_before_parser_join(fake_langfuse):
     )
     assert isinstance(session, ImportedSession)
     assert session.metadata["langfuse.session_id"] == "x" * 300
+
+
+async def test_missing_expanded_join_key_fails_instead_of_importing_a_truncated_id(
+    fake_langfuse,
+):
+    root = build_observation_v2("root", "trace", metadata={"join": "x" * 200})
+    fake_langfuse.observation_pages["trace"] = [
+        build_observations_page([root]),
+        build_observations_page([root.model_copy(update={"metadata": {}})]),
+    ]
+
+    with pytest.raises(SessionImportError, match="metadata expansion"):
+        await collect_payloads(fetch({"trace_ids": ["trace"]}))
 
 
 @pytest.mark.parametrize(

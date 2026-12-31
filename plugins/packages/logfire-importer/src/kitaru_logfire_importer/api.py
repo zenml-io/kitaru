@@ -337,7 +337,7 @@ async def _fetch_batch(
     min_timestamp: datetime,
     client: httpx.AsyncClient,
 ) -> list[tuple[str, list[dict[str, Any]]]]:
-    """Fetch every row of a batch of traces in one records query.
+    """Fetch trace rows, splitting multi-trace queries that reach the row limit.
 
     Args:
         trace_ids: Trace ids to fetch, in listing order.
@@ -360,13 +360,14 @@ async def _fetch_batch(
         },
     )
     rows = _rows_from_ndjson(content)
-    # A full page means the cap cut rows off, so the batch is refetched one
-    # trace at a time where each trace gets the whole limit to itself.
+    # A full page may be truncated. Keep both halves in the same concurrency
+    # slot and combine them before releasing any part of a session.
     if len(rows) >= _ROW_LIMIT and len(trace_ids) > 1:
-        traces: list[tuple[str, list[dict[str, Any]]]] = []
-        for trace_id in trace_ids:
-            traces.extend(await _fetch_batch([trace_id], min_timestamp, client))
-        return traces
+        del content, rows
+        midpoint = len(trace_ids) // 2
+        left = await _fetch_batch(trace_ids[:midpoint], min_timestamp, client)
+        right = await _fetch_batch(trace_ids[midpoint:], min_timestamp, client)
+        return left + right
     grouped: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         grouped.setdefault(str(row.get("trace_id")), []).append(row)
@@ -399,10 +400,11 @@ async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
     every other trace sharing that key. A trace without a session key is
     yielded as soon as its chunk completes.
 
-    Batches and chunks are fetched concurrently, up to the query's
-    concurrency, and yielded in submission order. A request that hits the
-    Logfire rate limit waits out the reported delay and retries instead of
-    failing the fetch.
+    Queries that reach the row limit are retried in smaller groups until
+    they fit or only a single trace remains. Batches and chunks are fetched
+    concurrently, up to the query's concurrency, and yielded in submission
+    order. A request that hits the Logfire rate limit waits out the
+    reported delay and retries instead of failing the fetch.
 
     Args:
         query: Fetch query. `trace_ids` fetches exactly those traces in
