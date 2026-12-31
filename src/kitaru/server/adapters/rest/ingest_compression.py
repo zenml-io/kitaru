@@ -80,10 +80,12 @@ class IngestCompressionMiddleware:
             )
             return
 
-        length = headers.get("content-length")
+        length = headers.get("content-length", "0")
         too_large = JSONResponse({"detail": "Gzip upload exceeds the size limit."}, 413)
         try:
-            if length is not None and int(length) > MAX_GZIP_BYTES:
+            if not length.isdecimal():
+                raise ValueError
+            if int(length) > MAX_GZIP_BYTES:
                 await too_large(scope, receive, send)
                 return
         except ValueError:

@@ -171,7 +171,12 @@ async def test_content_codings_are_scoped_to_trace_writes() -> None:
         assert unrelated.status_code == 404
 
 
-async def test_declared_oversize_is_denied_before_reading() -> None:
+@pytest.mark.parametrize(
+    "length, expected", [("-1", 400), ("invalid", 400), (str(8 * 1024**2 + 1), 413)]
+)
+async def test_invalid_length_is_denied_before_reading(
+    length: str, expected: int
+) -> None:
     async def unreadable() -> AsyncIterator[bytes]:
         raise AssertionError("should reject without reading")
         yield b""
@@ -182,10 +187,10 @@ async def test_declared_oversize_is_denied_before_reading() -> None:
     ) as client:
         response = await client.post(
             _INGEST,
-            headers={**_HEADERS, "Content-Length": str(8 * 1024**2 + 1)},
+            headers={**_HEADERS, "Content-Length": length},
             content=unreadable(),
         )
-        assert response.status_code == 413
+        assert response.status_code == expected
 
 
 async def test_disconnected_upload_does_not_raise_through_the_middleware() -> None:
