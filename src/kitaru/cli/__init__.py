@@ -15,9 +15,24 @@
 
 import sys
 from collections.abc import Sequence
+from importlib.util import find_spec
 
 _EXTRA_MODULES = {"cyclopts", "rich", "yaml", "packaging"}
 _EXTRA_HINT = "Install the Kitaru CLI with `pip install 'kitaru[cli]'`."
+
+
+def package_version() -> str:
+    """Return the installed Kitaru distribution version.
+
+    Returns:
+        Installed version or ``unknown`` in an unpackaged source tree.
+    """
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version("kitaru")
+    except PackageNotFoundError:
+        return "unknown"
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -29,11 +44,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     Returns:
         Process exit code.
     """
-    try:
-        from kitaru.cli.app import main as run
-    except ModuleNotFoundError as error:
-        if error.name not in _EXTRA_MODULES:
-            raise
-        print(_EXTRA_HINT, file=sys.stderr)
-        return 2
-    return run(argv)
+    # A missing extra can otherwise surface as a command import error in Cyclopts.
+    if all(find_spec(name) is not None for name in _EXTRA_MODULES):
+        try:
+            from kitaru.cli.app import main as run
+        except ModuleNotFoundError as error:
+            if error.name not in _EXTRA_MODULES:
+                raise
+        else:
+            return run(argv)
+    print(_EXTRA_HINT, file=sys.stderr)
+    return 2

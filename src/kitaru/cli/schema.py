@@ -111,6 +111,16 @@ def register_spec(spec: CommandSpec) -> None:
     _COMMANDS[spec.path] = spec
 
 
+def _load_commands(path: tuple[str, ...]) -> None:
+    """Resolve the same lazy group as Cyclopts for offline and error lookups."""
+    if path and path[0] in GROUP_DESCRIPTIONS:
+        from kitaru.cli.command_registry import app
+
+        _ = app[path[0]]
+    else:
+        from kitaru.cli import root_commands  # noqa: F401
+
+
 def get_spec(path: tuple[str, ...]) -> CommandSpec | None:
     """Return metadata for an exact leaf command.
 
@@ -120,11 +130,13 @@ def get_spec(path: tuple[str, ...]) -> CommandSpec | None:
     Returns:
         Registered metadata, when present.
     """
+    _load_commands(path)
     return _COMMANDS.get(path)
 
 
 def is_command_group(path: tuple[str, ...]) -> bool:
     """Return whether a path is a registered command-group prefix."""
+    _load_commands(path)
     return any(
         len(command_path) > len(path) and command_path[: len(path)] == path
         for command_path in _COMMANDS
@@ -143,32 +155,33 @@ def describe_schema(path: tuple[str, ...] = ()) -> list[dict[str, Any]]:
     Returns:
         Top-level summaries or full descriptions for a subtree.
     """
+    _load_commands(path)
+    if not path:
+        roots = dict(GROUP_DESCRIPTIONS)
+        roots.update(
+            (spec.path[0], spec.description)
+            for spec in _COMMANDS.values()
+            if len(spec.path) == 1
+        )
+        return [
+            {
+                "name": name,
+                "path": [name],
+                "description": description,
+                "has_children": name in GROUP_DESCRIPTIONS,
+            }
+            for name, description in sorted(roots.items())
+        ]
     matching = [
         spec
         for command_path, spec in sorted(_COMMANDS.items())
         if command_path[: len(path)] == path
     ]
-    if path and not matching:
+    if not matching:
         raise CLIError(
             "invalid_arguments",
             f"Unknown command path: {' '.join(path)}.",
         )
-    if not path:
-        roots: dict[str, dict[str, Any]] = {}
-        for spec in matching:
-            name = spec.path[0]
-            entry = roots.setdefault(
-                name,
-                {
-                    "name": name,
-                    "path": [name],
-                    "description": GROUP_DESCRIPTIONS.get(name, spec.description),
-                    "has_children": len(spec.path) > 1,
-                },
-            )
-            if len(spec.path) == 1:
-                entry["description"] = spec.description
-        return list(roots.values())
     return [_describe_command(spec) for spec in matching]
 
 

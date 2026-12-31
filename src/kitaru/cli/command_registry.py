@@ -14,12 +14,13 @@
 """Cyclopts applications and the metadata registry shared by every command."""
 
 import inspect
-from collections.abc import Callable
+from collections import UserDict
+from collections.abc import Callable, Iterator
 from typing import Annotated, Any, TypeVar, get_args, get_origin
 
 from cyclopts import App, Parameter
 
-from kitaru.cli import diagnostics
+from kitaru.cli import package_version
 from kitaru.cli.schema import (
     GROUP_DESCRIPTIONS,
     CommandSpec,
@@ -33,30 +34,45 @@ F = TypeVar("F", bound=Callable[..., Any])
 app = App(
     name="kitaru",
     help="Connect to, inspect, and configure Kitaru.",
-    version=diagnostics.package_version,
+    version=package_version,
     result_action="return_value",
     print_error=False,
     help_on_error=False,
     default_parameter=Parameter(negative=False),
 )
-config_app = App(
-    name="config",
-    help=GROUP_DESCRIPTIONS["config"],
-    default_parameter=Parameter(negative=False),
-)
-agent_app = App(
-    name="agent",
-    help=GROUP_DESCRIPTIONS["agent"],
-    default_parameter=Parameter(negative=False),
-)
+
+
+def _register_group(name: str, module: str) -> App:
+    """Expose a group in root help and load its decorators on first use."""
+    description = GROUP_DESCRIPTIONS[name]
+    app.command(f"kitaru.cli.{module}:{name}_app", name=name, help=description)
+    return App(name=name, help=description, default_parameter=Parameter(negative=False))
+
+
+# Cyclopts also uses registration order for its unknown-command suggestions.
+config_app = _register_group("config", "root_commands")
+agent_app = _register_group("agent", "agent_commands")
+analyzer_app = _register_group("analyzer", "plugin_commands")
+annotation_app = _register_group("annotation", "investigation_commands")
+cohort_app = _register_group("cohort", "cohort_commands")
+connection_app = _register_group("connection", "connection_commands")
+experiment_app = _register_group("experiment", "experiment_commands")
+import_app = _register_group("import", "session_commands")
+importer_app = _register_group("importer", "plugin_commands")
+insight_app = _register_group("insight", "investigation_commands")
+investigation_app = _register_group("investigation", "investigation_commands")
+evaluator_app = _register_group("evaluator", "plugin_commands")
+session_app = _register_group("session", "session_commands")
+evaluation_app = _register_group("evaluation", "session_commands")
+worker_app = _register_group("worker", "worker_commands")
+job_app = _register_group("job", "worker_commands")
+replay_app = _register_group("replay", "experiment_commands")
+local_app = _register_group("local", "root_commands")
+workspace_app = _register_group("workspace", "workspace_commands")
+
 agent_version_app = App(
     name="version",
     help="Register, inspect, and update agent versions.",
-    default_parameter=Parameter(negative=False),
-)
-cohort_app = App(
-    name="cohort",
-    help=GROUP_DESCRIPTIONS["cohort"],
     default_parameter=Parameter(negative=False),
 )
 cohort_version_app = App(
@@ -64,34 +80,9 @@ cohort_version_app = App(
     help="Create and manage immutable cohort membership versions.",
     default_parameter=Parameter(negative=False),
 )
-connection_app = App(
-    name="connection",
-    help=GROUP_DESCRIPTIONS["connection"],
-    default_parameter=Parameter(negative=False),
-)
-annotation_app = App(
-    name="annotation",
-    help=GROUP_DESCRIPTIONS["annotation"],
-    default_parameter=Parameter(negative=False),
-)
-insight_app = App(
-    name="insight",
-    help=GROUP_DESCRIPTIONS["insight"],
-    default_parameter=Parameter(negative=False),
-)
-investigation_app = App(
-    name="investigation",
-    help=GROUP_DESCRIPTIONS["investigation"],
-    default_parameter=Parameter(negative=False),
-)
 investigation_session_app = App(
     name="session",
     help="List and settle sessions linked to an investigation.",
-    default_parameter=Parameter(negative=False),
-)
-experiment_app = App(
-    name="experiment",
-    help=GROUP_DESCRIPTIONS["experiment"],
     default_parameter=Parameter(negative=False),
 )
 experiment_run_app = App(
@@ -99,24 +90,9 @@ experiment_run_app = App(
     help="Start, inspect, watch, cancel, and delete experiment runs.",
     default_parameter=Parameter(negative=False),
 )
-import_app = App(
-    name="import",
-    help=GROUP_DESCRIPTIONS["import"],
-    default_parameter=Parameter(negative=False),
-)
-importer_app = App(
-    name="importer",
-    help=GROUP_DESCRIPTIONS["importer"],
-    default_parameter=Parameter(negative=False),
-)
 importer_version_app = App(
     name="version",
     help="Register and inspect importer versions.",
-    default_parameter=Parameter(negative=False),
-)
-evaluator_app = App(
-    name="evaluator",
-    help=GROUP_DESCRIPTIONS["evaluator"],
     default_parameter=Parameter(negative=False),
 )
 evaluator_version_app = App(
@@ -124,49 +100,9 @@ evaluator_version_app = App(
     help="Register and inspect evaluator versions.",
     default_parameter=Parameter(negative=False),
 )
-analyzer_app = App(
-    name="analyzer",
-    help=GROUP_DESCRIPTIONS["analyzer"],
-    default_parameter=Parameter(negative=False),
-)
 analyzer_version_app = App(
     name="version",
     help="Register and inspect analyzer versions.",
-    default_parameter=Parameter(negative=False),
-)
-session_app = App(
-    name="session",
-    help=GROUP_DESCRIPTIONS["session"],
-    default_parameter=Parameter(negative=False),
-)
-evaluation_app = App(
-    name="evaluation",
-    help=GROUP_DESCRIPTIONS["evaluation"],
-    default_parameter=Parameter(negative=False),
-)
-worker_app = App(
-    name="worker",
-    help=GROUP_DESCRIPTIONS["worker"],
-    default_parameter=Parameter(negative=False),
-)
-job_app = App(
-    name="job",
-    help=GROUP_DESCRIPTIONS["job"],
-    default_parameter=Parameter(negative=False),
-)
-replay_app = App(
-    name="replay",
-    help=GROUP_DESCRIPTIONS["replay"],
-    default_parameter=Parameter(negative=False),
-)
-local_app = App(
-    name="local",
-    help=GROUP_DESCRIPTIONS["local"],
-    default_parameter=Parameter(negative=False),
-)
-workspace_app = App(
-    name="workspace",
-    help=GROUP_DESCRIPTIONS["workspace"],
     default_parameter=Parameter(negative=False),
 )
 agent_app.command(agent_version_app, name="version")
@@ -176,27 +112,27 @@ experiment_app.command(experiment_run_app, name="run")
 importer_app.command(importer_version_app, name="version")
 evaluator_app.command(evaluator_version_app, name="version")
 analyzer_app.command(analyzer_version_app, name="version")
-app.command(config_app, name="config")
-app.command(agent_app, name="agent")
-app.command(analyzer_app, name="analyzer")
-app.command(annotation_app, name="annotation")
-app.command(cohort_app, name="cohort")
-app.command(connection_app, name="connection")
-app.command(experiment_app, name="experiment")
-app.command(import_app, name="import")
-app.command(importer_app, name="importer")
-app.command(insight_app, name="insight")
-app.command(investigation_app, name="investigation")
-app.command(evaluator_app, name="evaluator")
-app.command(session_app, name="session")
-app.command(evaluation_app, name="evaluation")
-app.command(worker_app, name="worker")
-app.command(job_app, name="job")
-app.command(replay_app, name="replay")
-app.command(local_app, name="local")
-app.command(workspace_app, name="workspace")
 
-FUNCTION_SPECS: dict[Callable[..., Any], CommandSpec] = {}
+
+class _FunctionSpecs(UserDict[Callable[..., Any], CommandSpec]):
+    """Look up individual handlers cheaply but enumerate the entire CLI."""
+
+    def _load_all_groups(self) -> None:
+        for name in GROUP_DESCRIPTIONS:
+            _ = app[name]
+
+    def __iter__(self) -> Iterator[Callable[..., Any]]:
+        """Iterate over handlers in all groups."""
+        self._load_all_groups()
+        return super().__iter__()
+
+    def __len__(self) -> int:
+        """Count handlers in all groups."""
+        self._load_all_groups()
+        return super().__len__()
+
+
+FUNCTION_SPECS = _FunctionSpecs()
 
 
 GLOBAL_PARAMETERS = (

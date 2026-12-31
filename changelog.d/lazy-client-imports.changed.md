@@ -1,0 +1,1 @@
+- Reduced CLI and Python SDK startup time by loading command groups and API resources on first use.

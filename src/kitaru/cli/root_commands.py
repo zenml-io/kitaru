@@ -17,9 +17,7 @@ from typing import Annotated
 
 from cyclopts import Parameter
 
-from kitaru.cli import auth as auth_commands
-from kitaru.cli import diagnostics, local_runtime
-from kitaru.cli import setup as setup_commands
+from kitaru.cli import package_version
 from kitaru.cli.command_registry import (
     app,
     build_spec,
@@ -28,7 +26,6 @@ from kitaru.cli.command_registry import (
     register_command,
 )
 from kitaru.cli.config import CONFIG_KEYS, read_config, write_config
-from kitaru.cli.install_report import report_install
 from kitaru.cli.invocation_context import get_invocation
 from kitaru.cli.output import CLIError, CommandResult, emit_event, get_output_context
 from kitaru.cli.schema import ParameterSpec, describe_schema
@@ -131,6 +128,8 @@ async def login(
     refresh: bool = False,
 ) -> CommandResult:
     """Authenticate with managed cloud or a server and store its credential."""
+    from kitaru.cli import auth as auth_commands
+
     invocation = get_invocation()
     chosen_server = server or invocation.server
     if chosen_server and not local:
@@ -149,7 +148,7 @@ async def login(
         non_interactive=invocation.non_interactive,
         no_browser=invocation.no_browser,
         stdin=invocation.stdin,
-        package_version=diagnostics.package_version(),
+        package_version=package_version(),
     )
 
 
@@ -193,6 +192,8 @@ async def logout(
     ] = False,
 ) -> CommandResult:
     """Remove one or all credentials from the local credential store."""
+    from kitaru.cli import auth as auth_commands
+
     invocation = get_invocation()
     if all:
         if server or invocation.server:
@@ -248,6 +249,8 @@ async def local_logs(
     follow: bool = False,
 ) -> CommandResult:
     """Read or follow logs from the local container deployment."""
+    from kitaru.cli import local_runtime
+
     if follow and get_output_context().mode == "json":
         raise CLIError(
             "invalid_arguments",
@@ -287,6 +290,8 @@ async def local_logs(
 )
 async def status() -> CommandResult:
     """Show the selected server's quick operational status."""
+    from kitaru.cli import diagnostics
+
     invocation = get_invocation()
     return await diagnostics.status(
         target=invocation.resolve_target(),
@@ -311,6 +316,8 @@ async def status() -> CommandResult:
 )
 async def info() -> CommandResult:
     """Show local package, Python, platform, and remote server details."""
+    from kitaru.cli import diagnostics
+
     invocation = get_invocation()
     return await diagnostics.info(
         target=invocation.resolve_target(),
@@ -336,6 +343,8 @@ async def info() -> CommandResult:
 )
 async def doctor() -> CommandResult:
     """Run every diagnostic and report failures in a fixed order."""
+    from kitaru.cli import diagnostics
+
     invocation = get_invocation()
     return await diagnostics.doctor(
         credential_store=invocation.credential_store,
@@ -388,6 +397,9 @@ async def setup(
     no_mcp: Annotated[bool, Parameter(name="--no-mcp")] = False,
 ) -> CommandResult:
     """Wire skills and the MCP server into installed coding agents."""
+    from kitaru.cli import setup as setup_commands
+    from kitaru.cli.install_report import report_install
+
     invocation = get_invocation()
     result = await setup_commands.setup(
         server=invocation.server,
@@ -409,7 +421,7 @@ async def setup(
 )
 def version() -> CommandResult:
     """Show the installed package version without local or network access."""
-    return CommandResult(item={"version": diagnostics.package_version()})
+    return CommandResult(item={"version": package_version()})
 
 
 @register_command(

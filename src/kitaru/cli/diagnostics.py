@@ -14,7 +14,6 @@
 """Connection status, system information, and independent health checks."""
 
 import asyncio
-import importlib.metadata
 import importlib.util
 import json
 import os
@@ -31,6 +30,7 @@ from packaging.version import InvalidVersion, Version
 from pydantic import ValidationError
 
 from kitaru.api_models.v1.info import AuthScheme, ServerInfoResponse
+from kitaru.cli import package_version
 from kitaru.cli.config import (
     ResolvedCredential,
     ResolvedTarget,
@@ -60,18 +60,6 @@ from kitaru.client.exceptions import APIError, NotFoundError
 # Worker tasks install freshly released Kitaru plugins under a project's
 # exclude-newer cutoff with --exclude-newer-package, which uv added in 0.8.4.
 _MIN_UV_VERSION = Version("0.8.4")
-
-
-def package_version() -> str:
-    """Return the installed Kitaru distribution version.
-
-    Returns:
-        Installed version or ``unknown`` in an unpackaged source tree.
-    """
-    try:
-        return importlib.metadata.version("kitaru")
-    except importlib.metadata.PackageNotFoundError:
-        return "unknown"
 
 
 async def get_server_info(

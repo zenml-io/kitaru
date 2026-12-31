@@ -20,9 +20,9 @@ from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import ValidationError
 
+from kitaru import client
 from kitaru.analytics.source import AnalyticsSource
 from kitaru.cli.output import CLIError
-from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.config import (
     ClientConfig,
     get_config_path,
@@ -162,10 +162,10 @@ def build_api_client(
     *,
     retries: int = 3,
     pool_size: int = 20,
-) -> KitaruAPIClient:
+) -> "client.KitaruAPIClient":
     """Build one SDK client from resolved credential provenance."""
     if credential.source == "environment":
-        return KitaruAPIClient(
+        return client.KitaruAPIClient(
             base_url=server_url,
             api_key=credential.api_key,
             timeout=timeout,
@@ -174,7 +174,7 @@ def build_api_client(
             analytics_source=AnalyticsSource.CLI,
         )
     if credential.source == "stored":
-        return KitaruAPIClient(
+        return client.KitaruAPIClient(
             base_url=server_url,
             credential_store=credential_store,
             timeout=timeout,
@@ -182,7 +182,7 @@ def build_api_client(
             pool_size=pool_size,
             analytics_source=AnalyticsSource.CLI,
         )
-    return KitaruAPIClient(
+    return client.KitaruAPIClient(
         base_url=server_url,
         timeout=timeout,
         retries=retries,

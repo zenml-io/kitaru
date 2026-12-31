@@ -20,27 +20,13 @@ import shlex
 import sys
 from collections.abc import Callable, Sequence
 from contextlib import suppress
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
-import httpx
 from cyclopts import Parameter
 from cyclopts.exceptions import CycloptsError, UnusedCliTokensError
 from pydantic import ValidationError as PydanticValidationError
 
-# Importing each command module runs its decorators, which register the
-# commands on `app`.
-from kitaru.cli import (  # noqa: F401
-    agent_commands,
-    cohort_commands,
-    connection_commands,
-    experiment_commands,
-    investigation_commands,
-    plugin_commands,
-    root_commands,
-    session_commands,
-    worker_commands,
-    workspace_commands,
-)
+from kitaru.cli import root_commands  # noqa: F401
 from kitaru.cli.command_registry import FUNCTION_SPECS, app
 from kitaru.cli.config import read_config
 from kitaru.cli.invocation_context import INVOCATION, Invocation
@@ -62,13 +48,9 @@ from kitaru.cli.skill_discovery import (
     SKILLS_URL,
     get_kitaru_skill_status,
 )
-from kitaru.client.control_plane import ControlPlaneLoginError
-from kitaru.client.device_grant import DeviceLoginError
-from kitaru.client.exceptions import (
-    APIError,
-    InvalidServerResponseError,
-    parse_mastra_replay_refusal,
-)
+
+if TYPE_CHECKING:
+    import httpx
 
 FEEDBACK_HINT = (
     "Retry once. If it keeps failing, this may be a Kitaru bug: run "
@@ -429,6 +411,17 @@ def _convert_error(
         return CLIError("invalid_arguments", f"Invalid {location}: {message}.")
     if isinstance(exception, CycloptsError):
         return CLIError("invalid_arguments", str(exception))
+
+    import httpx
+
+    from kitaru.client.control_plane import ControlPlaneLoginError
+    from kitaru.client.device_grant import DeviceLoginError
+    from kitaru.client.exceptions import (
+        APIError,
+        InvalidServerResponseError,
+        parse_mastra_replay_refusal,
+    )
+
     if isinstance(exception, (DeviceLoginError, ControlPlaneLoginError)):
         return CLIError("authentication_failed", str(exception))
     if isinstance(exception, InvalidServerResponseError):
@@ -500,10 +493,12 @@ def _convert_error(
 
 
 def _get_transport_server_url(
-    exception: httpx.TransportError,
+    exception: "httpx.TransportError",
     selected_server_url: str | None = None,
 ) -> str | None:
     """Return the selected server or a secret-safe failed request origin."""
+    import httpx
+
     try:
         request_url = exception.request.url
     except RuntimeError:

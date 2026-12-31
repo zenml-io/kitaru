@@ -21,8 +21,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal, TypedDict
 
-import yaml
-
 INSTALL_COMMAND = "kitaru setup"
 SKILLS_URL = "https://github.com/zenml-io/kitaru-skills"
 
@@ -209,6 +207,9 @@ def _get_skill_name(path: Path) -> str | None:
         )
     except StopIteration:
         return None
+
+    import yaml
+
     try:
         metadata = yaml.safe_load("\n".join(lines[1:closing_line]))
     except (yaml.YAMLError, RecursionError):
