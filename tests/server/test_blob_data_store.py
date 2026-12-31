@@ -13,16 +13,18 @@
 #  permissions and limitations under the License.
 """Contract tests for blob data stores."""
 
+import hashlib
 import uuid
 from collections.abc import AsyncGenerator, Iterator
 from typing import Any
+from unittest.mock import patch
 
 import boto3
 import pytest
 from moto.server import ThreadedMotoServer
 from pydantic import SecretStr
 
-from conftest import pg_session, postgres_available
+from conftest import db_settings, lifespan_client, pg_session, postgres_available
 from kitaru.server.adapters.db.blob_data_store import DatabaseBlobDataStore
 from kitaru.server.application.interfaces.blob_data_store import BlobDataStore
 from kitaru.server.blob_storage_settings import S3BlobStorageSettings
@@ -33,6 +35,7 @@ from kitaru_test_support import FakeBlobDataStore
 @pytest.fixture(scope="module")
 def s3_endpoint() -> Iterator[str]:
     """Run an in-process moto S3 server and yield its endpoint URL."""
+    pytest.importorskip("obstore")
     server = ThreadedMotoServer(ip_address="127.0.0.1", port=0, verbose=False)
     server.start()
     host, port = server.get_host_and_port()
@@ -58,33 +61,38 @@ def _create_s3_client(endpoint: str) -> Any:
     )
 
 
-def _create_s3_store(
+def _create_s3_settings(
     endpoint: str, monkeypatch: pytest.MonkeyPatch
-) -> tuple[BlobDataStore, str]:
-    """Create a fresh bucket on the moto server and a store over it.
+) -> S3BlobStorageSettings:
+    """Create a fresh bucket on the moto server.
 
     Args:
         endpoint: Moto server endpoint URL.
         monkeypatch: Pytest monkeypatch fixture.
 
     Returns:
-        The store and the name of its bucket.
+        Settings for the new bucket.
     """
-    pytest.importorskip("obstore")
-    from kitaru.server.adapters.blobstore.s3 import S3BlobDataStore
-
     # obstore rejects plain-HTTP endpoints unless this is set.
     monkeypatch.setenv("AWS_ALLOW_HTTP", "true")
     bucket = f"kitaru-{uuid.uuid4().hex}"
     _create_s3_client(endpoint).create_bucket(Bucket=bucket)
-    settings = S3BlobStorageSettings(
+    return S3BlobStorageSettings(
         bucket=bucket,
         region="us-east-1",
         endpoint_url=endpoint,
         access_key_id="test",
         secret_access_key=SecretStr("test"),
     )
-    return S3BlobDataStore(settings), bucket
+
+
+def _create_s3_store(
+    endpoint: str, monkeypatch: pytest.MonkeyPatch
+) -> tuple[BlobDataStore, str]:
+    from kitaru.server.adapters.blobstore.s3 import S3BlobDataStore
+
+    settings = _create_s3_settings(endpoint, monkeypatch)
+    return S3BlobDataStore(settings), settings.bucket
 
 
 @pytest.fixture(params=["fake", "postgres", "s3"])
@@ -181,3 +189,115 @@ async def test_s3_stores_objects_under_prefix(
     await store.put("a" * 64, b"content")
     listed = _create_s3_client(s3_endpoint).list_objects_v2(Bucket=bucket)
     assert [obj["Key"] for obj in listed["Contents"]] == [f"blobs/{'a' * 64}"]
+
+
+async def test_s3_get_many_fetches_distinct_hashes_once(
+    s3_endpoint: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fetch each object once and reuse the bytes across single and batch reads."""
+    import obstore
+
+    store, _ = _create_s3_store(s3_endpoint, monkeypatch)
+    first = hashlib.sha256(b"first").hexdigest()
+    second = hashlib.sha256(b"second").hexdigest()
+    await store.put_many({first: b"first", second: b"second"})
+    with patch.object(obstore, "get_async", wraps=obstore.get_async) as get:
+        result = await store.get_many([second, first, second, first])
+        assert list(result.items()) == [(second, b"second"), (first, b"first")]
+        assert get.call_count == 2
+        assert await store.get(first) == b"first"
+        assert await store.get_many([second, first]) == result
+        assert get.call_count == 2
+    other, _ = _create_s3_store(s3_endpoint, monkeypatch)
+    with pytest.raises(BlobContentNotFound):
+        await other.get(first)
+
+
+@pytest.mark.parametrize(("byte_limit", "entry_limit"), [(3, 10), (10, 2)])
+async def test_s3_cache_evicts_least_recently_used_content(
+    s3_endpoint: str, monkeypatch: pytest.MonkeyPatch, byte_limit: int, entry_limit: int
+) -> None:
+    """Enforce both bounds, including empty blobs, and bypass oversized blobs."""
+    from kitaru.server.adapters.blobstore import s3
+
+    store, _ = _create_s3_store(s3_endpoint, monkeypatch)
+    monkeypatch.setattr(s3, "_CACHE_MAX_BYTES", byte_limit)
+    monkeypatch.setattr(s3, "_CACHE_MAX_ENTRIES", entry_limit)
+    monkeypatch.setattr(s3, "_CACHE_MAX_BLOB_BYTES", 2)
+    content = {
+        hashlib.sha256(data).hexdigest(): data for data in (b"", b"aa", b"bb", b"big")
+    }
+    empty, older, newer, large = content
+    await store.put_many(content)
+    with patch.object(s3.obstore, "get_async", wraps=s3.obstore.get_async) as get:
+        for key in (empty, older, empty, newer, large, large, empty, newer, older):
+            assert await store.get(key) == content[key]
+        assert [call.args[1] for call in get.call_args_list] == [
+            f"blobs/{key}" for key in (empty, older, newer, large, large, older)
+        ]
+
+
+async def test_s3_cache_only_keeps_matching_content_until_delete(
+    s3_endpoint: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing or mismatched object must not poison later reads."""
+    store, bucket = _create_s3_store(s3_endpoint, monkeypatch)
+    key = hashlib.sha256(b"correct").hexdigest()
+    with pytest.raises(BlobContentNotFound):
+        await store.get(key)
+    await store.put(key, b"wrong")
+    await store.get(key)
+    _create_s3_client(s3_endpoint).put_object(
+        Bucket=bucket, Key=f"blobs/{key}", Body=b"correct"
+    )
+    assert await store.get(key) == b"correct"
+    await store.delete(key)
+    with pytest.raises(BlobContentNotFound):
+        await store.get(key)
+
+
+async def test_s3_in_flight_read_cannot_repopulate_a_deleted_key(
+    s3_endpoint: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Finish a read after deletion without making the object available again."""
+    import obstore
+
+    store, _ = _create_s3_store(s3_endpoint, monkeypatch)
+    key = hashlib.sha256(b"content").hexdigest()
+    await store.put(key, b"content")
+    get = obstore.get_async
+
+    async def get_then_delete(bucket: Any, path: str) -> Any:
+        result = await get(bucket, path)
+        await store.delete(key)
+        return result
+
+    with patch.object(obstore, "get_async", get_then_delete):
+        assert await store.get(key) == b"content"
+    with pytest.raises(BlobContentNotFound):
+        await store.get(key)
+
+
+async def test_s3_cache_requires_a_live_registry_row_across_requests(
+    s3_endpoint: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reuse S3 content across requests only while the registry row exists."""
+    import obstore
+
+    settings = _create_s3_settings(s3_endpoint, monkeypatch)
+    api_settings = db_settings(BLOB_STORAGE={"backend": "s3", "s3": settings})
+    async with lifespan_client(api_settings) as client:
+        files = {"file": ("file.txt", b"content", "text/plain")}
+        with patch.object(obstore, "put_async", wraps=obstore.put_async) as put:
+            created = await client.post("/api/v1/blobs", files=files)
+            duplicate = await client.post("/api/v1/blobs", files=files)
+            assert created.status_code == 201 and duplicate.status_code == 200
+            assert created.json() == duplicate.json()
+            assert put.call_count == 1
+        url = f"/api/v1/blobs/{created.json()['id']}"
+        with patch.object(obstore, "get_async", wraps=obstore.get_async) as get:
+            assert (await client.get(f"{url}/content")).content == b"content"
+            assert (await client.get(f"{url}/content")).content == b"content"
+            assert get.call_count == 1
+        assert (await client.delete(url)).status_code == 204
+        assert (await client.get(f"{url}/content")).status_code == 404

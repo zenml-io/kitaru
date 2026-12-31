@@ -78,13 +78,22 @@ class BlobService:
             hasher.update(chunk)
             buffer.extend(chunk)
         sha256 = hasher.hexdigest()
-        await self._data_stores.get_write_store().put(sha256, bytes(buffer))
+        backend = self._data_stores.backend
+        store = self._data_stores.get_write_store()
+        registry = await self._repository.get_many_by_sha256s([sha256])
+        existing = registry.get((sha256, media_type))
+        if existing is not None and existing.stored_in == backend:
+            return existing, False
+
+        # Media types share content, but a different backend may lack the bytes.
+        if not any(row.stored_in == backend for row in registry.values()):
+            await store.put(sha256, bytes(buffer))
         blob = Blob(
             owner_id=actor.account.id,
             sha256=sha256,
             size=size,
             media_type=media_type,
-            stored_in=self._data_stores.backend,
+            stored_in=backend,
         )
         return await self._repository.create(blob)
 

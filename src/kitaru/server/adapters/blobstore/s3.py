@@ -14,6 +14,8 @@
 """Blob data store backed by S3."""
 
 import asyncio
+import hashlib
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -22,6 +24,10 @@ from obstore.store import S3Store
 
 from kitaru.server.blob_storage_settings import S3BlobStorageSettings
 from kitaru.server.domain.blob import BlobContentNotFound
+
+_CACHE_MAX_BYTES = 64 * 1024 * 1024
+_CACHE_MAX_BLOB_BYTES = 1024 * 1024
+_CACHE_MAX_ENTRIES = 4096
 
 
 class S3BlobDataStore:
@@ -44,6 +50,9 @@ class S3BlobDataStore:
         if settings.secret_access_key is not None:
             config["secret_access_key"] = settings.secret_access_key.get_secret_value()
         self._store = S3Store(**config)
+        self._cache: OrderedDict[str, bytes] = OrderedDict()
+        self._cached_bytes = 0
+        self._delete_generation = 0
 
     def _key(self, sha256: str) -> str:
         """Build the object key for a content hash.
@@ -89,11 +98,34 @@ class S3BlobDataStore:
         Returns:
             Content bytes.
         """
+        cached = self._cache.get(sha256)
+        if cached is not None:
+            self._cache.move_to_end(sha256)
+            return cached
+
+        generation = self._delete_generation
         try:
             result = await obstore.get_async(self._store, self._key(sha256))
         except FileNotFoundError as exc:
             raise BlobContentNotFound(sha256) from exc
-        return bytes(await result.bytes_async())
+        data = bytes(await result.bytes_async())
+        # A concurrent read may have filled the cache, or a delete may have
+        # removed the object while this request was in flight.
+        if (
+            generation == self._delete_generation
+            and sha256 not in self._cache
+            and len(data) <= _CACHE_MAX_BLOB_BYTES
+            and hashlib.sha256(data).hexdigest() == sha256
+        ):
+            self._cache[sha256] = data
+            self._cached_bytes += len(data)
+            while (
+                self._cached_bytes > _CACHE_MAX_BYTES
+                or len(self._cache) > _CACHE_MAX_ENTRIES
+            ):
+                _, evicted = self._cache.popitem(last=False)
+                self._cached_bytes -= len(evicted)
+        return data
 
     async def get_many(self, sha256s: Sequence[str]) -> dict[str, bytes]:
         """Load many contents by their hashes.
@@ -107,8 +139,9 @@ class S3BlobDataStore:
         Returns:
             Content bytes keyed by their sha256.
         """
-        data = await asyncio.gather(*(self.get(sha256) for sha256 in sha256s))
-        return dict(zip(sha256s, data, strict=True))
+        hashes = dict.fromkeys(sha256s)
+        data = await asyncio.gather(*(self.get(sha256) for sha256 in hashes))
+        return dict(zip(hashes, data, strict=True))
 
     async def delete(self, sha256: str) -> None:
         """Delete content by its hash, idempotent on a missing hash.
@@ -117,3 +150,5 @@ class S3BlobDataStore:
             sha256: Content hash.
         """
         await obstore.delete_async(self._store, self._key(sha256))
+        self._delete_generation += 1
+        self._cached_bytes -= len(self._cache.pop(sha256, b""))
