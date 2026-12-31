@@ -114,7 +114,9 @@ async def test_metadata_read_tracks_node_replacement_without_hydrating_payloads(
     async def reject_hydration(*args: object) -> None:
         pytest.fail("A metadata read tried to resolve payloads")
 
-    monkeypatch.setattr(PayloadStore, "resolve", reject_hydration)
+    monkeypatch.setattr(
+        "kitaru.server.application.payload_store.PayloadStore.resolve", reject_hydration
+    )
     after = (await client.get(path, params={"include_payloads": False})).json()
     assert after["updated"] != before["updated"]
     assert after == {
