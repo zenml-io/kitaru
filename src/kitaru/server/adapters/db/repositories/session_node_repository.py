@@ -79,9 +79,8 @@ class SQLSessionNodeRepository(BaseSQLRepository[SessionNodeORM]):
         statement = select(SessionNodeORM).where(
             SessionNodeORM.session_id == session_id, SessionNodeORM.id == node_id
         )
-        row = await self._session.scalar(
-            statement.options(*(defer(column) for column in deferred))
-        )
+        statement = statement.options(*(defer(column) for column in deferred))
+        row = (await self._session.scalars(statement)).one_or_none()
         if row is None:
             raise SessionNodeNotFound(session_id, node_id)
         return row.to_domain(exclude={column.key for column in deferred})

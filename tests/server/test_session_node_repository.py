@@ -58,6 +58,7 @@ from kitaru.server.domain.payload import Payload
 from kitaru.server.domain.session import Session
 from kitaru.server.domain.session_node import (
     SessionNode,
+    SessionNodeNotFound,
 )
 from kitaru.server.filtering import (
     FilterCondition,
@@ -615,58 +616,47 @@ async def test_query_include_payloads_true_populates_heavy_columns(
     assert nodes[0].attributes.value == {"k": 1}
 
 
-async def test_get_by_external_ids_include_payloads_false_nulls_heavy_columns(
-    setup: Setup,
-) -> None:
-    """Null inputs, outputs, and attributes when include_payloads is unset."""
+async def test_node_lookups_load_payloads_only_on_request(setup: Setup) -> None:
+    """Apply the same payload contract to single and bulk lookups."""
     repository, session_id, _ = setup
-    await repository.upsert_batch(
-        session_id,
-        [
-            _node(
-                0,
-                session_id=session_id,
-                inputs={"q": "hi"},
-                outputs={"a": "there"},
-                attributes={"k": 1},
-            )
-        ],
+    node = _node(
+        0,
+        session_id=session_id,
+        inputs={"q": "hi"},
+        outputs={"a": "there"},
+        attributes={"k": 1},
     )
-    loaded = await repository.get_by_external_ids(
+    (stored,) = await repository.upsert_batch(session_id, [node])
+    summaries = await repository.get_by_external_ids(
         session_id, ["n0"], include_payloads=False
     )
-    assert loaded["n0"].inputs is None
-    assert loaded["n0"].outputs is None
-    assert loaded["n0"].attributes is None
-    assert loaded["n0"].metadata == {}
+    summary = await repository.get(session_id, stored.id, include_payloads=False)
+    for result in (summary, summaries["n0"]):
+        assert result.id == stored.id
+        assert result.inputs is result.outputs is result.attributes is None
+        assert result.metadata == {}
 
-
-async def test_get_by_external_ids_include_payloads_true_populates_heavy_columns(
-    setup: Setup,
-) -> None:
-    """Populate inputs, outputs, and attributes when requested."""
-    repository, session_id, _ = setup
-    await repository.upsert_batch(
-        session_id,
-        [
-            _node(
-                0,
-                session_id=session_id,
-                inputs={"q": "hi"},
-                outputs={"a": "there"},
-                attributes={"k": 1},
-            )
-        ],
-    )
-    loaded = await repository.get_by_external_ids(
+    nodes = await repository.get_by_external_ids(
         session_id, ["n0"], include_payloads=True
     )
-    assert loaded["n0"].inputs is not None
-    assert loaded["n0"].inputs.value == {"q": "hi"}
-    assert loaded["n0"].outputs is not None
-    assert loaded["n0"].outputs.value == {"a": "there"}
-    assert loaded["n0"].attributes is not None
-    assert loaded["n0"].attributes.value == {"k": 1}
+    full = await repository.get(session_id, stored.id, include_payloads=True)
+    for result in (full, nodes["n0"]):
+        assert result.inputs is not None and result.inputs.value == {"q": "hi"}
+        assert result.outputs is not None and result.outputs.value == {"a": "there"}
+        assert result.attributes is not None and result.attributes.value == {"k": 1}
+
+
+async def test_get_rejects_another_sessions_node_or_unknown_id(setup: Setup) -> None:
+    """Do not reveal whether the node exists outside the requested session."""
+    repository, session_id, make_session_id = setup
+    (stored,) = await repository.upsert_batch(
+        session_id, [_node(0, session_id=session_id)]
+    )
+    other_session_id = await make_session_id()
+    with pytest.raises(SessionNodeNotFound):
+        await repository.get(other_session_id, stored.id, include_payloads=True)
+    with pytest.raises(SessionNodeNotFound):
+        await repository.get(session_id, uuid.uuid4(), include_payloads=False)
 
 
 async def test_upsert_batch_replace_keeps_payloads_of_deferred_reload(

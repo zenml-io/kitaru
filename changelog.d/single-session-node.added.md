@@ -1,1 +1,1 @@
-- Added a session-scoped node lookup to the REST API and Python SDK. MCP viewer notes and investigation answers now check anchors by loading only the selected node.
+- Added a session-scoped node lookup to the REST API and Python SDK. MCP viewer notes and investigation answers now check anchors by loading only the selected node. Upgrade the server before the MCP client so the new endpoint is available when saving node anchors.

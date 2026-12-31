@@ -608,12 +608,30 @@ async def test_missing_node_rejects_a_note_without_scanning_pages() -> None:
 
 async def test_missing_blob_does_not_report_a_missing_node() -> None:
     client = _Client()
+    server, context = _context(client)
     with patch.object(
         client.sessions, "get_node", side_effect=NotFoundError(404, "Missing blob")
     ):
         envelope = await _note(client, (0, 1), "x")
+        answer = await _call(
+            server,
+            context,
+            "kitaru_viewer_write",
+            {
+                "operation": "answer",
+                "investigation_id": str(client.investigation_id),
+                "investigation_session_id": str(client.links[0].id),
+                "question_key": "observation",
+                "text": "Wrong strand.",
+                "selector": {
+                    "node_id": str(client.node_id),
+                    "path": "/outputs/content",
+                },
+            },
+        )
 
     assert envelope["error"]["code"] == "not_found"
+    assert answer["error"]["code"] == "not_found"
     assert client.annotations.created == []
 
 

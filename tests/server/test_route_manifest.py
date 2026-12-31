@@ -108,6 +108,7 @@ def test_route_manifest_is_registered() -> None:
         "/api/v1/sessions/{session_id}/evaluations",
         "/api/v1/sessions/{session_id}/full",
         "/api/v1/sessions/{session_id}/nodes",
+        "/api/v1/sessions/{session_id}/nodes/{node_id}",
         "/api/v1/tags",
         "/api/v1/tags/{tag_id}",
         "/api/v1/tags/{tag_id}/links",
