@@ -87,7 +87,6 @@ These are registered globally in `mdx-components.tsx`:
 just docs           # Start dev server at localhost:3000
 just docs-build     # Full static build
 just docs-lint      # Biome lint + format check
-just docs-validate  # Validate the static export as served under /docs
 
 # Or from docs/:
 pnpm run dev        # Dev server

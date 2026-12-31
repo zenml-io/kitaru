@@ -62,7 +62,6 @@ These require Node 22+ and pnpm.
 
 - `just docs`: preview docs locally at `localhost:3000`
 - `just docs-build`: build the static docs export
-- `just docs-validate`: validate the export as served under `/docs`
 - `just generate-docs`: regenerate the SDK and CLI reference content
 
 `scripts/generate_sdk_docs.py` extracts the v2 SDK reference through a `PUBLIC_API` allowlist. Edit that allowlist and `tests/scripts/test_generate_sdk_docs.py` together; the test compares each published module against its `__all__`. The generator needs the fumapy bridge after installing the docs dependencies. `scripts/generate_cli_docs.py` generates CLI reference content from the offline `kitaru schema` contract rather than a hardcoded command list.
