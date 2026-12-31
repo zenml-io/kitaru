@@ -26,6 +26,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
+from starlette.middleware import Middleware
 
 from kitaru.analytics.client import AnalyticsClient
 from kitaru.analytics.source import (
@@ -396,9 +397,9 @@ def create_app(settings: APISettings) -> FastAPI:
         version=version("kitaru"),
         lifespan=lifespan,
         root_path=settings.ROOT_URL_PATH,
+        middleware=[Middleware(IngestCompressionMiddleware)],
     )
     app.add_middleware(GZipMiddleware, minimum_size=1024)
-    app.add_middleware(IngestCompressionMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_allow_origins,
