@@ -1,5 +1,9 @@
+import { delay } from "../abort.js";
 import { isRecord } from "../validation.js";
 import { KitaruCredentialError } from "./index.js";
+
+const RETRYABLE_STATUSES = new Set([408, 429, 502, 503, 504]);
+const BACKOFF_MS = 500;
 
 /** Retain the HTTP status without exposing the login response body. */
 export class CredentialExchangeError extends KitaruCredentialError {
@@ -35,26 +39,40 @@ export async function exchange(
   bearer?: string,
   label = "Stored-login credential exchange",
 ): Promise<SessionToken> {
+  // Match Python's retry policy for replayable Control Plane logins only.
+  const retries = body.get("grant_type") === "control-plane" ? 3 : 0;
+  const request: RequestInit = {
+    body,
+    // The server can set a dashboard cookie on login. Keep this session
+    // private to the client even in a same-origin browser.
+    credentials: "omit",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+      ...(bearer === undefined ? {} : { Authorization: `Bearer ${bearer}` }),
+      ...(retries ? { "Idempotency-Key": globalThis.crypto.randomUUID() } : {}),
+    },
+    method: "POST",
+    redirect: "manual",
+    signal,
+  };
   let response: Response;
-  try {
-    response = await fetch(url, {
-      body,
-      // The server can set a dashboard cookie on login. Keep this session
-      // private to the client even in a same-origin browser.
-      credentials: "omit",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-        ...(bearer === undefined ? {} : { Authorization: `Bearer ${bearer}` }),
-      },
-      method: "POST",
-      redirect: "manual",
-      signal,
-    });
-  } catch {
+  for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
-    // Transport errors and JSON parse errors can include the credential.
-    throw new KitaruCredentialError(`${label} failed`);
+    try {
+      response = await fetch(url, request);
+      if (attempt === retries || !RETRYABLE_STATUSES.has(response.status)) {
+        break;
+      }
+      await response.body?.cancel().catch(() => undefined);
+    } catch {
+      signal.throwIfAborted();
+      // Transport errors and JSON parse errors can include the credential.
+      if (attempt === retries) {
+        throw new KitaruCredentialError(`${label} failed`);
+      }
+    }
+    await delay(BACKOFF_MS * (2 ** attempt + Math.random()), signal);
   }
   if (
     response.type === "opaqueredirect" ||

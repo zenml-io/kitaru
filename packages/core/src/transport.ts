@@ -341,6 +341,23 @@ export class KitaruTransport {
       });
     };
 
+    const failForCredential = (
+      deadline: RequestDeadline,
+      error: unknown,
+      fallback: string,
+    ): never => {
+      if (deadline.signal.aborted) failForAbort(deadline, error);
+      const status =
+        error instanceof CredentialExchangeError ? error.status : null;
+      throw new KitaruApiError(
+        request.method,
+        request.path,
+        status,
+        error instanceof KitaruCredentialError ? error.message : fallback,
+        { cause: error, kind: status === null ? "transport" : "api" },
+      );
+    };
+
     let credential: ResolvedCredential | undefined;
     const provider = this.#credentialProvider;
     if (provider !== undefined && request.authenticate !== false) {
@@ -349,27 +366,14 @@ export class KitaruTransport {
         this.#timeoutMs,
       );
       try {
-        if (credentialDeadline.signal.aborted) {
-          failForAbort(credentialDeadline);
-        }
-        try {
-          credential = await provider.getCredential(credentialDeadline.signal);
-        } catch (error) {
-          if (credentialDeadline.signal.aborted) {
-            failForAbort(credentialDeadline, error);
-          }
-          const status =
-            error instanceof CredentialExchangeError ? error.status : null;
-          throw new KitaruApiError(
-            request.method,
-            request.path,
-            status,
-            error instanceof KitaruCredentialError
-              ? error.message
-              : "Credential lookup failed",
-            { cause: error, kind: status === null ? "transport" : "api" },
-          );
-        }
+        credentialDeadline.signal.throwIfAborted();
+        credential = await provider.getCredential(credentialDeadline.signal);
+      } catch (error) {
+        failForCredential(
+          credentialDeadline,
+          error,
+          "Credential lookup failed",
+        );
       } finally {
         credentialDeadline.cleanup();
       }
@@ -463,17 +467,10 @@ export class KitaruTransport {
               attemptDeadline.signal,
             );
           } catch (error) {
-            if (attemptDeadline.signal.aborted) {
-              failForAbort(attemptDeadline, error);
-            }
-            throw new KitaruApiError(
-              request.method,
-              request.path,
-              error instanceof CredentialExchangeError ? error.status : 401,
-              error instanceof KitaruCredentialError
-                ? error.message
-                : "Credential renewal failed",
-              { cause: error },
+            failForCredential(
+              attemptDeadline,
+              error,
+              "Credential renewal failed",
             );
           }
           authenticationRetried = true;

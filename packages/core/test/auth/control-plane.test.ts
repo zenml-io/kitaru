@@ -147,6 +147,141 @@ describe("Control Plane API keys", () => {
     );
   });
 
+  it("retries initial and renewal logins without consuming a node write retry", async () => {
+    vi.useFakeTimers();
+    const unavailable = () => new Response(null, { status: 503 });
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(unavailable())
+      .mockResolvedValueOnce(tokenResponse("stale"))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(unavailable())
+      .mockResolvedValueOnce(tokenResponse("fresh"))
+      .mockResolvedValueOnce(unavailable())
+      .mockResolvedValueOnce(Response.json([]));
+    const client = new KitaruClient({ apiUrl, apiKey, fetch });
+    await Promise.all([
+      expect(
+        client.sessions.upsertNodes("session", { nodes: [] }),
+      ).resolves.toEqual([]),
+      vi.runAllTimersAsync(),
+    ]);
+
+    const calls = fetch.mock.calls.map(
+      ([url, init]) =>
+        [
+          url,
+          bearer(init),
+          new Headers(init?.headers).get("Idempotency-Key"),
+        ] as const,
+    );
+    const nodesUrl = `${apiUrl}/api/v1/sessions/session/nodes`;
+    const keys = calls.map(([, , key]) => key);
+    const [initial, , writeKey, renewal] = keys;
+    expect(keys).not.toContain(null);
+    expect(new Set(keys).size).toBe(3);
+    expect(calls).toEqual([
+      [login, `Bearer ${apiKey}`, initial],
+      [login, `Bearer ${apiKey}`, initial],
+      [nodesUrl, "Bearer stale", writeKey],
+      [login, `Bearer ${apiKey}`, renewal],
+      [login, `Bearer ${apiKey}`, renewal],
+      [nodesUrl, "Bearer fresh", writeKey],
+      [nodesUrl, "Bearer fresh", writeKey],
+    ]);
+  });
+
+  it.each([408, 429, 502, 503, 504])(
+    "retries a dropped connection and HTTP %i with one shared login",
+    async (status) => {
+      vi.useFakeTimers();
+      const fetch = vi
+        .fn<typeof globalThis.fetch>()
+        .mockRejectedValueOnce(new TypeError(apiKey))
+        .mockResolvedValueOnce(new Response(null, { status }))
+        .mockResolvedValueOnce(tokenResponse("fresh"))
+        .mockImplementation(async () => Response.json(account));
+      const client = new KitaruClient({ apiUrl, apiKey, fetch });
+      await Promise.all([
+        expect(client.accounts.getCurrent()).resolves.toEqual(account),
+        expect(client.accounts.getCurrent()).resolves.toEqual(account),
+        vi.runAllTimersAsync(),
+      ]);
+      expect(fetch.mock.calls.filter(([url]) => url === login)).toHaveLength(3);
+    },
+  );
+
+  it.each([400, 401, 403, 500, 503])(
+    "reports a renewal HTTP %i and retries only transient failures",
+    async (status) => {
+      vi.useFakeTimers();
+      const fetch = vi
+        .fn<typeof globalThis.fetch>()
+        .mockResolvedValueOnce(tokenResponse("stale"))
+        .mockResolvedValueOnce(new Response(null, { status: 401 }))
+        .mockImplementation(async () =>
+          Response.json({ detail: apiKey }, { status }),
+        );
+      const client = new KitaruClient({ apiUrl, apiKey, fetch });
+      const failure = expect(
+        client.accounts.getCurrent(),
+      ).rejects.toMatchObject({
+        kind: "api",
+        status,
+        message: expect.not.stringContaining(apiKey),
+      });
+      await Promise.all([failure, vi.runAllTimersAsync()]);
+      expect(fetch).toHaveBeenCalledTimes(status === 503 ? 6 : 3);
+    },
+  );
+
+  it.each(["initial", "renewal"])(
+    "bounds and redacts %s login transport failures, then allows recovery",
+    async (phase) => {
+      vi.useFakeTimers();
+      const fetch = vi.fn<typeof globalThis.fetch>();
+      if (phase === "renewal") {
+        fetch
+          .mockResolvedValueOnce(tokenResponse("stale"))
+          .mockResolvedValueOnce(new Response(null, { status: 401 }));
+      }
+      fetch.mockRejectedValue(new TypeError(apiKey));
+      const client = new KitaruClient({ apiUrl, apiKey, fetch });
+      const failure = client.accounts
+        .getCurrent()
+        .catch((error: unknown) => error);
+      await vi.runAllTimersAsync();
+      const error = await failure;
+      expect(error).toMatchObject({
+        kind: "transport",
+        status: null,
+        cause: { name: "KitaruCredentialError" },
+      });
+      expect(String(error)).not.toContain(apiKey);
+      expect(JSON.stringify(error)).not.toContain(apiKey);
+      expect((error as Error).cause).not.toHaveProperty("cause");
+      expect(fetch).toHaveBeenCalledTimes(phase === "renewal" ? 6 : 4);
+      fetch
+        .mockResolvedValueOnce(tokenResponse("fresh"))
+        .mockResolvedValueOnce(Response.json(account));
+      await expect(client.accounts.getCurrent()).resolves.toEqual(account);
+    },
+  );
+
+  it("stops retrying at the login deadline, including during backoff", async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn<typeof globalThis.fetch>(
+      async () => new Response(null, { status: 503 }),
+    );
+    const client = new KitaruClient({ apiUrl, apiKey, fetch, timeoutMs: 100 });
+    const failure = expect(client.accounts.getCurrent()).rejects.toMatchObject({
+      kind: "timeout",
+    });
+    await Promise.all([failure, vi.advanceTimersByTimeAsync(100)]);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("keeps explicit providers and task tokens static even with a key prefix", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () =>
       Response.json({ detail: "no" }, { status: 401 }),
@@ -187,12 +322,6 @@ describe("Control Plane API keys", () => {
     [
       "invalid expiry",
       () => Response.json({ access_token: "unused", expires_in: 0 }),
-    ],
-    [
-      "transport failure",
-      () => {
-        throw new Error(apiKey);
-      },
     ],
   ] as const)(
     "fails closed after a login %s and allows recovery",
