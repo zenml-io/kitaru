@@ -70,6 +70,7 @@ from .capability import (
 )
 from .codec import decode_tool_result, normalize_tool_result
 from .recording import (
+    DEFAULT_BATCH_SIZE,
     InvocationRecorder,
     finalize_failure,
     finalize_terminal,
@@ -124,8 +125,12 @@ class KitaruClaudeRunner:
         agent_id: uuid.UUID | None = None,
         agent_version_id: uuid.UUID | None = None,
         session_name: str | None = None,
+        batch_size: int = DEFAULT_BATCH_SIZE,
     ) -> None:
         """Configure Kitaru identity for independently recorded queries."""
+        if batch_size < 1:
+            raise ValueError("batch_size must be at least 1")
+        self._batch_size = batch_size
         self._agent_id = agent_id
         self._agent_version_id = agent_version_id
         self._session_name = session_name or os.environ.get("KITARU_SESSION_NAME")
@@ -176,6 +181,7 @@ class KitaruClaudeRunner:
                         None if resolved.task_bound else self._agent_version_id
                     ),
                     session_name=self._session_name,
+                    batch_size=self._batch_size,
                     replay=resolved.replay is not None,
                     safe_options=safe_options,
                     effective_prompt=run_prompt,

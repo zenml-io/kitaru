@@ -113,7 +113,9 @@ class InvocationRecorder:
     budget: CaptureBudget
     history_occurrences: dict[str, int] = field(default_factory=dict)
     history_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
-    buffer: list[tuple[SessionNodeCreateRequest, int]] = field(default_factory=list)
+    buffer: dict[str, tuple[SessionNodeCreateRequest, int]] = field(
+        default_factory=dict
+    )
     run_external_ids: dict[uuid.UUID, str] = field(default_factory=dict)
     pending_runs: dict[uuid.UUID, PendingRun] = field(default_factory=dict)
     tool_attempts: dict[uuid.UUID, dict[str, PendingRun]] = field(default_factory=dict)
@@ -219,7 +221,7 @@ class InvocationRecorder:
         return cls(
             client=client,
             policy=policy,
-            batch_size=batch_size,
+            batch_size=min(batch_size, 500),
             task_id=task_id,
             replay=replay,
             override=replay.override if replay is not None else None,
@@ -242,37 +244,29 @@ class InvocationRecorder:
         async with self.lock:
             return not self.writes_disabled and self.budget.reserve_node()
 
-    async def buffer_node(self, node: SessionNodeCreateRequest) -> None:
-        """Buffer one node and contain any post-delegation persistence failure."""
+    async def buffer_node(self, node: SessionNodeCreateRequest) -> bool:
+        """Return whether the recorder accepted this node for upload."""
         if self.writes_disabled:
-            return
+            return False
         try:
             size = len(node.model_dump_json().encode())
-            should_flush = False
             async with self.lock:
-                if not self.budget.reserve_bytes(size):
-                    return
-                self.buffer.append((node, size))
+                # Chain start and finish can share a batch. The API accepts
+                # one snapshot per external id, so charge only its current size.
+                previous = self.buffer.get(node.external_id)
+                previous_size = previous[1] if previous else 0
+                if not self.budget.reserve_bytes(size - previous_size):
+                    return False
+                self.buffer[node.external_id] = (node, size)
                 should_flush = len(self.buffer) >= self.batch_size
             if should_flush:
                 await self._flush_buffer()
+            return True
         except asyncio.CancelledError:
             raise
         except BaseException as error:
             self.latch("node_buffer", error)
-
-    async def persist_node(self, node: SessionNodeCreateRequest) -> None:
-        """Persist an ancestor immediately so children can safely refer to it."""
-        if self.writes_disabled:
-            return
-        try:
-            await self.client.sessions.ingest_nodes(
-                self.session_id, SessionNodeBatchRequest(nodes=[node])
-            )
-        except asyncio.CancelledError:
-            raise
-        except BaseException as error:
-            self.latch("ancestor_persist", error)
+            return False
 
     async def start_chain(
         self,
@@ -282,7 +276,7 @@ class InvocationRecorder:
         name: str,
         inputs: Any,
     ) -> None:
-        """Map the outer graph to root or persist a nested public ancestor."""
+        """Map the outer graph to the root or buffer a nested chain span."""
         if self.writes_disabled:
             return
         if parent_run_id is None and not self.run_external_ids:
@@ -307,7 +301,7 @@ class InvocationRecorder:
             node_type=NodeType.SPAN,
             inputs_lossy=captured.lossy,
         )
-        await self.persist_node(
+        recorded = await self.buffer_node(
             SessionNodeCreateRequest(
                 external_id=external_id,
                 parent_external_id=parent_external_id,
@@ -320,7 +314,13 @@ class InvocationRecorder:
                 attributes={},
             )
         )
-        self._track_tool_attempts(run_id, external_id, started_at, inputs)
+        if not recorded:
+            # A chain over the byte limit cannot be a parent in the trace.
+            self.pending_runs.pop(run_id, None)
+            self.run_external_ids[run_id] = parent_external_id
+        self._track_tool_attempts(
+            run_id, self.run_external_ids[run_id], started_at, inputs
+        )
 
     def _track_tool_attempts(
         self, run_id: uuid.UUID, external_id: str, started_at: datetime, inputs: Any
@@ -410,7 +410,7 @@ class InvocationRecorder:
         if pending is None or self.writes_disabled:
             return
         output_capture = capture_value(outputs, self.policy)
-        await self.persist_node(
+        await self.buffer_node(
             SessionNodeCreateRequest(
                 external_id=pending.external_id,
                 parent_external_id=pending.parent_external_id,
@@ -583,14 +583,29 @@ class InvocationRecorder:
             async with self.lock:
                 if not self.buffer or self.writes_disabled:
                     return
-                items = self.buffer
-                self.buffer = []
-            await self.client.sessions.ingest_nodes(
-                self.session_id,
-                SessionNodeBatchRequest(nodes=[node for node, _ in items]),
-            )
-            async with self.lock:
-                self.budget.release_bytes(sum(size for _, size in items))
+                items = list(self.buffer.values())
+                self.buffer.clear()
+            # Concurrent callbacks may have filled more than one batch while
+            # an earlier flush was waiting for the server.
+            for offset in range(0, len(items), self.batch_size):
+                batch = items[offset : offset + self.batch_size]
+                try:
+                    await self.client.sessions.ingest_nodes(
+                        self.session_id,
+                        SessionNodeBatchRequest(nodes=[node for node, _ in batch]),
+                    )
+                except asyncio.CancelledError:
+                    # Finalization can retry these idempotent writes. Keep any
+                    # newer snapshot that arrived during the cancelled upload.
+                    async with self.lock:
+                        for node, size in items[offset:]:
+                            if node.external_id in self.buffer:
+                                self.budget.release_bytes(size)
+                            else:
+                                self.buffer[node.external_id] = (node, size)
+                    raise
+                async with self.lock:
+                    self.budget.release_bytes(sum(size for _, size in batch))
 
     async def finalize(
         self, *, result: Any = None, error: BaseException | None = None

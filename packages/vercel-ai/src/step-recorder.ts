@@ -63,7 +63,7 @@ function toolInputConversion(
   call: { input: unknown; toolCallId: string; toolName: string },
 ): RecordedConversion {
   const entry = state.getToolCall(call.toolCallId);
-  return entry === undefined
+  return entry === undefined || entry.queued
     ? recordedToolPayloadConversion(call.input, `tool '${call.toolName}' input`)
     : { lossy: entry.inputsLossy === true, value: entry.inputs };
 }
@@ -165,7 +165,9 @@ export async function recordVercelStep(
   });
   const tools = normalizedTools(state, step);
   const outputs = stepOutputs(step, tools);
-  await recordNormalizedStep(state, {
+  // Enqueue the snapshot before user callbacks run. The recorder drains the
+  // queue on completion or failure, and a known error stops the next step.
+  void recordNormalizedStep(state, {
     attributes: {
       cost: cost.attribute,
       finish_reason: step.finishReason,
@@ -184,7 +186,7 @@ export async function recordVercelStep(
     reasoningSelectors: stepReasoningSelectors(step),
     tokens,
     tools,
-  });
+  }).catch((error: unknown) => state.storeFailure(error));
 }
 
 export async function recordFailedVercelModelCall(

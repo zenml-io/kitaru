@@ -1,5 +1,6 @@
 """Callback recording and ancestry contracts."""
 
+import asyncio
 import uuid
 from decimal import Decimal
 from typing import Any
@@ -15,7 +16,7 @@ from langchain_core.runnables import RunnableConfig, RunnableLambda
 from langchain_core.tools import tool
 
 from kitaru.api_models.v1.session import TokenUsage
-from kitaru.api_models.v1.session_node import NodeType
+from kitaru.api_models.v1.session_node import NodeStatus, NodeType
 from kitaru.json_pointer import resolve_json_pointer
 from kitaru_langgraph import KitaruGraphRunner
 from kitaru_langgraph.callbacks import AsyncKitaruCallback
@@ -106,15 +107,26 @@ async def test_key_loss_in_recorded_copy_preserves_native_tool_result(
     }
 
 
-async def test_nested_ancestor_is_persisted_before_child(fake_client: Any) -> None:
-    recorder = await InvocationRecorder.setup(
+async def _start_recorder(
+    *, batch_size: int = 20, policy: CapturePolicy | None = None
+) -> InvocationRecorder:
+    return await InvocationRecorder.setup(
         {"input": True},
         None,
         agent_id=uuid.uuid4(),
         agent_version_id=None,
         session_name=None,
-        batch_size=1,
-        policy=CapturePolicy(),
+        batch_size=batch_size,
+        policy=policy or CapturePolicy(),
+    )
+
+
+@pytest.mark.parametrize("batch_size", [2, 20])
+async def test_batches_nested_chain_and_model_with_parent_links(
+    fake_client: Any, batch_size: int
+) -> None:
+    recorder = await _start_recorder(
+        batch_size=batch_size, policy=CapturePolicy(max_buffer_bytes=10_000)
     )
     callback = AsyncKitaruCallback(recorder)
     root_id = uuid.uuid4()
@@ -122,9 +134,14 @@ async def test_nested_ancestor_is_persisted_before_child(fake_client: Any) -> No
     model_id = uuid.uuid4()
 
     await callback.on_chain_start({}, {}, run_id=root_id)
+    # Either snapshot of the chain fits, but retaining both exceeds the limit.
+    inputs = {"context": "x" * 6_000}
     await callback.on_chain_start(
-        {"name": "nested"}, {}, run_id=nested_id, parent_run_id=root_id
+        {"name": "nested"}, inputs, run_id=nested_id, parent_run_id=root_id
     )
+    inputs.clear()
+    client = fake_client.instances[0]
+    assert len(client.sessions.node_batches) == 1
     await callback.on_llm_start(
         {"name": "model"}, ["prompt"], run_id=model_id, parent_run_id=nested_id
     )
@@ -134,27 +151,91 @@ async def test_nested_ancestor_is_persisted_before_child(fake_client: Any) -> No
         parent_run_id=nested_id,
     )
     await callback.on_chain_end({}, run_id=nested_id, parent_run_id=root_id)
+    assert len(client.sessions.node_batches) == (2 if batch_size == 2 else 1)
     await recorder.finalize(result={"done": True})
 
-    client = fake_client.instances[0]
-    nodes = [node for _, batch in client.sessions.node_batches for node in batch.nodes]
-    nested = next(node for node in nodes if node.name == "nested")
-    model = next(node for node in nodes if node.node_type is NodeType.LLM_CALL)
-    assert model.parent_external_id == nested.external_id
+    batches = [batch.nodes for _, batch in client.sessions.node_batches]
+    assert [len(batch) for batch in batches] == (
+        [1, 2, 1, 1] if batch_size == 2 else [1, 2, 1]
+    )
+    nested, model = batches[1]
+    assert model.node_type is NodeType.LLM_CALL
+    assert model.parent_external_id == nested.external_id == str(nested_id)
     assert nested.parent_external_id == ROOT_EXTERNAL_ID
+    if batch_size == 2:
+        assert nested.status is NodeStatus.IN_PROGRESS
+        [completed] = batches[2]
+        assert completed.external_id == nested.external_id
+    else:
+        completed = nested
+    assert completed.status is NodeStatus.COMPLETED
+    assert completed.inputs == {"context": "x" * 6_000}
+    assert completed.outputs == {}
+    assert client.sessions.updated[-1][1].status.value == "completed"
+    assert client.sessions.updated[-1][1].metadata["dropped_bytes"] == 0
+
+
+async def test_children_link_to_a_recorded_parent_when_a_chain_exceeds_budget(
+    fake_client: Any,
+) -> None:
+    recorder = await _start_recorder(policy=CapturePolicy(max_buffer_bytes=3_000))
+    callback = AsyncKitaruCallback(recorder)
+    root_id, parent_id, child_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    await callback.on_chain_start({}, {}, run_id=root_id)
+    await callback.on_chain_start(
+        {"name": "large"},
+        {"context": "x" * 6_000},
+        run_id=parent_id,
+        parent_run_id=root_id,
+    )
+    await callback.on_chain_start(
+        {"name": "small"}, {}, run_id=child_id, parent_run_id=parent_id
+    )
+    await callback.on_chain_end({}, run_id=child_id)
+    await callback.on_chain_end({}, run_id=parent_id)
+    await recorder.finalize(result={})
+
+    client = fake_client.instances[0]
+    [child] = client.sessions.node_batches[1][1].nodes
+    assert child.name == "small"
+    assert child.parent_external_id == ROOT_EXTERNAL_ID
+    assert client.sessions.updated[-1][1].metadata["recording_truncated"]
+
+
+async def test_cancelled_chain_upload_drains_on_failure(fake_client: Any) -> None:
+    recorder = await _start_recorder(batch_size=2)
+    callback = AsyncKitaruCallback(recorder)
+    root_id, nested_id, next_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    await callback.on_chain_start({}, {}, run_id=root_id)
+    await callback.on_chain_start(
+        {"name": "nested"}, {}, run_id=nested_id, parent_run_id=root_id
+    )
+    await callback.on_chain_end({}, run_id=nested_id)
+    client = fake_client.instances[0]
+    original_ingest = client.sessions.ingest_nodes
+
+    async def cancel_upload(*_: Any) -> None:
+        # A newer snapshot arrived while the original batch was in flight.
+        await callback.on_chain_end({"done": True}, run_id=next_id)
+        raise asyncio.CancelledError
+
+    client.sessions.ingest_nodes = cancel_upload
+    with pytest.raises(asyncio.CancelledError):
+        await callback.on_chain_start(
+            {"name": "next"}, {}, run_id=next_id, parent_run_id=root_id
+        )
+    client.sessions.ingest_nodes = original_ingest
+    await recorder.finalize(error=asyncio.CancelledError())
+
+    children = {node.name: node for node in client.sessions.node_batches[1][1].nodes}
+    assert children["nested"].status is NodeStatus.COMPLETED
+    assert children["next"].outputs == {"done": True}
+    assert client.sessions.updated[-1][1].status.value == "failed"
 
 
 async def test_callback_failures_preserve_error_text(fake_client: Any) -> None:
     """Persist useful messages for failed chains and tool calls."""
-    recorder = await InvocationRecorder.setup(
-        {"input": True},
-        None,
-        agent_id=uuid.uuid4(),
-        agent_version_id=None,
-        session_name=None,
-        batch_size=1,
-        policy=CapturePolicy(),
-    )
+    recorder = await _start_recorder()
     callback = AsyncKitaruCallback(recorder)
     root_id = uuid.uuid4()
     nested_id = uuid.uuid4()

@@ -75,12 +75,11 @@ function policyAttributesFromLedger(
 }
 
 function toolNode(
-  state: AdapterRunState,
+  ledgerEntry: ToolLedgerEntry | undefined,
   call: NormalizedToolCall,
   parentExternalId: string,
   endedAt: string,
 ): SessionNodeCreateRequest {
-  const ledgerEntry = state.getToolCall(call.callId);
   const failed =
     ledgerEntry?.outcome === "failed" ||
     call.result?.failed === true ||
@@ -136,12 +135,24 @@ export async function recordNormalizedStep(
   state: AdapterRunState,
   step: NormalizedModelStep,
 ): Promise<void> {
+  const endedAt = step.endedAt ?? new Date().toISOString();
+  // Not every framework reports a provider response id (Mastra's response
+  // is optional), and the wire identity still has to be unique per session.
+  const externalId = step.externalId ?? globalThis.crypto.randomUUID();
+  // Claim entries now so a later step can reuse the id. Keep them until
+  // upload succeeds so failed policy outcomes remain available to cleanup.
+  const recordedCalls: ToolLedgerEntry[] = [];
+  const toolNodes = step.tools.map((call) => {
+    const entry = state.getToolCall(call.callId);
+    if (!entry || entry.queued) {
+      return toolNode(undefined, call, externalId, endedAt);
+    }
+    entry.queued = true;
+    recordedCalls.push(entry);
+    return toolNode(entry, call, externalId, endedAt);
+  });
   await state.enqueueStep(async () => {
-    const endedAt = step.endedAt ?? new Date().toISOString();
     const startedAt = step.startedAt ?? state.takeStepStart(endedAt);
-    // Not every framework reports a provider response id (Mastra's response
-    // is optional), and the wire identity still has to be unique per session.
-    const externalId = step.externalId ?? globalThis.crypto.randomUUID();
     const provider = step.provider;
     const llmNode: SessionNodeCreateRequest = {
       attributes:
@@ -168,16 +179,14 @@ export async function recordNormalizedStep(
       status: step.failed ? "failed" : "completed",
       tokens: step.tokens ?? null,
     };
-    const matchedCallIds = step.tools.flatMap((call) =>
-      state.getToolCall(call.callId) ? [call.callId] : [],
+    await state.client.upsertSessionNodes(state.sessionId, {
+      nodes: [llmNode, ...toolNodes],
+    });
+    state.clearLedger(
+      recordedCalls.flatMap((entry) =>
+        state.getToolCall(entry.callId) === entry ? [entry.callId] : [],
+      ),
     );
-    const nodes = [
-      llmNode,
-      ...step.tools.map((call) => toolNode(state, call, externalId, endedAt)),
-    ];
-
-    await state.client.upsertSessionNodes(state.sessionId, { nodes });
-    state.clearLedger(matchedCallIds);
   });
 }
 

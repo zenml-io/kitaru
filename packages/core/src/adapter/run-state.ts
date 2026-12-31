@@ -26,6 +26,7 @@ interface ToolLedgerEntry {
   output?: JsonValue;
   outputLossy?: boolean;
   policy?: "history" | "static";
+  queued?: boolean;
   startedAt?: string;
   toolName: string;
 }

@@ -73,7 +73,13 @@ def _terminal(*, is_error: bool = False) -> ResultMessage:
     )
 
 
-async def _recorder(client: FakeClient, prompt: str = "hello") -> InvocationRecorder:
+async def _recorder(
+    client: FakeClient,
+    prompt: str = "hello",
+    *,
+    batch_size: int = 20,
+    replayable_tool_names: frozenset[str] = frozenset(),
+) -> InvocationRecorder:
     return await InvocationRecorder.start(
         client=cast(KitaruAPIClient, client),
         inputs=prompt,
@@ -82,6 +88,8 @@ async def _recorder(client: FakeClient, prompt: str = "hello") -> InvocationReco
         session_name=None,
         replay=False,
         safe_options={"model": "claude-test", "permission_mode": "default"},
+        batch_size=batch_size,
+        replayable_tool_names=replayable_tool_names,
     )
 
 
@@ -288,6 +296,7 @@ async def test_hook_and_stream_views_do_not_duplicate_tool_node(
         {"tool_use_id": "tool-1", "tool_name": "lookup"}, event="after"
     )
 
+    await recorder.finalize()
     latest = {node.external_id: node for node in nodes(fake_client)}
     tools = [node for node in latest.values() if node.node_type is NodeType.TOOL_CALL]
     assert len(tools) == 1
@@ -310,6 +319,7 @@ async def test_stream_tool_use_reparents_hook_created_node(
         )
     )
 
+    await recorder.finalize()
     latest = {node.external_id: node for node in nodes(fake_client)}
     model = next(
         node for node in latest.values() if node.node_type is NodeType.LLM_CALL
@@ -343,6 +353,7 @@ async def test_split_turn_tool_delivery_stays_under_its_llm_call(
         _split_delivery(ToolUseBlock("tool-1", "lookup", {"q": 1}))
     )
 
+    await recorder.finalize()
     latest = {node.external_id: node for node in nodes(fake_client)}
     model = next(
         node for node in latest.values() if node.node_type is NodeType.LLM_CALL
@@ -357,7 +368,7 @@ async def test_split_turn_tool_delivery_stays_under_its_llm_call(
 async def test_split_turn_tool_hook_reparents_to_its_turn_once_delivered(
     fake_client: FakeClient,
 ) -> None:
-    recorder = await _recorder(fake_client)
+    recorder = await _recorder(fake_client, batch_size=1)
     await recorder.record_tool_hook(
         {"tool_use_id": "tool-1", "tool_name": "lookup", "tool_input": {"q": 1}},
         event="before",
@@ -368,6 +379,7 @@ async def test_split_turn_tool_hook_reparents_to_its_turn_once_delivered(
         _split_delivery(ToolUseBlock("tool-1", "lookup", {"q": 1}))
     )
 
+    await recorder.finalize()
     latest = {node.external_id: node for node in nodes(fake_client)}
     assert len(latest) == 3
     model = next(
@@ -397,6 +409,7 @@ async def test_split_turn_with_two_hooked_tools_parents_both_under_the_turn(
         _split_delivery(ToolUseBlock("tool-2", "lookup", {"q": 2}))
     )
 
+    await recorder.finalize()
     latest = {node.external_id: node for node in nodes(fake_client)}
     model = next(
         node for node in latest.values() if node.node_type is NodeType.LLM_CALL
@@ -428,6 +441,7 @@ async def test_new_turn_parents_to_its_tool_use_id_after_a_split_delivery(
         )
     )
 
+    await recorder.finalize()
     latest = {node.external_id: node for node in nodes(fake_client)}
     tool = next(
         node for node in latest.values() if node.node_type is NodeType.TOOL_CALL
@@ -445,6 +459,7 @@ async def test_split_turn_merges_reasoning_and_text_into_one_node(
     )
     await recorder.record_message(_split_delivery(TextBlock("final answer")))
 
+    await recorder.finalize()
     latest = {node.external_id: node for node in nodes(fake_client)}
     model = next(
         node for node in latest.values() if node.node_type is NodeType.LLM_CALL
@@ -462,6 +477,7 @@ async def test_split_turn_keeps_text_when_tool_use_arrives_separately(
         _split_delivery(ToolUseBlock("tool-1", "lookup", {"q": 1}))
     )
 
+    await recorder.finalize()
     latest = {node.external_id: node for node in nodes(fake_client)}
     model = next(
         node for node in latest.values() if node.node_type is NodeType.LLM_CALL
@@ -482,6 +498,7 @@ async def test_redelivered_identical_assistant_message_is_recorded_once(
             _split_delivery(TextBlock("done"), ThinkingBlock("planning", "sig"))
         )
 
+    await recorder.finalize()
     latest = {node.external_id: node for node in nodes(fake_client)}
     model_nodes = [
         node for node in latest.values() if node.node_type is NodeType.LLM_CALL
@@ -504,6 +521,7 @@ async def test_identical_blocks_in_one_delivery_are_preserved(
         )
     )
 
+    await recorder.finalize()
     latest = {node.external_id: node for node in nodes(fake_client)}
     model = next(
         node for node in latest.values() if node.node_type is NodeType.LLM_CALL
@@ -517,15 +535,10 @@ async def test_replayable_tool_preserves_full_arguments_for_history_key(
     fake_client: FakeClient,
 ) -> None:
     tool_name = "mcp__support__lookup"
-    arguments = {"query": "x" * (16 * 1024 + 1)}
-    recorder = await InvocationRecorder.start(
-        client=cast(KitaruAPIClient, fake_client),
-        inputs="hello",
-        agent_id=uuid.uuid4(),
-        agent_version_id=None,
-        session_name=None,
-        replay=False,
-        replayable_tool_names=frozenset({tool_name}),
+    query = "x" * (16 * 1024 + 1)
+    arguments = {"query": [query]}
+    recorder = await _recorder(
+        fake_client, replayable_tool_names=frozenset({tool_name})
     )
 
     await recorder.record_message(
@@ -536,28 +549,25 @@ async def test_replayable_tool_preserves_full_arguments_for_history_key(
         )
     )
 
+    arguments["query"].clear()
+    await recorder.finalize()
     tool = next(
         node for node in nodes(fake_client) if node.node_type is NodeType.TOOL_CALL
     )
-    assert tool.inputs == arguments
+    assert tool.inputs == {"query": [query]}
 
 
 @pytest.mark.parametrize("effective_before_stream", [True, False])
+@pytest.mark.parametrize("from_permission", [True, False])
 async def test_replayable_tool_records_effective_rewritten_arguments(
-    fake_client: FakeClient, effective_before_stream: bool
+    fake_client: FakeClient, effective_before_stream: bool, from_permission: bool
 ) -> None:
     tool_id = "tool-1"
     tool_name = "mcp__support__lookup"
     proposed = {"query": "proposed"}
     effective = {"query": "rewritten"}
-    recorder = await InvocationRecorder.start(
-        client=cast(KitaruAPIClient, fake_client),
-        inputs="hello",
-        agent_id=uuid.uuid4(),
-        agent_version_id=None,
-        session_name=None,
-        replay=False,
-        replayable_tool_names=frozenset({tool_name}),
+    recorder = await _recorder(
+        fake_client, replayable_tool_names=frozenset({tool_name})
     )
 
     async def record_stream_message() -> None:
@@ -577,22 +587,29 @@ async def test_replayable_tool_records_effective_rewritten_arguments(
         policy="passthrough",
         live=True,
     )
-    await recorder.record_tool_hook(
-        {
-            "tool_use_id": tool_id,
-            "tool_name": tool_name,
-            "tool_input": effective,
-        },
-        event="after",
-    )
+    if from_permission:
+        await recorder.set_effective_tool_arguments(
+            tool_id=tool_id, tool_name=tool_name, arguments=effective
+        )
+    else:
+        await recorder.record_tool_hook(
+            {
+                "tool_use_id": tool_id,
+                "tool_name": tool_name,
+                "tool_input": effective,
+            },
+            event="after",
+        )
+    effective.clear()
     if effective_before_stream:
         await record_stream_message()
 
+    await recorder.finalize()
     latest = {node.external_id: node for node in nodes(fake_client)}
     tool = next(
         node for node in latest.values() if node.node_type is NodeType.TOOL_CALL
     )
-    assert tool.inputs == effective
+    assert tool.inputs == {"query": "rewritten"}
     assert tool.attributes["replay"] == {"policy": "passthrough", "live": True}
 
 
@@ -626,6 +643,7 @@ async def test_unknown_message_is_bounded_and_opaque_fields_are_not_persisted(
     )
     await recorder.record_message(SystemMessage("init", {"cwd": "/secret"}))
 
+    await recorder.finalize()
     payload = "\n".join(node.model_dump_json() for node in nodes(fake_client))
     assert secret not in payload
     assert "/secret" not in payload
@@ -819,29 +837,6 @@ async def test_failure_without_a_terminal_leaves_root_span_tokens_unset(
     assert latest[ROOT_EXTERNAL_ID].tokens is None
     rollup = [node.tokens for node in latest.values() if node.tokens is not None]
     assert sum(tokens.output_tokens or 0 for tokens in rollup) == 3
-
-
-async def test_thinking_tokens_are_recorded_as_reasoning_tokens(
-    fake_client: FakeClient,
-) -> None:
-    recorder = await _recorder(fake_client)
-
-    await recorder.record_message(
-        AssistantMessage(
-            content=[TextBlock("done")],
-            model="claude-test",
-            message_id="message-1",
-            usage={
-                "input_tokens": 7,
-                "output_tokens": 3,
-                "output_tokens_details": {"thinking_tokens": 2},
-            },
-        )
-    )
-
-    model = nodes(fake_client)[-1]
-    assert model.tokens is not None
-    assert model.tokens.reasoning_tokens == 2
 
 
 async def test_root_span_records_the_bounded_prompt_sent_to_claude(
@@ -1081,10 +1076,12 @@ async def test_cancelled_and_explicit_close_finalize_only_once(
     assert fake_client.close_count == 1
 
 
+@pytest.mark.parametrize("batch_size", [1, 2, 20])
 async def test_failure_finalization_marks_open_tool_and_task_nodes_failed(
     fake_client: FakeClient,
+    batch_size: int,
 ) -> None:
-    recorder = await _recorder(fake_client)
+    recorder = await _recorder(fake_client, batch_size=batch_size)
     await recorder.record_message(
         AssistantMessage(
             content=[ToolUseBlock("tool-1", "lookup", {"query": "refund"})],
@@ -1107,13 +1104,11 @@ async def test_failure_finalization_marks_open_tool_and_task_nodes_failed(
 
     await finalize_failure(recorder, GeneratorExit())
 
+    assert all(
+        len(batch.nodes) <= batch_size for _, batch in fake_client.sessions.node_batches
+    )
     latest = {node.external_id: node for node in nodes(fake_client)}
-    child_nodes = [
-        node
-        for node in latest.values()
-        if node.node_type in {NodeType.TOOL_CALL, NodeType.SUBAGENT_CALL}
-    ]
-    assert len(child_nodes) == 2
+    child_nodes = [latest["tool-1"], latest["task-1"]]
     assert all(node.status is NodeStatus.FAILED for node in child_nodes)
     assert all(node.error == "GeneratorExit" for node in child_nodes)
     assert all(node.ended_at is not None for node in child_nodes)
@@ -1160,6 +1155,7 @@ async def test_concurrent_recorders_keep_overlapping_ids_isolated() -> None:
         )
 
     await asyncio.gather(record(recorders[0], "first"), record(recorders[1], "second"))
+    await asyncio.gather(*(recorder.finalize() for recorder in recorders))
 
     outputs = []
     for client in clients:

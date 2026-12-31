@@ -45,7 +45,9 @@ This option disables those settings sources, but does not make the whole executi
 
 Standalone queries require either `agent_id` or `agent_version_id`. A Kitaru worker supplies the task-bound identity automatically.
 
-Create the runner with `KitaruClaudeRunner(agent_id=None, agent_version_id=None, session_name=None)`. Its `query(*, prompt, options=None, replayable_servers=(), transport=None)` method accepts the same optional transport injection as the underlying SDK. This adapter only accepts string prompts.
+Create the runner with `KitaruClaudeRunner(agent_id=None, agent_version_id=None, session_name=None, batch_size=20)`. Kitaru uploads child nodes when the batch fills and when the query ends. Each batch keeps the latest update for each node and holds at most 500 distinct nodes. Set `batch_size=1` to upload each update immediately.
+
+The runner's `query(*, prompt, options=None, replayable_servers=(), transport=None)` method accepts the same optional transport injection as the underlying SDK. This adapter only accepts string prompts.
 
 ## Declare replayable SDK MCP tools
 

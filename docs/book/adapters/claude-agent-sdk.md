@@ -193,7 +193,9 @@ Passthrough is a live call, not a simulation or transaction. A database write, m
 
 ## Recording failures and retries
 
-Kitaru creates the session before it calls Claude, then writes the public messages as they arrive. If initial session creation fails, Claude does not run. If Kitaru fails after Claude or a tool has started, the adapter raises `KitaruRecordingError` and marks `retry_safe=False` and `side_effects_possible=True`. Automatic retry could call the model again, charge twice, or repeat a tool side effect.
+Kitaru creates the session and its root node before it calls Claude. If either write fails, Claude does not run. During the query, Kitaru uploads batches of 20 distinct child nodes by default, keeping the latest update for each node in the batch. It uploads any remaining nodes before yielding the terminal message or closing a partial recording. Set `batch_size=1` on `KitaruClaudeRunner` to upload each update immediately.
+
+If Kitaru fails after Claude or a tool has started, the adapter raises `KitaruRecordingError` and marks `retry_safe=False` and `side_effects_possible=True`. Automatic retry could call the model again, charge twice, or repeat a tool side effect.
 
 The exception carries the Kitaru `session_id` when available, the failing `phase`, and the terminal Claude message when recording failed after one was produced. Preserve that evidence instead of blindly rerunning the query.
 

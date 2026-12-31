@@ -14,7 +14,7 @@
 """Token usage recording tests for the Claude Agent SDK adapter."""
 
 import uuid
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
@@ -42,7 +42,7 @@ async def _recorder(client: FakeClient) -> InvocationRecorder:
     )
 
 
-async def _record_turn(recorder: InvocationRecorder, usage: dict[str, int]) -> None:
+async def _record_turn(recorder: InvocationRecorder, usage: dict[str, Any]) -> None:
     await recorder.record_message(
         AssistantMessage(
             content=[TextBlock("done")],
@@ -65,8 +65,9 @@ async def test_cache_creation_tokens_count_toward_input_usage(
 ) -> None:
     recorder = await _recorder(fake_client)
     await _record_turn(recorder, usage)
+    await recorder.finalize()
 
-    model = nodes(fake_client)[-1]
+    model = next(node for node in nodes(fake_client) if node.model == "claude-test")
     assert model.tokens is not None
     assert model.tokens.input_tokens == 12
     assert model.tokens.cache_write_input_tokens == 5
@@ -114,3 +115,25 @@ async def test_cache_reads_and_writes_are_recorded_separately(
         cached_input_tokens=0,
         cache_write_input_tokens=200,
     )
+
+
+async def test_split_turn_keeps_the_original_thinking_token_snapshot(
+    fake_client: FakeClient,
+) -> None:
+    recorder = await _recorder(fake_client)
+    details = {"thinking_tokens": 2}
+    await _record_turn(
+        recorder,
+        {"input_tokens": 7, "output_tokens": 3, "output_tokens_details": details},
+    )
+    details.clear()
+    await recorder.record_message(
+        AssistantMessage(
+            content=[TextBlock("more")], model="claude-test", message_id="message-1"
+        )
+    )
+    await recorder.finalize()
+
+    [model] = [node for node in nodes(fake_client) if node.model == "claude-test"]
+    assert model.tokens is not None
+    assert model.tokens.reasoning_tokens == 2

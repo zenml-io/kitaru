@@ -21,6 +21,7 @@ from claude_agent_sdk import (
     ResultMessage,
     SystemMessage,
     ToolPermissionContext,
+    UserMessage,
 )
 
 import kitaru_claude_agent_sdk.runner as runner_module
@@ -131,6 +132,28 @@ def _use_client(monkeypatch: pytest.MonkeyPatch) -> FakeClient:
         runner_module.recording_module, "KitaruAPIClient", lambda: client
     )
     return client
+
+
+async def test_batches_messages_during_stream_and_drains_before_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _use_client(monkeypatch)
+    messages = [UserMessage(content="hello", uuid=str(i)) for i in range(21)]
+    terminal = _terminal()
+    monkeypatch.setattr(runner_module, "sdk_query", FakeQuery([*messages, terminal]))
+
+    stream = KitaruClaudeRunner(agent_id=uuid.uuid4()).query(prompt="hello")
+    async with contextlib.aclosing(stream):
+        for index, message in enumerate(messages, start=1):
+            assert await anext(stream) is message
+            assert len(client.sessions.node_batches) == 1 + index // 20
+        assert await anext(stream) is terminal
+        assert [node.external_id for node in nodes(client)] == [
+            ROOT_EXTERNAL_ID,
+            *(message.uuid for message in messages),
+            ROOT_EXTERNAL_ID,
+        ]
+        assert client.sessions.updated[-1][1].status.value == "completed"
 
 
 async def test_yields_native_objects_in_order_and_finalizes_before_terminal(
@@ -533,9 +556,50 @@ async def test_sdk_cannot_swallow_hook_recording_failure(
     monkeypatch.setattr(runner_module, "sdk_query", fake_query)
 
     with pytest.raises(OSError, match="hook recording failed"):
-        await _collect(KitaruClaudeRunner(agent_id=uuid.uuid4()), prompt="hello")
+        await _collect(
+            KitaruClaudeRunner(agent_id=uuid.uuid4(), batch_size=1), prompt="hello"
+        )
 
     assert client.sessions.updated[-1][1].status.value == "failed"
+
+
+@pytest.mark.parametrize(("batch_size", "phase"), [(2, "record"), (20, "finalize")])
+async def test_failed_batch_reports_original_failure_and_closes_session(
+    monkeypatch: pytest.MonkeyPatch, batch_size: int, phase: str
+) -> None:
+    client = _use_client(monkeypatch)
+    terminal = _terminal()
+    messages = [UserMessage(content="hello", uuid=str(i)) for i in range(2)]
+    monkeypatch.setattr(runner_module, "sdk_query", FakeQuery([*messages, terminal]))
+    runner = KitaruClaudeRunner(agent_id=uuid.uuid4(), batch_size=batch_size)
+    stream = runner.query(prompt="hello")
+    assert await anext(stream) is messages[0]
+    if phase == "finalize":
+        assert await anext(stream) is messages[1]
+    failure = OSError("private upload error")
+    client.ingest_error = failure
+    client.update_error = OSError("secondary update error")
+
+    with pytest.raises(KitaruRecordingError) as caught:
+        await anext(stream)
+
+    assert caught.value.__cause__ is failure
+    assert caught.value.phase == phase
+    if phase == "finalize":
+        assert caught.value.terminal_message is terminal
+    else:
+        assert caught.value.terminal_message is None
+        # A failed threshold write is still pending when cleanup starts.
+        assert [node.external_id for node in nodes(client)[1:-1]] == ["0", "1"]
+    assert nodes(client)[-1].status.value == "failed"
+    assert client.sessions.updated[-1][1].status.value == "failed"
+    assert "private" not in client.sessions.updated[-1][1].error
+    assert client.close_count == 1
+
+
+def test_rejects_nonpositive_batch_size() -> None:
+    with pytest.raises(ValueError, match="batch_size"):
+        KitaruClaudeRunner(batch_size=0)
 
 
 async def test_explicit_close_closes_inner_iterator_and_finalizes_once(
@@ -550,6 +614,7 @@ async def test_explicit_close_closes_inner_iterator_and_finalizes_once(
     await stream.aclose()
 
     assert fake.closed == 1
+    assert [node.name for node in nodes(client)] == ["query", "SystemMessage", "query"]
     assert len(client.sessions.updated) == 1
     assert client.sessions.updated[0][1].status.value == "failed"
     assert client.close_count == 1
@@ -654,6 +719,7 @@ async def test_cancellation_closes_inner_iterator_and_finalizes_once(
         await task
 
     assert fake.closed == 1
+    assert [node.name for node in nodes(client)] == ["query", "SystemMessage", "query"]
     assert len(client.sessions.updated) == 1
 
 
