@@ -22,7 +22,7 @@ from types import TracebackType
 from typing import Any, Literal, TextIO
 
 from pydantic import ValidationError
-from rich.console import Console
+from rich.console import Console, Group
 from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
@@ -385,7 +385,7 @@ def _emit_text(context: OutputContext, result: CommandResult) -> None:
         elif isinstance(value, list):
             _emit_rich_list(console, value)
         elif value is not None:
-            console.print(Text(_display_value(value)))
+            print(_display_value(value), file=context.stdout, flush=True)
         _emit_human_footer(console, result)
         for warning in result.warnings:
             Console(file=context.stderr).print(Text(f"Warning: {warning}"))
@@ -447,7 +447,7 @@ def _emit_rich_detail(console: Console, value: dict[str, Any]) -> None:
     table.add_column("Field", style="bold")
     table.add_column("Value")
     for key, item in value.items():
-        table.add_row(Text(str(key)), Text(_detail_value(item)))
+        table.add_row(Text(str(key)), _build_cell_text(_detail_value(item)))
     console.print(table)
 
 
@@ -607,7 +607,7 @@ def _emit_human_section(
     for human_field in fields:
         table.add_row(
             human_field.label,
-            Text(_human_field_value(value, human_field, detail=True)),
+            _build_cell_text(_human_field_value(value, human_field, detail=True)),
         )
     console.print(table)
 
@@ -716,15 +716,32 @@ def _display_value(value: Any) -> str:
     return _escape_terminal_controls(str(value))
 
 
+_ASCII_CONTROL_TRANSLATION: dict[int, str] = {
+    code: f"\\u{code:04x}"
+    for code in range(128)
+    if chr(code) not in {"\n", "\t"} and unicodedata.category(chr(code)).startswith("C")
+}
+
+
+def _build_cell_text(value: str) -> Text | Group:
+    """Wrap multiline cell text per line to avoid quadratic Rich splitting."""
+    if "\n" not in value:
+        return Text(value)
+    return Group(*(Text(line) for line in value.split("\n")))
+
+
 def _escape_terminal_controls(value: str) -> str:
     """Render unsafe terminal control characters as visible escapes."""
-    return "".join(
-        character
-        if character in {"\n", "\t"}
-        or not unicodedata.category(character).startswith("C")
-        else f"\\u{ord(character):04x}"
-        for character in value
-    )
+    if value.isascii():
+        return value.translate(_ASCII_CONTROL_TRANSLATION)
+    extra = {
+        ord(character): f"\\u{ord(character):04x}"
+        for character in set(value)
+        if ord(character) >= 128 and unicodedata.category(character).startswith("C")
+    }
+    if not extra:
+        return value.translate(_ASCII_CONTROL_TRANSLATION)
+    return value.translate({**_ASCII_CONTROL_TRANSLATION, **extra})
 
 
 def _write_json(stream: TextIO, payload: Any) -> None:

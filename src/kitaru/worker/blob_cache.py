@@ -18,6 +18,7 @@ import contextlib
 import hashlib
 import os
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -38,6 +39,7 @@ class BlobCache:
         """
         self._root = root
         self._max_bytes = max_bytes
+        self._lock = threading.Lock()
         self._root.mkdir(parents=True, exist_ok=True)
 
     def path(self, sha256: str) -> Path:
@@ -118,44 +120,60 @@ class BlobCache:
             with os.fdopen(handle, "wb") as file:
                 file.write(content)
             if self._max_bytes is not None:
-                self._evict_to_fit(len(content))
-            try:
-                os.replace(temp_name, path)
-            except OSError:
-                # Content-addressed, so an existing destination already holds
-                # the right content even when the rename itself failed.
-                if not path.exists():
-                    raise
-                Path(temp_name).unlink(missing_ok=True)
+                with self._lock:
+                    self._evict_to_fit(len(content), exclude_name=sha256)
+                    self._replace_temp_file(temp_name, path)
+            else:
+                self._replace_temp_file(temp_name, path)
         except BaseException:
             Path(temp_name).unlink(missing_ok=True)
             raise
         return path
 
-    def _evict_to_fit(self, incoming_bytes: int) -> None:
+    def _replace_temp_file(self, temp_name: str, path: Path) -> None:
+        """Atomically move a completed temp file into its content-addressed path."""
+        try:
+            os.replace(temp_name, path)
+        except OSError:
+            # Content-addressed, so an existing destination already holds
+            # the right content even when the rename itself failed.
+            if not path.exists():
+                raise
+            Path(temp_name).unlink(missing_ok=True)
+
+    def _evict_to_fit(
+        self, incoming_bytes: int, *, exclude_name: str | None = None
+    ) -> None:
         """Evict least-recently-used complete entries until content fits.
 
         Args:
             incoming_bytes: Size of the content about to be written.
+            exclude_name: Entry name being replaced, excluded from eviction and total.
         """
-        candidates: list[tuple[Path, float, int]] = []
-        for entry in self._root.iterdir():
-            if not entry.is_file() or entry.name.endswith(".part"):
-                continue
-            try:
-                stat = entry.stat()
-            except OSError:
-                # Another process sharing the cache evicted the entry first.
-                continue
-            candidates.append((entry, stat.st_mtime, stat.st_size))
-        candidates.sort(key=lambda candidate: candidate[1])
+        candidates: list[tuple[str, float, int]] = []
+        disk_total = 0
+        with os.scandir(self._root) as entries:
+            for entry in entries:
+                if entry.name.endswith(".part") or entry.name == exclude_name:
+                    continue
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    stat = entry.stat(follow_symlinks=False)
+                except OSError:
+                    # Another process sharing the cache evicted the entry first.
+                    continue
+                candidates.append((entry.path, stat.st_mtime, stat.st_size))
+                disk_total += stat.st_size
 
         assert self._max_bytes is not None
-        total = incoming_bytes + sum(size for _, _, size in candidates)
-        for entry, _, size in candidates:
-            if total <= self._max_bytes:
-                break
-            with contextlib.suppress(OSError):
-                entry.unlink()
-                # Only counts as reclaimed space once the unlink succeeds.
-                total -= size
+        total = incoming_bytes + disk_total
+        if total > self._max_bytes:
+            candidates.sort(key=lambda candidate: candidate[1])
+            for entry_path, _, size in candidates:
+                if total <= self._max_bytes:
+                    break
+                with contextlib.suppress(OSError):
+                    Path(entry_path).unlink()
+                    # Only counts as reclaimed space once the unlink succeeds.
+                    total -= size

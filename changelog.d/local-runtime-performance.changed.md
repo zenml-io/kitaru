@@ -1,0 +1,1 @@
+- Improved local runtime performance across the worker blob cache, CLI terminal output and startup, credential redaction and transcript generation, and SDK cursor pagination.

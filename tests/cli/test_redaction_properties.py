@@ -25,11 +25,12 @@ from uuid import UUID
 import pytest
 from hypothesis import assume, given
 from hypothesis import strategies as st
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 
 from kitaru.api_models.v1.session import TokenUsage
 from kitaru.cli.redaction import redact_data as cli_redact
 from kitaru.mcp.redaction import redact_data as mcp_redact
+from kitaru.redaction import redact
 
 _json = st.recursive(
     st.none() | st.booleans() | st.integers() | st.text(max_size=30),
@@ -498,3 +499,33 @@ def test_nested_provider_payloads_preserve_counts_and_mask_credentials() -> None
             }
         ]
     }
+
+
+@pytest.mark.parametrize("marker", ["K\u0130TKEY_secret", "K\u0131TKEY_secret"])
+def test_redact_handles_unicode_casefold_i_variants(marker: str) -> None:
+    """Inline redaction never misses Unicode case-insensitive regex matches."""
+    assert "secret" not in redact(f"prefix {marker} suffix")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("KITKEY_secret123", "KITKEY_***"),
+        ("ZENPROKEY_secret123", "ZENPROKEY_***"),
+        ("Bearer secret123", "Bearer ***"),
+    ],
+)
+def test_redact_handles_str_subclass_with_custom_lower(raw: str, expected: str) -> None:
+    """A str subclass overriding lower() cannot bypass inline credential redaction."""
+
+    class CasePreservingStr(str):
+        def lower(self) -> str:
+            return self
+
+    assert redact(CasePreservingStr(raw)) == expected
+    assert cli_redact({"note": CasePreservingStr(raw)}) == {"note": expected}
+
+
+def test_redact_data_normalizes_root_model_none() -> None:
+    """A RootModel wrapping None normalizes to None instead of [unavailable]."""
+    assert cli_redact(RootModel[None](None)) is None

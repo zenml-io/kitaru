@@ -17,6 +17,7 @@ import re
 from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -134,6 +135,9 @@ _TOKEN_COUNT_WORDS = frozenset(
 )
 _PLURAL_TOKEN_KEY = re.compile(r"[a-z0-9][_-]tokens$", re.IGNORECASE)
 _SECRET_VALUE = re.compile(r"(?i)(bearer\s+|KITKEY_|ZENPROKEY_)[^\s,;\]\}\"']+")
+_ACRONYM_BOUNDARY = re.compile(r"([A-Z])([A-Z][a-z])")
+_CAMEL_BOUNDARY = re.compile(r"([a-z0-9])([A-Z])")
+_ALPHA_WORDS = re.compile(r"[a-z]+")
 
 MASKED = "***"
 """The text that stands in for a masked value."""
@@ -141,16 +145,28 @@ MASKED = "***"
 _TOKEN_USAGE_KEYS = frozenset(TokenUsage.model_fields)
 _DIGITS = re.compile(r"[0-9]+")
 _MAX_DEPTH = 64
+_MAX_CACHED_KEY_LENGTH = 256
+
+
+class _KeyMaskPolicy(Enum):
+    """Per-key masking decision independent of the associated value."""
+
+    NEVER = 0
+    ALWAYS = 1
+    USAGE_FIELD = 2
+    TOKENS_CONTAINER = 3
+    TOKEN_COUNT = 4
+    PLURAL_TOKEN = 5
 
 
 def _split_name_words(name: str) -> list[str]:
     """Split a setting or field name into lowercase alphabetic words."""
     # One capital before the word, not `[A-Z]+`: the same split, without
     # backtracking that grows with the square of a long all-caps name.
-    spaced = re.sub(r"([A-Z])([A-Z][a-z])", r"\1_\2", name)
-    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", spaced)
+    spaced = _ACRONYM_BOUNDARY.sub(r"\1_\2", name)
+    spaced = _CAMEL_BOUNDARY.sub(r"\1_\2", spaced)
     # Digits drop out, so `API_KEY1` and `TOKEN2` end in their nouns.
-    return re.findall(r"[a-z]+", spaced.lower())
+    return _ALPHA_WORDS.findall(spaced.lower())
 
 
 def _is_explicit_credential_token_name(words: list[str]) -> bool:
@@ -194,7 +210,19 @@ def is_credential_name(name: str) -> bool:
 
 def redact(value: str) -> str:
     """Mask recognizable credentials in a string."""
-    return _SECRET_VALUE.sub(lambda match: f"{match.group(1)}***", value)
+    if len(value) < 8:
+        return value
+    if type(value) is str:
+        lowered = value.lower()
+        if (
+            "bearer" not in lowered
+            and "kitkey_" not in lowered
+            and "zenprokey_" not in lowered
+            and "\u0130" not in value
+            and "\u0131" not in value
+        ):
+            return value
+    return _SECRET_VALUE.sub(r"\1***", value)
 
 
 def redact_data(value: Any, *, key: str | None = None) -> Any:
@@ -222,26 +250,62 @@ def _redact_data(
         return MASKED
     if depth >= _MAX_DEPTH:
         return "[depth limit]"
-    if isinstance(value, BaseModel):
+    value_type = type(value)
+    if value_type is str:
+        return redact(value) if mask else value
+    if value is None or value_type is bool or value_type is int or value_type is float:
+        return value
+    if (
+        value_type is not dict
+        and value_type is not list
+        and isinstance(value, BaseModel)
+    ):
         # JSON-mode dumping collapses mixed keys before we can disambiguate them.
         value = value.model_dump(mode="python")
-    if isinstance(value, (dict, list, tuple, set)):
+        value_type = type(value)
+        if (
+            value is None
+            or value_type is bool
+            or value_type is int
+            or value_type is float
+        ):
+            return value
+        if value_type is str:
+            return redact(value) if mask else value
+    if (
+        value_type is dict
+        or value_type is list
+        or isinstance(value, (dict, list, tuple, set))
+    ):
         identity = id(value)
         if identity in active_ids:
             return "[cycle]"
         active_ids.add(identity)
         try:
-            if isinstance(value, dict):
+            next_depth = depth + 1
+            if value_type is dict or isinstance(value, dict):
                 if mask and key == "value_counts":
                     return _redact_value_counts(
                         value, depth=depth, active_ids=active_ids
                     )
-                reserved = {item_key for item_key in value if isinstance(item_key, str)}
+                reserved: set[str] | None = None
                 result: dict[str, Any] = {}
                 for item_key, item in value.items():
-                    original_key = str(item_key)
-                    output_key = original_key
-                    if not isinstance(item_key, str):
+                    if type(item_key) is str:
+                        original_key = item_key
+                        output_key = item_key
+                    elif isinstance(item_key, str):
+                        original_key = str(item_key)
+                        output_key = original_key
+                    else:
+                        if reserved is None:
+                            reserved = {
+                                existing_key
+                                for existing_key in value
+                                if isinstance(existing_key, str)
+                            }
+                        original_key = str(item_key)
+                        output_key = original_key
                         suffix = 2
                         while output_key in reserved or output_key in result:
                             output_key = f"{original_key} [{suffix}]"
@@ -249,14 +313,14 @@ def _redact_data(
                     result[output_key] = _redact_data(
                         item,
                         key=original_key,
-                        depth=depth + 1,
+                        depth=next_depth,
                         active_ids=active_ids,
                         mask=mask,
                     )
                 return result
             return [
                 _redact_data(
-                    item, key=None, depth=depth + 1, active_ids=active_ids, mask=mask
+                    item, key=None, depth=next_depth, active_ids=active_ids, mask=mask
                 )
                 for item in value
             ]
@@ -274,7 +338,7 @@ def _redact_data(
         return str(value)
     if isinstance(value, str):
         return redact(value) if mask else value
-    if value is None or isinstance(value, (bool, int, float)):
+    if isinstance(value, (bool, int, float)):
         return value
     return "[unavailable]"
 
@@ -312,36 +376,57 @@ def _redact_value_counts(
     return result
 
 
-def _should_mask_key(key: str, value: Any) -> bool:
-    """Return whether a mapping key must be masked for the given value."""
+def _classify_key_uncached(key: str) -> _KeyMaskPolicy:
+    """Classify how a mapping key's value must be checked for masking."""
     words = _split_name_words(key)
     if _is_explicit_credential_token_name(words):
-        return True
+        return _KeyMaskPolicy.ALWAYS
     is_token_count = _is_token_count_name(words)
     # Token usage and plural token-count fields hold counts, so non-count
     # values under them are masked like credentials.
     if not (_is_credential_words(words) or key in _TOKEN_USAGE_KEYS or is_token_count):
-        return False
-    return not _is_token_usage(value, key=key, is_token_count=is_token_count)
-
-
-def _is_token_usage(value: Any, *, key: str, is_token_count: bool = False) -> bool:
-    """Recognize only numeric token usage fields, including per-call means."""
+        return _KeyMaskPolicy.NEVER
     if key in _TOKEN_USAGE_KEYS:
-        return _is_usage_count(value)
+        return _KeyMaskPolicy.USAGE_FIELD
     if key == "tokens":
+        return _KeyMaskPolicy.TOKENS_CONTAINER
+    if is_token_count:
+        return _KeyMaskPolicy.TOKEN_COUNT
+    if _PLURAL_TOKEN_KEY.search(key):
+        return _KeyMaskPolicy.PLURAL_TOKEN
+    return _KeyMaskPolicy.ALWAYS
+
+
+@lru_cache(maxsize=4096)
+def _classify_key_cached(key: str) -> _KeyMaskPolicy:
+    """Cache mask-policy lookup for ordinary-length mapping keys."""
+    return _classify_key_uncached(key)
+
+
+def _should_mask_key(key: str, value: Any) -> bool:
+    """Return whether a mapping key must be masked for the given value."""
+    policy = (
+        _classify_key_cached(key)
+        if len(key) <= _MAX_CACHED_KEY_LENGTH
+        else _classify_key_uncached(key)
+    )
+    if policy is _KeyMaskPolicy.NEVER:
+        return False
+    if policy is _KeyMaskPolicy.ALWAYS:
+        return True
+    if policy is _KeyMaskPolicy.USAGE_FIELD:
+        return not _is_usage_count(value)
+    if policy is _KeyMaskPolicy.TOKENS_CONTAINER:
         if isinstance(value, dict):
-            return all(
+            return not all(
                 field in _TOKEN_USAGE_KEYS and _is_usage_count(count)
                 for field, count in value.items()
             )
         # A bare `tokens` total is a raw API count, so a fractional one is suspect.
-        return _is_whole_token_count(value)
-    if is_token_count:
-        return _is_whole_usage_count(value)
-    if _PLURAL_TOKEN_KEY.search(key):
-        return _is_whole_token_count(value)
-    return False
+        return not _is_whole_token_count(value)
+    if policy is _KeyMaskPolicy.TOKEN_COUNT:
+        return not _is_whole_usage_count(value)
+    return not _is_whole_token_count(value)
 
 
 def _is_usage_count(value: Any) -> bool:
