@@ -478,6 +478,25 @@ async def test_fetch_bisects_a_batch_when_it_fills_the_row_limit(
     assert all(len(session.nodes) >= 1 for session in sessions)
 
 
+async def test_full_single_trace_terminates_nested_bisection(
+    fake_logfire: FakeLogfire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the one row from a full single-trace response, in request order."""
+    monkeypatch.setattr(api_module, "_ROW_LIMIT", 1)
+    ids = [TRACE_ID_1, TRACE_ID_2, TRACE_ID_3]
+    fake_logfire.batch_builders = [lambda batch: _standalone_rows(batch[-1])] * 5
+
+    payloads = await collect_payloads(fetch({"trace_ids": ids}))
+
+    assert fake_logfire.requested_batches == [ids, ids[:1], ids[1:], ids[1:2], ids[2:]]
+    assert [
+        item.metadata["logfire.trace_ids"][0]
+        for payload in payloads
+        for item in parse(payload, {})
+        if isinstance(item, ImportedSession)
+    ] == ids
+
+
 async def test_fetch_by_time_window_bounds_concurrency_across_groups(
     fake_logfire: FakeLogfire, monkeypatch: pytest.MonkeyPatch
 ) -> None:

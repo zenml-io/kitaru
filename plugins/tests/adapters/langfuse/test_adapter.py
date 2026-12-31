@@ -266,6 +266,27 @@ async def test_poll_restarts_stability_when_same_count_has_different_data(
     assert result.observations[0].output == '"new"'
 
 
+async def test_poll_restarts_stability_after_metadata_changes(fake_langfuse):
+    root = build_observation_v2("root", "trace", metadata={"join": "x" * 200})
+    first = build_observations_page([root])
+    expanded = build_observations_page(
+        [root.model_copy(update={"metadata": {"join": "x" * 300}})]
+    )
+    fake_langfuse.observation_pages["trace"] = [
+        first,
+        expanded,
+        first,
+        build_observations_page([]),
+        first,
+        expanded,
+        first,
+        expanded,
+    ]
+    result = await api_module.wait_for_trace("trace")
+    assert result.observations[0].metadata == {"join": "x" * 300}
+    assert len(fake_langfuse.requested) == 8
+
+
 async def test_poll_accepts_logical_root_with_a_physical_parent(fake_langfuse):
     root = build_observation_v2(
         "root", "trace", parent_id="remote-parent", is_root_observation=True

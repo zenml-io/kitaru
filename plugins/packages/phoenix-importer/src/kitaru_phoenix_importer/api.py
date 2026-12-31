@@ -194,10 +194,24 @@ def _parse_span_time(value: Any) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
+def _can_reuse_spans(spans: list[Any], until: datetime) -> bool:
+    """Refetch traces with missing ancestors or spans reaching the window end."""
+    ids = {span["context"]["span_id"] for span in spans}
+    for span in spans:
+        parent = span.get("parent_id")
+        if parent is not None and parent not in ids:
+            return False
+        # A child can outlive the root and have descendants starting at until.
+        end = _parse_span_time(span.get("end_time"))
+        if end is None or end >= until:
+            return False
+    return True
+
+
 async def _list_window_traces(
     client: AsyncClient, project: str, since: datetime, until: datetime
 ) -> tuple[list[str], dict[str, list[Any]]]:
-    """List traces rooted in a time window and retain their complete spans.
+    """List traces rooted in a time window and retain reusable spans.
 
     Args:
         client: Phoenix client.
@@ -206,14 +220,13 @@ async def _list_window_traces(
         until: Upper bound of span start time.
 
     Returns:
-        Trace ids ordered by root start time and spans for traces that
-        finished within the window.
+        Trace ids ordered by root start time and spans for traces with
+        no missing parents or observed spans reaching the upper bound.
     """
     # get_spans has no ordering parameter, so sort the root spans here
     # before collecting trace ids.
     starts: dict[str, datetime] = {}
     by_trace: dict[str, list[Any]] = {}
-    boundary: set[str] = set()
     spans = await retry_rate_limited(
         functools.partial(
             client.spans.get_spans,
@@ -233,12 +246,12 @@ async def _list_window_traces(
                 _parse_span_time(span.get("start_time"))
                 or datetime.min.replace(tzinfo=UTC),
             )
-        # A child can outlive the root and have descendants starting after until.
-        end = _parse_span_time(span.get("end_time"))
-        if end is None or end > until:
-            boundary.add(trace_id)
     trace_ids = sorted(starts, key=lambda trace_id: (starts[trace_id], trace_id))
-    return trace_ids, {key: by_trace[key] for key in trace_ids if key not in boundary}
+    return trace_ids, {
+        key: by_trace[key]
+        for key in trace_ids
+        if _can_reuse_spans(by_trace[key], until)
+    }
 
 
 def _chunk_trace_ids(trace_ids: list[str]) -> list[list[str]]:
@@ -292,7 +305,7 @@ async def _fetch_batch_payload(
         batch: Batch of Phoenix trace ids, in listing order.
         project: Phoenix project identifier.
         client: Phoenix client.
-        window_spans: Complete traces remaining from the window listing.
+        window_spans: Reusable spans remaining from the window listing.
 
     Returns:
         Trace payload bytes covering every batch trace with spans, ordered
@@ -313,8 +326,8 @@ async def _fetch_batch_payload(
 async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
     """Fetch one parser payload per batch of matching traces, oldest first.
 
-    Reuse spans from the window listing and fetch only traces that may
-    extend past its end. Exact ids always fetch the full trace. Batches
+    Reuse spans from the window listing unless a parent is missing or a
+    span reaches its end. Exact ids always fetch the full trace. Batches
     of at most _TRACES_PER_BATCH are fetched concurrently,
     up to the query's concurrency, and yielded back in listing order, each
     payload holding every fetched trace of its batch so the parser still

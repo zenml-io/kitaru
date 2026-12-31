@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Reuse spans from Phoenix time-window queries and fetch a trace again only when a span has no known end time or ends after the window.
+- Reuse spans from Phoenix time-window queries and fetch a trace again when a parent is missing or a span has no known end time or reaches the end of the window.
 
 ## 0.5.0 - 2026-11-25
 

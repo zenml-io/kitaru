@@ -209,6 +209,10 @@ def _decode_io(value: Any) -> Any:
     return value
 
 
+class _MetadataChanged(SessionImportError):
+    """Observations changed between the initial read and metadata expansion."""
+
+
 class FetchedTrace(BaseModel):
     """A trace reconstructed from all pages of the observations API."""
 
@@ -280,6 +284,15 @@ async def _list_observations(
             )
 
 
+def _needs_expansion(value: Any) -> bool:
+    """Check a metadata value for a potentially truncated string or join key."""
+    if isinstance(value, dict):
+        return any(_needs_expansion(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_needs_expansion(item) for item in value)
+    return isinstance(value, str) and len(value) >= _METADATA_TRUNCATION_LENGTH
+
+
 async def fetch_trace(trace_id: str) -> FetchedTrace:
     """Fetch every observation of one exact trace, including all cursor pages.
 
@@ -299,9 +312,7 @@ async def fetch_trace(trace_id: str) -> FetchedTrace:
         keys = {
             key
             for key, value in (row.metadata or {}).items()
-            if key not in _EXPAND_METADATA
-            and isinstance(value, str)
-            and len(value) >= _METADATA_TRUNCATION_LENGTH
+            if key not in _EXPAND_METADATA and _needs_expansion(value)
         }
         if keys:
             needed[index] = keys
@@ -318,7 +329,7 @@ async def fetch_trace(trace_id: str) -> FetchedTrace:
             row = observations[index]
             values = by_id.get((row.trace_id, row.id), {})
             if not keys.issubset(values):
-                raise SessionImportError(
+                raise _MetadataChanged(
                     "Langfuse observations changed during metadata expansion. "
                     "Try the import again."
                 )
@@ -348,7 +359,7 @@ async def wait_for_trace(trace_id: str) -> FetchedTrace:
     while True:
         try:
             trace = await fetch_trace(trace_id)
-        except NotFoundError:
+        except (NotFoundError, _MetadataChanged):
             previous = None
         else:
             roots = [row for row in trace.observations if _is_root(row)]

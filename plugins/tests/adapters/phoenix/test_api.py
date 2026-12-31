@@ -125,7 +125,7 @@ async def test_fetch_preserves_more_than_1000_spans_with_real_sdk_pagination(
             start_time=(
                 since + timedelta(seconds=0 if same_timestamp else index)
             ).isoformat(),
-            end_time=until.isoformat(),
+            end_time=(until - timedelta(seconds=1)).isoformat(),
         )
         for index in range(1005)
     ]
@@ -178,6 +178,24 @@ async def test_fetch_preserves_more_than_1000_spans_with_real_sdk_pagination(
                 span["context"]["span_id"] for span in spans
             }
     assert cursors == [None, *map(str, range(100, 1005, 100))]
+
+
+async def test_window_refetches_trace_with_missing_parent(
+    fake_phoenix: FakePhoenix,
+) -> None:
+    """A span outside the window may connect a visible child to its root."""
+    root = build_span("root", "trace")
+    middle = build_span(
+        "middle", "trace", parent_id="root", start_time="2026-08-27T08:59:59Z"
+    )
+    child = build_span("child", "trace", parent_id="middle")
+    fake_phoenix.list_pages = [[root, child]]
+    fake_phoenix.span_builders = [lambda _: [root, middle, child]]
+
+    [payload] = await collect_payloads(
+        fetch({"since": "2026-08-27T09:00:00Z", "until": "2026-08-27T11:00:00Z"})
+    )
+    assert payload == serialize_spans([root, middle, child], project=PROJECT)
 
 
 async def test_time_window_fetch_batches_traces_and_preserves_oldest_first_order(
@@ -239,14 +257,18 @@ async def test_time_window_fetch_batches_traces_and_preserves_oldest_first_order
     ]
 
 
+@pytest.mark.parametrize(
+    "end_time", ["2026-08-27T13:00:00+02:00", "2026-08-27T13:00:01+02:00"]
+)
 async def test_window_refetches_only_unfinished_and_boundary_traces(
     fake_phoenix: FakePhoenix,
+    end_time: str,
 ) -> None:
     """Keep complete spans and replace partial traces, including late children."""
     complete = build_complete_spans("b")
     unfinished = build_span("initial", "a") | {"end_time": None}
     crossing = build_complete_spans("c")
-    crossing[1]["end_time"] = "2026-08-27T13:00:01+02:00"
+    crossing[1]["end_time"] = end_time
     fake_phoenix.list_pages = [
         [
             *reversed(crossing),

@@ -783,6 +783,27 @@ async def test_short_custom_metadata_needs_only_one_read(fake_langfuse):
     assert len(fake_langfuse.observation_calls) == 1
 
 
+async def test_nested_join_metadata_expands_only_the_parent_key(fake_langfuse):
+    root = build_observation_v2(
+        "root", "trace", metadata={"customer": {"case": "x" * 200}, "region": "eu"}
+    )
+    expanded = build_observation_v2(
+        "root", "trace", metadata={"customer": {"case": "x" * 300}}
+    )
+    fake_langfuse.observation_pages["trace"] = [
+        build_observations_page([root]),
+        build_observations_page([expanded]),
+    ]
+
+    trace = await fetch_trace("trace")
+
+    assert trace.observations[0].metadata == {
+        "customer": {"case": "x" * 300},
+        "region": "eu",
+    }
+    assert fake_langfuse.observation_calls[-1]["expand_metadata"] == "customer"
+
+
 async def test_custom_metadata_is_expanded_before_parser_join(fake_langfuse):
     attributes = {"model": "z" * 300}
     root = build_observation_v2(
