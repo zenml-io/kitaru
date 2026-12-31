@@ -15,9 +15,22 @@
 
 import uuid
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 
-from sqlalchemy import not_, or_, select
+from sqlalchemy import (
+    DateTime,
+    String,
+    Text,
+    bindparam,
+    column,
+    func,
+    not_,
+    or_,
+    select,
+    update,
+)
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
 from kitaru.api_models.v1.job import JobStatus
 from kitaru.api_models.v1.task import TaskStatus
@@ -225,9 +238,9 @@ class SQLJobRepository(BaseSQLRepository[JobORM]):
     async def update_many(self, jobs: list[Job]) -> list[Job]:
         """Persist changes to many existing jobs in one round trip.
 
-        Every job row is already loaded and locked in the session's identity
-        map by ``get_many_locked``, so ``_get_row`` resolves from memory and
-        the changes flush as one batch.
+        Locks the target rows in ascending id order and updates them in a
+        single statement. When any job id is missing, no rows are modified
+        and ``JobNotFound`` is raised.
 
         Args:
             jobs: Jobs with modified fields.
@@ -240,13 +253,83 @@ class SQLJobRepository(BaseSQLRepository[JobORM]):
         """
         if not jobs:
             return []
-        rows = []
-        for job in jobs:
-            row = await self._get_row(job.id)
-            row.apply(job)
-            rows.append(row)
+        latest_by_id = {job.id: job for job in jobs}
+        ordered = [latest_by_id[job_id] for job_id in sorted(latest_by_id)]
+        ids = [job.id for job in ordered]
+        ids_param = bindparam("ids", ids, type_=ARRAY(PG_UUID(as_uuid=True)))
+        locked = (
+            select(JobORM.id)
+            .where(JobORM.id == func.any(ids_param))
+            .order_by(JobORM.id.asc())
+            .with_for_update(key_share=True)
+            .cte("locked")
+            .prefix_with("MATERIALIZED")
+        )
+        updates = (
+            func.unnest(
+                ids_param,
+                bindparam(
+                    "statuses",
+                    [job.status.value for job in ordered],
+                    type_=ARRAY(String),
+                ),
+                bindparam(
+                    "cancel_requested_ats",
+                    [job.cancel_requested_at for job in ordered],
+                    type_=ARRAY(DateTime(timezone=True)),
+                ),
+                bindparam(
+                    "started_ats",
+                    [job.started_at for job in ordered],
+                    type_=ARRAY(DateTime(timezone=True)),
+                ),
+                bindparam(
+                    "ended_ats",
+                    [job.ended_at for job in ordered],
+                    type_=ARRAY(DateTime(timezone=True)),
+                ),
+                bindparam(
+                    "errors",
+                    [job.error for job in ordered],
+                    type_=ARRAY(Text),
+                ),
+            )
+            .table_valued(
+                column("id", PG_UUID(as_uuid=True)),
+                column("status", String),
+                column("cancel_requested_at", DateTime(timezone=True)),
+                column("started_at", DateTime(timezone=True)),
+                column("ended_at", DateTime(timezone=True)),
+                column("error", Text),
+            )
+            .render_derived(name="updates")
+        )
+        statement = (
+            update(JobORM)
+            .where(
+                JobORM.id == updates.c.id,
+                JobORM.id == func.any(ids_param),
+                select(func.count()).select_from(locked).scalar_subquery()
+                == len(ordered),
+            )
+            .values(
+                status=updates.c.status,
+                cancel_requested_at=updates.c.cancel_requested_at,
+                started_at=updates.c.started_at,
+                ended_at=updates.c.ended_at,
+                error=updates.c.error,
+                updated=datetime.now(UTC),
+            )
+            .returning(JobORM)
+            .execution_options(synchronize_session=False, populate_existing=True)
+        )
+        rows = (await self._session.scalars(statement)).all()
         await self._flush()
-        return [row.to_domain() for row in rows]
+        if len(rows) != len(ordered):
+            missing_id = await self._find_first_missing_id([job.id for job in jobs])
+            raise self._not_found(missing_id)
+        updated_by_id = {row.id: row.to_domain() for row in rows}
+        return [updated_by_id[job.id].model_copy() for job in jobs]
 
     async def delete(self, job_id: uuid.UUID) -> None:
         """Delete a job by id, cascading its tasks.

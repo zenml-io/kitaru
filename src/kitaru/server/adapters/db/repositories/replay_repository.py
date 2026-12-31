@@ -15,8 +15,20 @@
 
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
 
-from sqlalchemy import NotNullable, func, select
+from sqlalchemy import (
+    NotNullable,
+    String,
+    Text,
+    bindparam,
+    column,
+    func,
+    select,
+    update,
+)
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
 from kitaru.api_models.v1.replay import ReplayStatus
 from kitaru.server.adapters.db.filtering import (
@@ -253,9 +265,10 @@ class SQLReplayRepository(BaseSQLRepository[ReplayORM]):
     async def update_many(self, replays: list[Replay]) -> list[Replay]:
         """Persist changes to many existing replays in one round trip.
 
-        No replay row is locked ahead of this call, so the rows are applied
-        in id order, the first lock each row's update takes is acquired in
-        the same order every caller touching many replay rows takes.
+        Locks the target rows in ascending id order and updates them in a
+        single statement so concurrent multi-row callers acquire locks in the
+        same order. When any replay id is missing, no rows are modified and
+        ``ReplayNotFound`` is raised.
 
         Args:
             replays: Replays with modified fields.
@@ -268,13 +281,70 @@ class SQLReplayRepository(BaseSQLRepository[ReplayORM]):
         """
         if not replays:
             return []
-        rows = []
-        for replay in sorted(replays, key=lambda replay: replay.id):
-            row = await self._get_row(replay.id)
-            row.apply(replay)
-            rows.append(row)
+        sorted_replays = sorted(replays, key=lambda replay: replay.id)
+        latest_by_id = {replay.id: replay for replay in sorted_replays}
+        ordered = list(latest_by_id.values())
+        ids = [replay.id for replay in ordered]
+        ids_param = bindparam("ids", ids, type_=ARRAY(PG_UUID(as_uuid=True)))
+        locked = (
+            select(ReplayORM.id)
+            .where(ReplayORM.id == func.any(ids_param))
+            .order_by(ReplayORM.id.asc())
+            .with_for_update(key_share=True)
+            .cte("locked")
+            .prefix_with("MATERIALIZED")
+        )
+        updates = (
+            func.unnest(
+                ids_param,
+                bindparam(
+                    "result_session_ids",
+                    [replay.result_session_id for replay in ordered],
+                    type_=ARRAY(PG_UUID(as_uuid=True)),
+                ),
+                bindparam(
+                    "statuses",
+                    [replay.status.value for replay in ordered],
+                    type_=ARRAY(String),
+                ),
+                bindparam(
+                    "errors",
+                    [replay.error for replay in ordered],
+                    type_=ARRAY(Text),
+                ),
+            )
+            .table_valued(
+                column("id", PG_UUID(as_uuid=True)),
+                column("result_session_id", PG_UUID(as_uuid=True)),
+                column("status", String),
+                column("error", Text),
+            )
+            .render_derived(name="updates")
+        )
+        statement = (
+            update(ReplayORM)
+            .where(
+                ReplayORM.id == updates.c.id,
+                ReplayORM.id == func.any(ids_param),
+                select(func.count()).select_from(locked).scalar_subquery()
+                == len(ordered),
+            )
+            .values(
+                result_session_id=updates.c.result_session_id,
+                status=updates.c.status,
+                error=updates.c.error,
+                updated=datetime.now(UTC),
+            )
+            .returning(ReplayORM)
+            .execution_options(synchronize_session=False, populate_existing=True)
+        )
+        rows = (await self._session.scalars(statement)).all()
         await self._flush()
-        return [row.to_domain() for row in rows]
+        if len(rows) != len(ordered):
+            missing_id = await self._find_first_missing_id(ids)
+            raise self._not_found(missing_id)
+        updated_by_id = {row.id: row.to_domain() for row in rows}
+        return [updated_by_id[replay.id].model_copy() for replay in sorted_replays]
 
     async def delete(self, replay_id: uuid.UUID) -> None:
         """Delete a replay by id.

@@ -1,0 +1,1 @@
+- Fixed a database query bottleneck when canceling or settling large experiment runs, reducing batch job and replay updates from `2N` queries to a single statement.
