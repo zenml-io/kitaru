@@ -268,8 +268,9 @@ async def calibrate_evaluator_version(
     becomes tested, which locks its code. Clients observe HTTP 201
     on success, with no created jobs when every expected session is scored
     or being scored, 404 when the evaluator, the version, or the connection
-    does not exist, 409 when the version is still being written, and 422
-    when the body carries params.
+    does not exist, 409 when the version is still being written, was
+    discarded, or was rejected and the set is not test, and 422 when the
+    body carries params.
 
     Args:
         evaluator_id: Id of the evaluator.

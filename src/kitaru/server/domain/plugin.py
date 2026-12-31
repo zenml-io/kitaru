@@ -811,6 +811,17 @@ class PluginVersion(DomainModel):
         self.state = PluginVersionState.WRITING
         self.change_request = request
 
+    def check_comparable(self) -> None:
+        """Require a version that may still be compared to decide on it.
+
+        Raises:
+            InvalidPluginVersionState: The version was rejected.
+        """
+        if self.state is PluginVersionState.REJECTED:
+            self._raise_state(
+                "be calibrated on train or validation; create a new draft instead"
+            )
+
     def lock_for_calibration(self) -> None:
         """Lock a draft's code because calibration is about to score it.
 

@@ -461,8 +461,8 @@ class EvaluatorExpectationService:
             PluginNotFound: No evaluator has this id.
             PluginVersionNotFound: The evaluator has no version with this
                 number.
-            InvalidPluginVersionState: The version is still being written or
-                was discarded.
+            InvalidPluginVersionState: The version is still being written, was
+                discarded, or was rejected and the set is not test.
 
         Returns:
             Sessions holding a confirmed expectation of the evaluator in the
@@ -479,6 +479,10 @@ class EvaluatorExpectationService:
             evaluator_version = await self._plugins.get_version(
                 evaluator_id, version, exclusive=True
             )
+        # Train and validation decide on a version, so they have nothing left to
+        # say about a rejected one. Test still grades it.
+        if split is not ExpectationSplit.TEST:
+            evaluator_version.check_comparable()
         was_editable = evaluator_version.is_editable()
         # Refuses a discarded version; a locked one stays as it is.
         evaluator_version.lock_for_calibration()

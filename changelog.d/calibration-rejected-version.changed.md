@@ -1,0 +1,1 @@
+- A rejected evaluator version can no longer be calibrated on the train or validation set. The server answers 409 and says to create a new draft instead. Test still runs on rejected versions.

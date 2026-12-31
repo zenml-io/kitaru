@@ -51,6 +51,7 @@ from kitaru.server.domain.evaluator_expectation import (
     InvalidEvaluatorExpectation,
 )
 from kitaru.server.domain.plugin import (
+    InvalidPluginVersionState,
     PackagePluginSource,
     Plugin,
     PluginKind,
@@ -280,6 +281,26 @@ async def test_list_unscored_sessions_groups_by_agent(harness: Harness) -> None:
         await harness.service.get_calibration_backlog(
             evaluator.id, 99, ExpectationSplit.VALIDATION, ACTOR
         )
+
+
+@pytest.mark.parametrize("split", [ExpectationSplit.TRAIN, ExpectationSplit.VALIDATION])
+async def test_rejected_version_only_calibrates_on_test(
+    harness: Harness, split: ExpectationSplit
+) -> None:
+    """Refuse the sets that decide on a version once it was rejected."""
+    evaluator = await harness.create_evaluator()
+    await harness.plugins.create_version(evaluator.id, SOURCE, None)
+    rejected = await harness.plugins.create_version(evaluator.id, SOURCE, None)
+    rejected.reject(current_version=1)
+    await harness.plugins.update_version(rejected)
+    with pytest.raises(InvalidPluginVersionState, match="create a new draft"):
+        await harness.service.get_calibration_backlog(
+            evaluator.id, rejected.version, split, ACTOR
+        )
+    backlog = await harness.service.get_calibration_backlog(
+        evaluator.id, rejected.version, ExpectationSplit.TEST, ACTOR
+    )
+    assert backlog.unscored_session_ids == {}
 
 
 async def test_get_calibration_orders_mismatches_first(harness: Harness) -> None:
