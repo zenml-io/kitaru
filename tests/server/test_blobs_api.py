@@ -139,7 +139,10 @@ async def test_get_blob_not_found(client: httpx.AsyncClient) -> None:
     missing_id = uuid.uuid4()
     response = await client.get(f"/api/v1/blobs/{missing_id}")
     assert response.status_code == 404
-    assert response.json() == {"detail": f"Blob {missing_id} was not found"}
+    assert response.json() == {
+        "detail": f"Blob {missing_id} was not found",
+        "details": {"resource": "blob", "id": str(missing_id)},
+    }
 
 
 async def test_download_blob(client: httpx.AsyncClient) -> None:

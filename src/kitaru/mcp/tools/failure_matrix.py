@@ -21,6 +21,7 @@ from kitaru.api_models.v1.filter import (
 from kitaru.api_models.v1.session import SessionListParams, SessionResponse
 from kitaru.api_models.v1.session_node import SessionNodeListParams, SessionNodeResponse
 from kitaru.client.api_client import KitaruAPIClient
+from kitaru.client.exceptions import APIError, TokenGrantError, ValidationError
 from kitaru.mcp.errors import MCPToolError
 from kitaru.mcp.lifecycle import MCPServerState
 from kitaru.mcp.models.common import ToolSuccessPayload
@@ -162,9 +163,9 @@ class _AnalyzedGroup:
 async def _fetch_groups(
     state: MCPServerState, request: FailureMatrixRequest
 ) -> tuple[GroupRecords, ...]:
-    filters = [request.filter]
+    group_specs: list[tuple[Filter | None, str]] = [(request.filter, "filter")]
     if request.compare_filter is not None:
-        filters.append(request.compare_filter)
+        group_specs.append((request.compare_filter, "compare_filter"))
     return tuple(
         await asyncio.gather(
             *(
@@ -173,8 +174,9 @@ async def _fetch_groups(
                     session_filter,
                     request.max_sessions,
                     state.settings.pool_size,
+                    filter_argument=filter_argument,
                 )
-                for session_filter in filters
+                for session_filter, filter_argument in group_specs
             )
         )
     )
@@ -208,11 +210,31 @@ def _analyze(
     ]
 
 
+def _rewrite_filter_argument(error: APIError, argument: str) -> APIError:
+    """Return an APIError copy naming the caller's filter argument."""
+    if (
+        argument == "filter"
+        or isinstance(error, TokenGrantError)
+        or error.details is None
+        or error.details.get("argument") != "filter"
+    ):
+        return error
+    error_cls = ValidationError if isinstance(error, ValidationError) else APIError
+    return error_cls(
+        error.status_code,
+        error.detail,
+        code=error.code,
+        details={**error.details, "argument": argument},
+    )
+
+
 async def fetch_group(
     client: KitaruAPIClient,
     session_filter: Filter | None,
     max_sessions: int,
     concurrency: int,
+    *,
+    filter_argument: str = "filter",
 ) -> GroupRecords:
     """Fetch the newest matching sessions with their nodes, marks, and evaluations."""
     params = SessionListParams(
@@ -222,7 +244,13 @@ async def fetch_group(
     )
     sessions: list[SessionResponse] = []
     while len(sessions) <= max_sessions:
-        page = await client.sessions.list(params)
+        try:
+            page = await client.sessions.list(params)
+        except APIError as error:
+            rewritten = _rewrite_filter_argument(error, filter_argument)
+            if rewritten is not error:
+                raise rewritten from error
+            raise
         sessions.extend(page.items)
         if page.next_cursor is None:
             break

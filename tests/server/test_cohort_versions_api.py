@@ -192,11 +192,17 @@ async def test_create_cohort_version_added_session_missing(
     client: httpx.AsyncClient, cohort_id: str
 ) -> None:
     """Observe HTTP 422 when an added session does not exist."""
+    missing_session_id = uuid.uuid4()
     response = await client.post(
         f"/api/v1/cohorts/{cohort_id}/versions",
-        json={"add_session_ids": [str(uuid.uuid4())]},
+        json={"add_session_ids": [str(missing_session_id)]},
     )
     assert response.status_code == 422
+    assert response.json() == {
+        "detail": f"Session {missing_session_id} was not found",
+        "code": "session_not_found",
+        "details": {"resource": "session", "id": str(missing_session_id)},
+    }
 
 
 async def test_create_cohort_version_added_session_wrong_agent(

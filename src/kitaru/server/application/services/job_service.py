@@ -409,7 +409,11 @@ class JobService:
         for session_id in input_session_ids:
             session = stored.get(session_id)
             if session is None:
-                raise ValidationError(f"Session {session_id} was not found")
+                raise ValidationError(
+                    f"Session {session_id} was not found",
+                    code="session_not_found",
+                    details={"resource": "session", "id": str(session_id)},
+                )
             session.check_evaluate()
         agent_ids = {session.agent_id for session in stored.values()}
         if len(agent_ids) > 1:

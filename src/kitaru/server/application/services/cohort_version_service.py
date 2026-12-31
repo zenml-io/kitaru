@@ -110,7 +110,11 @@ class CohortVersionService:
         for session_id in session_ids:
             session = sessions_by_id.get(session_id)
             if session is None:
-                raise ValidationError(f"Session {session_id} was not found")
+                raise ValidationError(
+                    f"Session {session_id} was not found",
+                    code="session_not_found",
+                    details={"resource": "session", "id": str(session_id)},
+                )
             if session.agent_id != agent_id:
                 raise ValidationError(
                     f"Session {session_id} does not belong to agent {agent_id}"

@@ -32,7 +32,11 @@ class ExperimentNotFound(NotFoundError):
         Args:
             experiment_id: Id of the missing experiment.
         """
-        super().__init__(f"Experiment {experiment_id} was not found")
+        super().__init__(
+            f"Experiment {experiment_id} was not found",
+            resource="experiment",
+            resource_id=experiment_id,
+        )
 
 
 class DuplicateExperimentName(ConflictError):

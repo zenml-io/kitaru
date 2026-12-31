@@ -386,7 +386,10 @@ async def test_get_worker_not_found(client: httpx.AsyncClient) -> None:
     missing_id = uuid.uuid4()
     response = await client.get(f"/api/v1/workers/{missing_id}")
     assert response.status_code == 404
-    assert response.json() == {"detail": f"Worker {missing_id} was not found"}
+    assert response.json() == {
+        "detail": f"Worker {missing_id} was not found",
+        "details": {"resource": "worker", "id": str(missing_id)},
+    }
 
 
 async def test_list_workers(client: httpx.AsyncClient) -> None:

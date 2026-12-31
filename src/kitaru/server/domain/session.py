@@ -46,9 +46,13 @@ class SessionNotFound(NotFoundError):
             session_id: Id of the missing session, None when unidentified.
         """
         if session_id is None:
-            super().__init__("A referenced session was not found")
+            super().__init__("A referenced session was not found", resource="session")
         else:
-            super().__init__(f"Session {session_id} was not found")
+            super().__init__(
+                f"Session {session_id} was not found",
+                resource="session",
+                resource_id=session_id,
+            )
 
 
 class SessionAccessDenied(ForbiddenError):
@@ -72,7 +76,12 @@ class SessionBaselineNotFound(NotFoundError):
         Args:
             session_id: Id of the session.
         """
-        super().__init__(f"Session {session_id} was not produced by a replay")
+        super().__init__(
+            f"Session {session_id} was not produced by a replay",
+            code="session_baseline_not_found",
+            resource="session",
+            resource_id=session_id,
+        )
 
 
 class DuplicateSessionExternalId(ConflictError):
@@ -87,7 +96,8 @@ class DuplicateSessionExternalId(ConflictError):
         """
         super().__init__(
             f"Session with imported_from '{imported_from}' and external_id "
-            f"'{external_id}' is already registered"
+            f"'{external_id}' is already registered",
+            code="duplicate_session_external_id",
         )
 
 

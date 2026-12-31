@@ -21,6 +21,7 @@ from kitaru.api_models.v1.base import JsonValue, Page
 from kitaru.api_models.v1.evaluation import EvaluationResponse
 from kitaru.api_models.v1.session import SessionResponse
 from kitaru.api_models.v1.session_node import SessionNodeResponse
+from kitaru.client.exceptions import ValidationError as ClientValidationError
 from kitaru.mcp.apps import FAILURE_MATRIX_URI
 from kitaru.mcp.models.failure_matrix import (
     FailureMatrixData,
@@ -937,3 +938,42 @@ async def test_tools_link_the_view_and_hide_the_cell_tool_from_the_model() -> No
     }
     assert content.mime_type == "text/html;profile=mcp-app"
     assert "{{KITARU_LOGO}}" not in str(content.content)
+
+
+async def test_compare_filter_error_names_compare_filter_argument(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient(_failing_group())
+
+    async def fail_compare(params: Any) -> Page[SessionResponse]:
+        if getattr(params.filter, "value", None) == "run-2":
+            raise ClientValidationError(
+                422,
+                "Invalid value for field 'agent_id'",
+                code="invalid_filter_value",
+                details={"argument": "filter", "field": "agent_id"},
+            )
+        return Page(items=[], next_cursor=None)
+
+    monkeypatch.setattr(client.sessions, "list", fail_compare)
+    server, context = build_server_context(client)
+
+    result = await server.call_tool(
+        "kitaru_failure_matrix",
+        {
+            "request": {
+                "filter": {"field": "status", "op": "eq", "value": "failed"},
+                "compare_filter": {"field": "agent_id", "op": "eq", "value": "run-2"},
+            }
+        },
+        context,
+    )
+    envelope = _structured(result)
+
+    assert envelope["ok"] is False
+    assert envelope["error"]["code"] == "invalid_arguments"
+    assert envelope["error"]["details"] == {
+        "reason": "invalid_filter_value",
+        "argument": "compare_filter",
+        "field": "agent_id",
+    }

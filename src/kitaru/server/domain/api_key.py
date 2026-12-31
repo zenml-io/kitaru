@@ -40,7 +40,11 @@ class ApiKeyNotFound(NotFoundError):
         Args:
             api_key_id: Id of the missing API key.
         """
-        super().__init__(f"API key {api_key_id} was not found")
+        super().__init__(
+            f"API key {api_key_id} was not found",
+            resource="api_key",
+            resource_id=api_key_id,
+        )
 
 
 class DuplicateApiKeyName(ConflictError):

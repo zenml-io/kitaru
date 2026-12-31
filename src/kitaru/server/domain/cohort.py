@@ -39,7 +39,11 @@ class CohortNotFound(NotFoundError):
         Args:
             cohort_id: Id of the missing cohort.
         """
-        super().__init__(f"Cohort {cohort_id} was not found")
+        super().__init__(
+            f"Cohort {cohort_id} was not found",
+            resource="cohort",
+            resource_id=cohort_id,
+        )
 
 
 class DuplicateCohortName(ConflictError):

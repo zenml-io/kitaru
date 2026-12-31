@@ -44,7 +44,11 @@ class DeviceNotFound(NotFoundError):
         Args:
             device_id: Id of the missing device.
         """
-        super().__init__(f"Device {device_id} was not found")
+        super().__init__(
+            f"Device {device_id} was not found",
+            resource="device",
+            resource_id=device_id,
+        )
 
 
 class DeviceError(ValidationError):

@@ -45,7 +45,11 @@ class ConnectionNotFound(NotFoundError):
         Args:
             connection_id: Id of the missing connection.
         """
-        super().__init__(f"Connection {connection_id} was not found")
+        super().__init__(
+            f"Connection {connection_id} was not found",
+            resource="connection",
+            resource_id=connection_id,
+        )
 
 
 class DuplicateConnectionName(ConflictError):

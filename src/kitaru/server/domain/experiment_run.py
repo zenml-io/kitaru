@@ -41,7 +41,11 @@ class ExperimentRunNotFound(NotFoundError):
         Args:
             experiment_run_id: Id of the missing run.
         """
-        super().__init__(f"Experiment run {experiment_run_id} was not found")
+        super().__init__(
+            f"Experiment run {experiment_run_id} was not found",
+            resource="experiment_run",
+            resource_id=experiment_run_id,
+        )
 
 
 class DuplicateExperimentRunNumber(ConflictError):

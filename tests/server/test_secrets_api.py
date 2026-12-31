@@ -265,7 +265,10 @@ async def test_get_secret_not_found(client: httpx.AsyncClient) -> None:
     missing_id = uuid.uuid4()
     response = await client.get(f"/api/v1/secrets/{missing_id}")
     assert response.status_code == 404
-    assert response.json() == {"detail": f"Secret {missing_id} was not found"}
+    assert response.json() == {
+        "detail": f"Secret {missing_id} was not found",
+        "details": {"resource": "secret", "id": str(missing_id)},
+    }
 
 
 async def test_get_secret_internal(
@@ -277,10 +280,16 @@ async def test_get_secret_internal(
         f"/api/v1/secrets/{created.id}", params={"include_values": "true"}
     )
     assert response.status_code == 404
-    assert response.json() == {"detail": f"Secret {created.id} was not found"}
+    assert response.json() == {
+        "detail": f"Secret {created.id} was not found",
+        "details": {"resource": "secret", "id": str(created.id)},
+    }
     response = await client.get(f"/api/v1/secrets/{created.id}")
     assert response.status_code == 404
-    assert response.json() == {"detail": f"Secret {created.id} was not found"}
+    assert response.json() == {
+        "detail": f"Secret {created.id} was not found",
+        "details": {"resource": "secret", "id": str(created.id)},
+    }
 
 
 async def test_list_secrets_excludes_internal(
@@ -339,7 +348,10 @@ async def test_update_secret_internal(
         f"/api/v1/secrets/{created.id}", json={"type": "database"}
     )
     assert response.status_code == 404
-    assert response.json() == {"detail": f"Secret {created.id} was not found"}
+    assert response.json() == {
+        "detail": f"Secret {created.id} was not found",
+        "details": {"resource": "secret", "id": str(created.id)},
+    }
 
 
 async def test_delete_secret(client: httpx.AsyncClient) -> None:
@@ -366,6 +378,9 @@ async def test_delete_secret_internal(
     created = await create_secret(repository, ACCOUNT.id, internal=True)
     response = await client.delete(f"/api/v1/secrets/{created.id}")
     assert response.status_code == 404
-    assert response.json() == {"detail": f"Secret {created.id} was not found"}
+    assert response.json() == {
+        "detail": f"Secret {created.id} was not found",
+        "details": {"resource": "secret", "id": str(created.id)},
+    }
     response = await client.get(f"/api/v1/secrets/{created.id}")
     assert response.status_code == 404

@@ -33,7 +33,18 @@ class AccountNotFound(NotFoundError):
         Args:
             account: Id or name of the missing account.
         """
-        super().__init__(f"Account {account} was not found")
+        if isinstance(account, uuid.UUID):
+            super().__init__(
+                f"Account {account} was not found",
+                resource="account",
+                resource_id=account,
+            )
+        else:
+            super().__init__(
+                f"Account {account} was not found",
+                resource="account",
+                details={"name": account},
+            )
 
 
 class DuplicateAccountName(ConflictError):

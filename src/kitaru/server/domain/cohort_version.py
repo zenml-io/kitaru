@@ -39,7 +39,11 @@ class CohortVersionNotFound(NotFoundError):
             cohort_id: Id of the cohort.
             version: Missing version number.
         """
-        super().__init__(f"Version {version} of cohort {cohort_id} was not found")
+        super().__init__(
+            f"Version {version} of cohort {cohort_id} was not found",
+            resource="cohort_version",
+            details={"cohort_id": str(cohort_id), "version": version},
+        )
 
 
 class CohortVersionIdNotFound(NotFoundError):
@@ -51,7 +55,11 @@ class CohortVersionIdNotFound(NotFoundError):
         Args:
             cohort_version_id: Id of the missing cohort version.
         """
-        super().__init__(f"Cohort version {cohort_version_id} was not found")
+        super().__init__(
+            f"Cohort version {cohort_version_id} was not found",
+            resource="cohort_version",
+            resource_id=cohort_version_id,
+        )
 
 
 class CohortVersionInUse(ConflictError):

@@ -198,7 +198,10 @@ async def test_get_evaluator_not_found(client: httpx.AsyncClient) -> None:
     missing_id = uuid.uuid4()
     response = await client.get(f"/api/v1/evaluators/{missing_id}")
     assert response.status_code == 404
-    assert response.json() == {"detail": f"Plugin {missing_id} was not found"}
+    assert response.json() == {
+        "detail": f"Plugin {missing_id} was not found",
+        "details": {"resource": "plugin", "id": str(missing_id)},
+    }
 
 
 async def test_update_evaluator(client: httpx.AsyncClient) -> None:
@@ -361,7 +364,10 @@ async def test_create_evaluator_version_missing_blob(client: httpx.AsyncClient) 
         },
     )
     assert response.status_code == 404
-    assert response.json() == {"detail": f"Blob {missing_blob_id} was not found"}
+    assert response.json() == {
+        "detail": f"Blob {missing_blob_id} was not found",
+        "details": {"resource": "blob", "id": str(missing_blob_id)},
+    }
 
 
 @pytest.mark.parametrize(
@@ -590,7 +596,10 @@ async def test_create_evaluator_unknown_agent_id(client: httpx.AsyncClient) -> N
         json={"name": "accuracy", "agent_id": str(missing_agent_id)},
     )
     assert response.status_code == 404
-    assert response.json() == {"detail": f"Agent {missing_agent_id} was not found"}
+    assert response.json() == {
+        "detail": f"Agent {missing_agent_id} was not found",
+        "details": {"resource": "agent", "id": str(missing_agent_id)},
+    }
 
 
 async def test_list_evaluators_filtered_by_agent(
