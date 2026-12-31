@@ -92,8 +92,18 @@ export function installTestApi(options: TestApiOptions = {}): TestApi {
       blobs.set(blob.id, blob);
       return jsonResponse(blobMetadata(blob), 201);
     }
-    const body = init?.body
-      ? (JSON.parse(String(init.body)) as Record<string, unknown>)
+    let payload = init?.body;
+    if (
+      payload instanceof Blob &&
+      new Headers(init?.headers).get("Content-Encoding") === "gzip"
+    ) {
+      const stream = payload
+        .stream()
+        .pipeThrough(new DecompressionStream("gzip"));
+      payload = await new Response(stream).text();
+    }
+    const body = payload
+      ? (JSON.parse(String(payload)) as Record<string, unknown>)
       : undefined;
     calls.push({ body, method, path: url.pathname });
 

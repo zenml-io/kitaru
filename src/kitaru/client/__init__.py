@@ -102,18 +102,22 @@ _EXPORTS = {
     "save_config": "config",
     "set_server_url": "config",
 }
+# Eager imports also exposed these submodules on the package.
+_SUBMODULES = {*_EXPORTS.values(), "references", "resources"}
 __all__ = sorted(_EXPORTS)
 
 
 def __dir__() -> list[str]:
     """Include public names before their defining modules have been imported."""
-    return sorted(globals().keys() | _EXPORTS.keys())
+    return sorted(globals().keys() | _EXPORTS.keys() | _SUBMODULES)
 
 
 if not TYPE_CHECKING:
 
     def __getattr__(name: str) -> object:
         """Import and cache one public SDK export on first access."""
+        if name in _SUBMODULES:
+            return import_module(f".{name}", __name__)
         module = _EXPORTS.get(name)
         if module is None:
             raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

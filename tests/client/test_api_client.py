@@ -256,7 +256,13 @@ import asyncio
 import sys
 import kitaru.client as sdk
 
-assert set(sdk.__all__) <= set(dir(sdk))
+discovered = set(dir(sdk))
+assert set(sdk.__all__) <= discovered
+assert not any(name.startswith("kitaru.client.") for name in sys.modules)
+assert sdk.exceptions.APIError is sdk.APIError
+assert sdk.references.__name__ == "kitaru.client.references"
+assert sdk.resources.__name__ == "kitaru.client.resources"
+assert {"exceptions", "references", "resources"} <= discovered
 assert "kitaru.client.api_client" not in sys.modules
 from kitaru.client import KitaruAPIClient
 
