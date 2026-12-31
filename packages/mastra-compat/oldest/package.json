@@ -1,0 +1,18 @@
+{
+  "name": "@zenml-io/kitaru-mastra-compat-oldest",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Runs the Mastra adapter recording tests against the oldest supported Mastra release",
+  "license": "Apache-2.0",
+  "type": "module",
+  "devDependencies": {
+    "@mastra/core": "1.67.0",
+    "@mastra/memory": "1.30.0",
+    "@mastra/pg": "1.25.0",
+    "zod": "3.25.76"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  }
+}

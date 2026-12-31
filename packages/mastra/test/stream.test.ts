@@ -107,23 +107,17 @@ class FakeStreamAgent extends FakeAgent {
 }
 
 describe("KitaruAgent.stream", () => {
-  it("accepts only stable Mastra 1.67 through 1.79 patch releases", () => {
+  it("accepts only stable Mastra 1.x releases from 1.67.0", () => {
     expect(isSupportedMastraStreamVersion("1.67.0")).toBe(true);
     expect(isSupportedMastraStreamVersion("1.67.12")).toBe(true);
-    expect(isSupportedMastraStreamVersion("1.68.0")).toBe(true);
-    expect(isSupportedMastraStreamVersion("1.71.0")).toBe(true);
-    expect(isSupportedMastraStreamVersion("1.71.3")).toBe(true);
-    expect(isSupportedMastraStreamVersion("1.74.0")).toBe(true);
-    expect(isSupportedMastraStreamVersion("1.76.0")).toBe(true);
-    expect(isSupportedMastraStreamVersion("1.77.0")).toBe(true);
-    expect(isSupportedMastraStreamVersion("1.78.0")).toBe(true);
     expect(isSupportedMastraStreamVersion("1.79.0")).toBe(true);
-    expect(isSupportedMastraStreamVersion("1.79.12")).toBe(true);
+    expect(isSupportedMastraStreamVersion("1.89.0")).toBe(true);
+    expect(isSupportedMastraStreamVersion("1.100.3")).toBe(true);
     expect(isSupportedMastraStreamVersion("1.66.9")).toBe(false);
-    expect(isSupportedMastraStreamVersion("1.80.0")).toBe(false);
+    expect(isSupportedMastraStreamVersion("0.99.0")).toBe(false);
+    expect(isSupportedMastraStreamVersion("2.0.0")).toBe(false);
     expect(isSupportedMastraStreamVersion("1.67.0-beta.1")).toBe(false);
-    expect(isSupportedMastraStreamVersion("1.76.0-beta.1")).toBe(false);
-    expect(isSupportedMastraStreamVersion("1.79.0-beta.1")).toBe(false);
+    expect(isSupportedMastraStreamVersion("1.89.0-beta.1")).toBe(false);
     expect(isSupportedMastraStreamVersion("not-a-version")).toBe(false);
   });
 

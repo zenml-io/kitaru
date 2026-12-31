@@ -11,23 +11,13 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const [mode, outputPath, ...extraArguments] = process.argv.slice(2);
-let mastraCompat = "all";
-let hasUnknownArgument = false;
-for (const argument of extraArguments) {
-  if (argument.startsWith("--mastra-compat=")) {
-    mastraCompat = argument.slice("--mastra-compat=".length);
-  } else {
-    hasUnknownArgument = true;
-  }
-}
 if (
-  hasUnknownArgument ||
+  extraArguments.length > 0 ||
   !["repeated", "coverage-once"].includes(mode) ||
-  !outputPath ||
-  !["all", "boundary"].includes(mastraCompat)
+  !outputPath
 ) {
   console.error(
-    "Usage: benchmark-typescript-ci.mjs repeated|coverage-once OUTPUT_DIR [--mastra-compat=all|boundary]",
+    "Usage: benchmark-typescript-ci.mjs repeated|coverage-once OUTPUT_DIR",
   );
   process.exit(1);
 }
@@ -74,12 +64,10 @@ if (compatPackages.length === 0) {
   console.error("No packages found under packages/mastra-compat");
   process.exit(1);
 }
-const selectedCompatPackages =
-  mastraCompat === "boundary" ? [compatPackages.at(-1)] : compatPackages;
 const canonicalPackages = [
   "kitaru",
   "kitaru-mastra",
-  ...selectedCompatPackages,
+  ...compatPackages,
   "kitaru-vercel-ai",
   ...examples,
 ];
@@ -131,7 +119,7 @@ function runSuite(packageName, { coverage, canonical, postgres }) {
   });
   writeFileSync(
     resolve(outputDirectory, "runs.json"),
-    `${JSON.stringify({ mode, mastraCompat, sha: process.env.GITHUB_SHA ?? null, runs }, null, 2)}\n`,
+    `${JSON.stringify({ mode, sha: process.env.GITHUB_SHA ?? null, runs }, null, 2)}\n`,
   );
   if (result.error || result.status !== 0) {
     console.error(result.error ?? `${packageName} failed with exit code ${result.status}`);
