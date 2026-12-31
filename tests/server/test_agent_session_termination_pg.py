@@ -21,7 +21,7 @@ from typing import Any
 import httpx
 import pytest
 
-from conftest import db_settings, lifespan_client
+from conftest import db_settings, lifespan_client, wait_until
 from kitaru.analytics.client import AnalyticsClient
 from kitaru.server.adapters.rest.dependencies import (
     get_server_analytics,
@@ -149,9 +149,12 @@ async def test_unsuccessful_agent_report_closes_only_its_result_session(
     ).json()
     assert baseline["status"] == "completed"
     assert baseline["outputs"] == {"answer": "original"}
-    stored_replay = (await client.get(f"/api/v1/replays/{replay['id']}")).json()
+    expected_status = "canceled" if status == "canceled" else "failed"
+    stored_replay = await wait_until(
+        client, f"/api/v1/replays/{replay['id']}", "status", expected_status
+    )
     assert stored_replay["result_session_id"] == result["id"]
-    assert stored_replay["status"] == ("canceled" if status == "canceled" else "failed")
+    assert stored_replay["status"] == expected_status
 
 
 @pytest.mark.parametrize("status", ["completed", "failed"])
@@ -206,13 +209,15 @@ async def test_stale_agent_session_is_closed_only_when_attempt_is_terminal(
         finally:
             await database.cleanup()
         stored = (await client.get(f"/api/v1/sessions/{result['id']}")).json()
-        stored_replay = (await client.get(f"/api/v1/replays/{replay['id']}")).json()
+        replay_url = f"/api/v1/replays/{replay['id']}"
         if retry_limit == 1:
             assert stored["status"] == "failed"
             assert stored["error"]
             assert stored["ended_at"] is not None
+            stored_replay = await wait_until(client, replay_url, "status", "failed")
             assert stored_replay["status"] == "failed"
         else:
+            stored_replay = (await client.get(replay_url)).json()
             assert stored["status"] == "in_progress"
             assert stored["task_id"] is None
             assert stored["error"] is None

@@ -44,6 +44,9 @@ from kitaru.server.adapters.db.repositories.import_repository import (
     SQLImportRepository,
 )
 from kitaru.server.adapters.db.repositories.job_repository import SQLJobRepository
+from kitaru.server.adapters.db.repositories.job_settlement_queue import (
+    SQLJobSettlementQueue,
+)
 from kitaru.server.adapters.db.repositories.plugin_repository import (
     SQLPluginRepository,
 )
@@ -107,6 +110,7 @@ def _build_task_service(
     transitions = TaskTransitions(
         task_repository=SQLTaskRepository(session),
         job_repository=SQLJobRepository(session),
+        settlement_queue=SQLJobSettlementQueue(session),
         dispatcher=dispatcher,
     )
     return TaskService(
@@ -126,6 +130,7 @@ def _build_transitions(session: AsyncSession) -> TaskTransitions:
     return TaskTransitions(
         task_repository=SQLTaskRepository(session),
         job_repository=SQLJobRepository(session),
+        settlement_queue=SQLJobSettlementQueue(session),
         dispatcher=EventDispatcher(),
     )
 

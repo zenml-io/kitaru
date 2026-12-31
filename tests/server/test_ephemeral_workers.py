@@ -55,6 +55,7 @@ from kitaru_test_support import (
     create_blob,
     create_plugin,
     create_worker,
+    drain_settlements,
 )
 
 ACCOUNT = Account(id=uuid.uuid4(), name="ann")
@@ -443,6 +444,7 @@ async def test_worker_drains_analysis_added_after_import_claim(
             ACCOUNT, analysis.id, claimed_analysis.task.attempt, worker_id
         ),
     )
+    await drain_settlements(services.task_service)
     assert (await services.jobs.get(job.id)).status is JobStatus.COMPLETED
 
 

@@ -22,7 +22,7 @@ from kitaru.api_models.v1.job import JobKind, JobStatus
 from kitaru.api_models.v1.task import TaskOnFailure, TaskStatus
 from kitaru.api_models.v1.worker import WorkerClaim, WorkerScope
 from kitaru.server.application.models.job import JobFilter
-from kitaru.server.application.models.task import TaskFilter
+from kitaru.server.application.models.task import TaskFilter, TaskSettlementStats
 from kitaru.server.domain.job import Job, JobNotFound
 from kitaru.server.domain.task import (
     AgentTask,
@@ -128,6 +128,48 @@ class FakeJobRepository:
             Locked jobs keyed by id.
         """
         return await self.get_many(job_ids)
+
+    async def get_owner_id(self, job_id: uuid.UUID) -> uuid.UUID:
+        """Read a job's owner id without loading the row.
+
+        Args:
+            job_id: Id of the job.
+
+        Raises:
+            JobNotFound: No job has this id.
+
+        Returns:
+            Owner id of the job.
+        """
+        job = self._jobs.get(job_id)
+        if job is None:
+            raise JobNotFound(job_id)
+        return job.owner_id
+
+    async def list_drained_unsettled_ids(
+        self, cutoff: datetime, limit: int
+    ) -> list[uuid.UUID]:
+        """Read the ids of unsettled jobs whose tasks have all drained.
+
+        Args:
+            cutoff: Latest job update time still considered.
+            limit: Maximum number of ids to read.
+
+        Returns:
+            Ids of the drained jobs in ascending order.
+        """
+        assert self._tasks is not None
+        drained: list[uuid.UUID] = []
+        for job in self._jobs.values():
+            if job.settled:
+                continue
+            if job.updated is not None and job.updated >= cutoff:
+                continue
+            tasks = await self._tasks.list_by_job(job.id)
+            if not tasks or not all(task.terminal for task in tasks):
+                continue
+            drained.append(job.id)
+        return sorted(drained)[:limit]
 
     async def list_expired_pending_ids(
         self, cutoff: datetime, limit: int
@@ -252,6 +294,35 @@ class FakeJobRepository:
         del self._jobs[job_id]
         if self._tasks is not None:
             self._tasks.cascade_job_delete(job_id)
+
+
+class FakeJobSettlementQueue:
+    """In-memory job settlement queue."""
+
+    def __init__(self) -> None:
+        """Initialize the queue."""
+        self._checks: list[uuid.UUID] = []
+
+    async def enqueue(self, job_id: uuid.UUID) -> None:
+        """Queue a settlement check for a job.
+
+        Args:
+            job_id: Id of the job.
+        """
+        self._checks.append(job_id)
+
+    async def claim(self, limit: int) -> list[uuid.UUID]:
+        """Claim queued settlement checks and drop them from the queue.
+
+        Args:
+            limit: Maximum number of queued checks to claim.
+
+        Returns:
+            Distinct job ids of the claimed checks, oldest first.
+        """
+        claimed = self._checks[:limit]
+        self._checks = self._checks[limit:]
+        return list(dict.fromkeys(claimed))
 
 
 class FakeTaskRepository:
@@ -467,6 +538,35 @@ class FakeTaskRepository:
             if task.job_id in job_id_set:
                 tasks_by_job.setdefault(task.job_id, []).append(task.model_copy())
         return tasks_by_job
+
+    async def count_settlement_stats(self, job_id: uuid.UUID) -> TaskSettlementStats:
+        """Count a job's tasks into the stats driving its settlement.
+
+        Args:
+            job_id: Id the tasks belong to.
+
+        Returns:
+            Task settlement stats, zero counts when the job has no tasks.
+        """
+        stats = await self.count_settlement_stats_many([job_id])
+        return stats.get(job_id, TaskSettlementStats())
+
+    async def count_settlement_stats_many(
+        self, job_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, TaskSettlementStats]:
+        """Bulk-count many jobs' tasks into the stats driving their settlement.
+
+        Args:
+            job_ids: Ids the tasks belong to.
+
+        Returns:
+            Task settlement stats keyed by job id, jobs without tasks
+            omitted.
+        """
+        return {
+            job_id: TaskSettlementStats.from_tasks(tasks)
+            for job_id, tasks in (await self.list_by_jobs(job_ids)).items()
+        }
 
     async def update(self, task: Task) -> Task:
         """Persist changes to an existing task.

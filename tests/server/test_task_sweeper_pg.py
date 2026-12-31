@@ -23,7 +23,7 @@ import pytest
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from conftest import db_settings, lifespan_client
+from conftest import db_settings, lifespan_client, wait_until
 from kitaru.analytics.client import AnalyticsClient
 from kitaru.server.adapters.db.encryption import AesGcmCipher
 from kitaru.server.adapters.db.orm.idempotency_key import IdempotencyKeyORM
@@ -36,31 +36,6 @@ from kitaru.server.domain.idempotency_key import IdempotencyKey
 
 RUNTIME = {"platform": "bare"}
 SCOPE = {"claims": [{"kind": "agent"}]}
-
-
-async def _wait_until(
-    poll: httpx.AsyncClient, url: str, field: str, value: str, timeout: float = 10.0
-) -> dict[str, object]:
-    """Poll a resource until a field reaches a value, or fail after a timeout.
-
-    Args:
-        poll: HTTP client to poll with.
-        url: Resource URL.
-        field: Response field to check.
-        value: Expected value.
-        timeout: Seconds to poll before failing.
-
-    Returns:
-        The resource body once the field matches.
-    """
-    deadline = asyncio.get_running_loop().time() + timeout
-    body: dict[str, object] = {}
-    while asyncio.get_running_loop().time() < deadline:
-        body = (await poll.get(url)).json()
-        if body[field] == value:
-            return body
-        await asyncio.sleep(0.1)
-    raise AssertionError(f"{url} never reached {field}={value!r}, last body: {body}")
 
 
 @pytest.fixture
@@ -117,12 +92,12 @@ async def test_background_sweep_abandons_a_stale_task_and_settles_the_job(
     task = claimed["tasks"][0]["task"]
     assert task["status"] == "claimed"
 
-    task_after = await _wait_until(
+    task_after = await wait_until(
         client, f"/api/v1/tasks/{task['id']}", "status", "abandoned"
     )
     assert task_after["attempt"] == 1
 
-    job_after = await _wait_until(
+    job_after = await wait_until(
         client, f"/api/v1/jobs/{job['id']}", "status", "failed"
     )
     assert job_after["error"] is not None
@@ -151,7 +126,7 @@ async def test_background_sweep_cancels_an_unclaimed_pending_job() -> None:
             )
         ).json()
 
-        job_after = await _wait_until(
+        job_after = await wait_until(
             client, f"/api/v1/jobs/{job['id']}", "status", "canceled"
         )
         assert job_after["error"] == (
@@ -265,7 +240,7 @@ async def test_background_sweep_reaches_replay_settlement_subscribers(
     ).json()
     assert claimed["tasks"][0]["task"]["kind"] == "agent"
 
-    replay_after = await _wait_until(
+    replay_after = await wait_until(
         client, f"/api/v1/replays/{replay['id']}", "status", "failed"
     )
     assert replay_after["status"] == "failed"

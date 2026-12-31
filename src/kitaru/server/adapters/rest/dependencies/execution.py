@@ -47,6 +47,9 @@ from kitaru.server.adapters.db.repositories.import_repository import (
     SQLImportRepository,
 )
 from kitaru.server.adapters.db.repositories.job_repository import SQLJobRepository
+from kitaru.server.adapters.db.repositories.job_settlement_queue import (
+    SQLJobSettlementQueue,
+)
 from kitaru.server.adapters.db.repositories.plugin_repository import (
     SQLPluginRepository,
 )
@@ -130,7 +133,7 @@ from kitaru.server.application.services.task_transitions import TaskTransitions
 from kitaru.server.application.services.worker_service import WorkerService
 
 
-def _build_task_transitions(
+def get_task_transitions(
     session: AsyncSession, engine: AsyncEngine, analytics: ServerAnalytics
 ) -> TaskTransitions:
     """Build the request-scoped task transition dispatch.
@@ -146,6 +149,7 @@ def _build_task_transitions(
     return TaskTransitions(
         task_repository=SQLTaskRepository(session),
         job_repository=SQLJobRepository(session),
+        settlement_queue=SQLJobSettlementQueue(session),
         dispatcher=build_event_dispatcher(session, engine, analytics),
         analytics=analytics,
         plugin_repository=SQLPluginRepository(session),
@@ -178,7 +182,7 @@ def get_job_service(
         cohort_version_repository=SQLCohortVersionRepository(session),
         plugin_repository=SQLPluginRepository(session),
         connection_repository=SQLConnectionRepository(session),
-        transitions=_build_task_transitions(session, engine, analytics),
+        transitions=get_task_transitions(session, engine, analytics),
         policy=get_task_policy(settings),
     )
 
@@ -208,7 +212,7 @@ def get_import_service(
         plugin_repository=SQLPluginRepository(session),
         blob_repository=SQLBlobRepository(session),
         connection_repository=SQLConnectionRepository(session),
-        transitions=_build_task_transitions(session, engine, analytics),
+        transitions=get_task_transitions(session, engine, analytics),
     )
 
 
@@ -252,7 +256,7 @@ def get_task_service(
         job_repository=SQLJobRepository(session),
         replay_repository=replay_repository,
         spec_builder=spec_builder,
-        transitions=_build_task_transitions(session, engine, analytics),
+        transitions=get_task_transitions(session, engine, analytics),
         policy=policy,
         liveness_timeout_seconds=settings.WORKER_LIVENESS_TIMEOUT_SECONDS,
     )
@@ -288,7 +292,7 @@ def get_experiment_service(
         job_repository=SQLJobRepository(session),
         task_repository=SQLTaskRepository(session),
         evaluation_repository=SQLEvaluationRepository(session),
-        transitions=_build_task_transitions(session, engine, analytics),
+        transitions=get_task_transitions(session, engine, analytics),
         payload_store=payload_store,
         analytics=analytics,
     )
@@ -347,7 +351,7 @@ def get_experiment_run_service(
         repository=SQLExperimentRunRepository(session),
         replay_repository=SQLReplayRepository(session),
         job_repository=SQLJobRepository(session),
-        transitions=_build_task_transitions(session, engine, analytics),
+        transitions=get_task_transitions(session, engine, analytics),
         analytics=analytics,
     )
 

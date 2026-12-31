@@ -59,6 +59,7 @@ from kitaru_test_support import (
     FakeConnectionRepository,
     FakeImportRepository,
     FakeJobRepository,
+    FakeJobSettlementQueue,
     FakePasswordHasher,
     FakePluginRepository,
     FakeReplayRepository,
@@ -139,6 +140,7 @@ async def api_client(
     transitions = TaskTransitions(
         task_repository=task_repository,
         job_repository=job_repository,
+        settlement_queue=FakeJobSettlementQueue(),
         dispatcher=EventDispatcher(),
     )
     task_policy = TaskPolicy()

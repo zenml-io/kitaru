@@ -507,6 +507,38 @@ async def lifespan_client(
         await drop_test_database(settings)
 
 
+async def wait_until(
+    poll: httpx.AsyncClient,
+    url: str,
+    field: str,
+    value: str,
+    timeout: float = 10.0,
+    *,
+    headers: dict[str, str] | None = None,
+) -> dict[str, object]:
+    """Poll a resource until a field reaches a value, or fail after a timeout.
+
+    Args:
+        poll: HTTP client to poll with.
+        url: Resource URL.
+        field: Response field to check.
+        value: Expected value.
+        timeout: Seconds to poll before failing.
+        headers: Optional per-request headers.
+
+    Returns:
+        The resource body once the field matches.
+    """
+    deadline = asyncio.get_running_loop().time() + timeout
+    body: dict[str, object] = {}
+    while asyncio.get_running_loop().time() < deadline:
+        body = (await poll.get(url, headers=headers)).json()
+        if body[field] == value:
+            return body
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"{url} never reached {field}={value!r}, last body: {body}")
+
+
 @asynccontextmanager
 async def pg_session_with_engine() -> AsyncGenerator[
     tuple[AsyncSession, AsyncEngine], None

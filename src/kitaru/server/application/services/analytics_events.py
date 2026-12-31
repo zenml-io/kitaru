@@ -17,7 +17,7 @@ from datetime import datetime
 from typing import Any
 
 from kitaru.analytics.events import AccountOrigin
-from kitaru.api_models.v1.task import TaskStatus
+from kitaru.server.application.models.task import TaskSettlementStats
 from kitaru.server.domain.account import Account
 from kitaru.server.domain.agent_version import AgentVersion
 from kitaru.server.domain.annotation import Annotation
@@ -29,7 +29,7 @@ from kitaru.server.domain.job import Job
 from kitaru.server.domain.plugin import Plugin, PluginKind, PluginSource
 from kitaru.server.domain.replay_config import ReplayConfig
 from kitaru.server.domain.session import Session
-from kitaru.server.domain.task import AnalysisTask, EvaluationTask, ImportTask, Task
+from kitaru.server.domain.task import AnalysisTask, EvaluationTask, ImportTask
 from kitaru.server.domain.worker import Worker
 
 
@@ -270,12 +270,14 @@ def build_analysis_completed_properties(
     return properties
 
 
-def build_job_completed_properties(job: Job, tasks: list[Task]) -> dict[str, Any]:
+def build_job_completed_properties(
+    job: Job, stats: TaskSettlementStats
+) -> dict[str, Any]:
     """Build the properties of a job's settlement to a terminal status.
 
     Args:
         job: Job that settled.
-        tasks: Every task of the job, in creation order.
+        stats: Settlement stats over every task of the job.
 
     Returns:
         Event properties.
@@ -283,11 +285,9 @@ def build_job_completed_properties(job: Job, tasks: list[Task]) -> dict[str, Any
     return {
         "kind": job.kind.value,
         "status": job.status.value,
-        "task_count": len(tasks),
-        "successful_task_count": sum(
-            1 for task in tasks if task.status == TaskStatus.COMPLETED
-        ),
-        "task_kinds": sorted({task.kind.value for task in tasks}),
+        "task_count": stats.total,
+        "successful_task_count": stats.successful,
+        "task_kinds": sorted(kind.value for kind in stats.kinds),
         **_duration_properties(job.started_at, job.ended_at),
     }
 

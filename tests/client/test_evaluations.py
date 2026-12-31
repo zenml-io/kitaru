@@ -65,6 +65,7 @@ from kitaru_test_support import (
     FakeEvaluationRepository,
     FakeImportRepository,
     FakeJobRepository,
+    FakeJobSettlementQueue,
     FakePluginRepository,
     FakeReplayRepository,
     FakeSessionRepository,
@@ -114,7 +115,10 @@ async def api_client(
     tasks = FakeTaskRepository(sessions=session_repository)
     jobs = FakeJobRepository(tasks=tasks)
     transitions = TaskTransitions(
-        task_repository=tasks, job_repository=jobs, dispatcher=EventDispatcher()
+        task_repository=tasks,
+        job_repository=jobs,
+        settlement_queue=FakeJobSettlementQueue(),
+        dispatcher=EventDispatcher(),
     )
     job_service = JobService(
         repository=jobs,

@@ -42,6 +42,7 @@ from kitaru.server.adapters.rest.dependencies.execution import (
     get_replay_service,
     get_sample_data_seeder,
     get_task_service,
+    get_task_transitions,
 )
 from kitaru.server.adapters.rest.dependencies.request import (
     get_analytics_client,
@@ -142,6 +143,7 @@ __all__ = [
     "get_tag_service",
     "get_task_policy",
     "get_task_service",
+    "get_task_transitions",
     "get_ui_version_state",
     "get_user_activity_service",
     "get_worker_service",

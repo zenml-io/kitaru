@@ -47,6 +47,7 @@ from kitaru_test_support import (
     FakeConnectionRepository,
     FakeImportRepository,
     FakeJobRepository,
+    FakeJobSettlementQueue,
     FakePluginRepository,
     FakeReplayRepository,
     FakeSecretRepository,
@@ -104,6 +105,7 @@ async def client(
     transitions = TaskTransitions(
         task_repository=task_repository,
         job_repository=job_repository,
+        settlement_queue=FakeJobSettlementQueue(),
         dispatcher=EventDispatcher(),
     )
     agents = FakeAgentRepository()

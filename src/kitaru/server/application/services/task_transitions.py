@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 
 from kitaru.analytics.events import AnalyticsEvent
 from kitaru.api_models.v1.job import JobStatus
-from kitaru.api_models.v1.task import TaskOnFailure, TaskStatus
+from kitaru.api_models.v1.task import TaskStatus
 from kitaru.server.application.events import (
     EventDispatcher,
     JobsSettled,
@@ -27,8 +27,12 @@ from kitaru.server.application.events import (
 )
 from kitaru.server.application.interfaces.import_repository import ImportRepository
 from kitaru.server.application.interfaces.job_repository import JobRepository
+from kitaru.server.application.interfaces.job_settlement_queue import (
+    JobSettlementQueue,
+)
 from kitaru.server.application.interfaces.plugin_repository import PluginRepository
 from kitaru.server.application.interfaces.task_repository import TaskRepository
+from kitaru.server.application.models.task import TaskSettlementStats
 from kitaru.server.application.services import analytics_events
 from kitaru.server.application.services.server_analytics import ServerAnalytics
 from kitaru.server.domain.base import NotFoundError
@@ -38,21 +42,19 @@ from kitaru.server.domain.plugin import Plugin
 from kitaru.server.domain.task import AnalysisTask, EvaluationTask, ImportTask, Task
 
 
-def _settlement_outcome(tasks: list[Task]) -> tuple[JobStatus, str | None]:
+def _settlement_outcome(stats: TaskSettlementStats) -> tuple[JobStatus, str | None]:
     """Decide the terminal status of a drained job.
 
     Args:
-        tasks: Every task of the job, in creation order.
+        stats: Settlement stats over every task of the job.
 
     Returns:
         Terminal job status and the error of the first counted failure.
     """
-    for task in tasks:
-        if task.counted_hard_failure:
-            return JobStatus.FAILED, task.error
-    for task in tasks:
-        if task.status is TaskStatus.CANCELED:
-            return JobStatus.CANCELED, None
+    if stats.counted_failures:
+        return JobStatus.FAILED, stats.first_failure_error
+    if stats.canceled:
+        return JobStatus.CANCELED, None
     return JobStatus.COMPLETED, None
 
 
@@ -63,6 +65,7 @@ class TaskTransitions:
         self,
         task_repository: TaskRepository,
         job_repository: JobRepository,
+        settlement_queue: JobSettlementQueue,
         dispatcher: EventDispatcher,
         analytics: ServerAnalytics | None = None,
         plugin_repository: PluginRepository | None = None,
@@ -73,15 +76,15 @@ class TaskTransitions:
         Args:
             task_repository: Task repository.
             job_repository: Job repository.
+            settlement_queue: Settlement check queue.
             dispatcher: Event dispatcher the transitions publish on.
             analytics: Analytics tracker, None skips tracking.
-            plugin_repository: Plugin repository, None skips the plugin
-                properties on tracked events.
-            import_repository: Import repository, None skips tracking import
-                task events.
+            plugin_repository: Plugin repository, None skips plugin properties.
+            import_repository: Import repository, None skips import task tracking.
         """
         self._tasks = task_repository
         self._jobs = job_repository
+        self._settlements = settlement_queue
         self._dispatcher = dispatcher
         self._analytics = analytics
         self._plugins = plugin_repository
@@ -90,15 +93,15 @@ class TaskTransitions:
     async def apply_status(
         self, task: Task, transition: Callable[[Task], None]
     ) -> Task:
-        """Apply a task transition, publish it, and advance the owning job.
+        """Apply a task transition, publish it, and queue the job's settlement.
 
-        The ordered sequence runs inside the caller's transaction: the
-        transition is persisted, a terminal status publishes ``TaskTerminal``
-        so subscribers can append work before the job is checked, and the job
-        advances afterward, publishing ``JobsSettled`` when it settles. A
+        The transition is persisted inside the caller's transaction, and a
+        terminal status publishes ``TaskTerminal`` so subscribers can append
+        work before the job is checked. The job itself is not advanced here:
+        a terminal transition queues a settlement check that commits with the
+        transition, and the settlement loop consumes it afterward. A
         non-terminal transition (running, requeued) never drains the job and
-        never trips its abort-on-hard-failure check, so it skips the job row
-        lock entirely.
+        skips the queue entirely.
 
         Args:
             task: Task to transition.
@@ -114,8 +117,10 @@ class TaskTransitions:
         stored = await self._write_transition(task, transition)
         if not stored.terminal:
             return stored
-        job = await self.advance_job(stored.job_id)
-        await self._track_task_terminal(stored, job)
+        await self._settlements.enqueue(stored.job_id)
+        if self._analytics is not None:
+            owner_id = await self._jobs.get_owner_id(stored.job_id)
+            await self._track_task_terminal(stored, owner_id)
         return stored
 
     async def _write_transition(
@@ -158,88 +163,75 @@ class TaskTransitions:
         job.start(datetime.now(UTC))
         await self._jobs.update(job)
 
-    async def advance_job(self, job_id: uuid.UUID) -> Job:
-        """Stamp an abort failure on the job and settle it once its tasks drain.
-
-        Locks the job row and no task row.
+    async def settle_queued_jobs(self, limit: int) -> int:
+        """Claim queued settlement checks and advance the checked jobs.
 
         Args:
-            job_id: Id of the job.
-
-        Raises:
-            JobNotFound: No job has this id.
+            limit: Maximum number of queued checks to claim.
 
         Returns:
-            Loaded job, settled if this call drained its tasks.
+            Number of jobs advanced.
         """
-        job = await self._jobs.get(job_id, exclusive=True)
-        # Read the tasks after the job row lock to prevent race conditions
+        job_ids = await self._settlements.claim(limit)
+        if not job_ids:
+            return 0
+        await self.advance_jobs(job_ids)
+        return len(job_ids)
+
+    async def advance_jobs(
+        self, job_ids: Sequence[uuid.UUID], dispatch: bool = True
+    ) -> None:
+        """Stamp abort failures on many jobs and settle the drained ones.
+
+        Locks the job rows in one id-ordered acquisition and no task row. A
+        job id matching no job, or a settled job, is skipped. The newly
+        settled jobs publish a single ``JobsSettled``.
+
+        Args:
+            job_ids: Ids of the jobs.
+            dispatch: Whether to publish newly settled jobs.
+        """
+        if not job_ids:
+            return
+        jobs = await self._jobs.get_many_locked(job_ids)
+        # Count the tasks after the job row locks to prevent race conditions
         # during concurrent task settlements.
-        tasks = await self._tasks.list_by_job(job_id)
-        await self._request_cancel_on_abort(job, tasks)
-        return await self._settle_drained_job(job, tasks)
-
-    async def _request_cancel_on_abort(self, job: Job, tasks: list[Task]) -> None:
-        """Stamp the job's cancel request when one of its aborting tasks failed.
-
-        Locks no task row, so live siblings keep their status until the
-        sweep's propagation backstop reaches them.
-
-        Args:
-            job: Job loaded under its row lock.
-            tasks: Every task of the job.
-        """
-        if job.settled or job.cancel_requested_at is not None:
+        stats_by_job = await self._tasks.count_settlement_stats_many(job_ids)
+        now = datetime.now(UTC)
+        to_store: dict[uuid.UUID, Job] = {}
+        settled: list[Job] = []
+        for job_id in job_ids:
+            job = jobs.get(job_id)
+            if job is None or job.settled:
+                continue
+            stats = stats_by_job.get(job_id, TaskSettlementStats())
+            if stats.abort_failures and job.cancel_requested_at is None:
+                job.request_cancel(now)
+                to_store[job.id] = job
+            if not stats.drained:
+                continue
+            status, error = _settlement_outcome(stats)
+            job.settle(status, error, now)
+            if self._analytics is not None:
+                self._analytics.track(
+                    job.owner_id,
+                    AnalyticsEvent.JOB_COMPLETED,
+                    analytics_events.build_job_completed_properties(job, stats),
+                )
+            to_store[job.id] = job
+            settled.append(job)
+        if not to_store:
             return
-        if not any(
-            task.counted_hard_failure and task.on_failure is TaskOnFailure.ABORT
-            for task in tasks
-        ):
-            return
-        job.request_cancel(datetime.now(UTC))
-        await self._jobs.update(job)
+        stored = await self._jobs.update_many(list(to_store.values()))
+        stored_by_id = {job.id: job for job in stored}
+        stored_settled = [stored_by_id[job.id] for job in settled]
+        if dispatch and stored_settled:
+            await self._dispatcher.dispatch(JobsSettled(jobs=stored_settled))
 
-    async def _settle_drained_job(self, job: Job, tasks: list[Task]) -> Job:
-        """Settle a locked job once every one of its tasks is terminal.
-
-        Args:
-            job: Job loaded under its row lock.
-            tasks: Every task of the job, read after the job row lock.
-
-        Returns:
-            Job, settled if this call drained its tasks.
-        """
-        if job.settled:
-            return job
-        if not tasks or not all(task.terminal for task in tasks):
-            return job
-        status, error = _settlement_outcome(tasks)
-        return await self._settle_and_dispatch(job, status, error, tasks)
-
-    async def _settle_and_dispatch(
-        self, job: Job, status: JobStatus, error: str | None, tasks: list[Task]
-    ) -> Job:
-        """Settle a locked job, track its completion, persist it, and dispatch it.
-
-        Args:
-            job: Job loaded under its row lock.
-            status: Terminal status to settle on.
-            error: Error the job settled with.
-            tasks: Every task of the job, for the analytics event.
-
-        Returns:
-            Stored job, settled.
-        """
-        job.settle(status, error, datetime.now(UTC))
-        if self._analytics is not None:
-            self._analytics.track(
-                job.owner_id,
-                AnalyticsEvent.JOB_COMPLETED,
-                analytics_events.build_job_completed_properties(job, tasks),
-            )
-        settled = await self._jobs.update(job)
-        await self._dispatcher.dispatch(JobsSettled(jobs=[settled]))
-        return settled
+    async def advance_job(self, job_id: uuid.UUID) -> Job:
+        """Advance one job and return its current state."""
+        await self.advance_jobs([job_id])
+        return await self._jobs.get(job_id)
 
     async def _cancel_pending_tasks(
         self, job_ids: Sequence[uuid.UUID], now: datetime
@@ -262,19 +254,17 @@ class TaskTransitions:
         nowait: bool = False,
         dispatch_settled: bool = True,
     ) -> None:
-        """Stamp the cancel request on each job, cancel pending tasks, and settle.
+        """Stamp the cancel request, cancel pending tasks, and settle drained jobs.
 
         Locks the jobs' live task rows in one id-ordered acquisition, then
         their job rows. A job id matching no job, or a settled job, is
-        skipped. Cancelling the pending tasks can leave a job with nothing
-        live left, so the drained jobs settle here rather than in each caller.
+        skipped.
 
         Args:
             job_ids: Ids of the jobs.
             nowait: Whether to fail instead of waiting when another
                 transaction holds one of the task rows.
-            dispatch_settled: Whether the settlement of the drained jobs
-                publishes ``JobsSettled``.
+            dispatch_settled: Whether to publish newly settled jobs.
 
         Raises:
             DBAPIError: ``nowait`` is set and a task row is held elsewhere.
@@ -293,48 +283,7 @@ class TaskTransitions:
             canceling.append(job)
         if canceling:
             await self._jobs.update_many(canceling)
-        await self.settle_jobs_if_drained(job_ids, dispatch=dispatch_settled)
-
-    async def settle_jobs_if_drained(
-        self, job_ids: Sequence[uuid.UUID], dispatch: bool = True
-    ) -> None:
-        """Settle every drained job among many in one bulk read and one bulk write.
-
-        Locks the job rows in one id-ordered acquisition and no task row. A
-        job that already settled, or still has a non-terminal task, is left
-        untouched.
-
-        Args:
-            job_ids: Ids of the jobs.
-            dispatch: Whether the newly settled jobs publish a single
-                ``JobsSettled``.
-        """
-        if not job_ids:
-            return
-        jobs = await self._jobs.get_many_locked(job_ids)
-        tasks_by_job = await self._tasks.list_by_jobs(job_ids)
-        settled: list[Job] = []
-        for job_id in job_ids:
-            job = jobs.get(job_id)
-            if job is None or job.settled:
-                continue
-            tasks = tasks_by_job.get(job_id, [])
-            if not tasks or not all(task.terminal for task in tasks):
-                continue
-            status, error = _settlement_outcome(tasks)
-            job.settle(status, error, datetime.now(UTC))
-            if self._analytics is not None:
-                self._analytics.track(
-                    job.owner_id,
-                    AnalyticsEvent.JOB_COMPLETED,
-                    analytics_events.build_job_completed_properties(job, tasks),
-                )
-            settled.append(job)
-        if not settled:
-            return
-        stored = await self._jobs.update_many(settled)
-        if dispatch:
-            await self._dispatcher.dispatch(JobsSettled(jobs=stored))
+        await self.advance_jobs(job_ids, dispatch=dispatch_settled)
 
     async def expire_pending_job(
         self, job_id: uuid.UUID, cutoff: datetime, error: str, now: datetime
@@ -362,8 +311,16 @@ class TaskTransitions:
         await self._tasks.stamp_cancel_requested([job_id], now)
         await self._cancel_pending_tasks([job_id], now)
         job.request_cancel(now)
-        tasks = await self._tasks.list_by_job(job_id)
-        await self._settle_and_dispatch(job, JobStatus.CANCELED, error, tasks)
+        stats = await self._tasks.count_settlement_stats(job_id)
+        job.settle(JobStatus.CANCELED, error, now)
+        if self._analytics is not None:
+            self._analytics.track(
+                job.owner_id,
+                AnalyticsEvent.JOB_COMPLETED,
+                analytics_events.build_job_completed_properties(job, stats),
+            )
+        stored = await self._jobs.update(job)
+        await self._dispatcher.dispatch(JobsSettled(jobs=[stored]))
 
     async def cancel_job(self, job_id: uuid.UUID) -> Job:
         """Stamp the cancel request on a job and settle it if that drained it.
@@ -378,16 +335,14 @@ class TaskTransitions:
             Stored job carrying the cancel request.
         """
         await self.request_jobs_cancel([job_id])
-        # The cancel already settled the job if it drained it, so this reads
-        # the stored row back rather than deciding anything.
         return await self._jobs.get(job_id)
 
-    async def _track_task_terminal(self, task: Task, job: Job) -> None:
+    async def _track_task_terminal(self, task: Task, owner_id: uuid.UUID) -> None:
         """Track a task's transition to a terminal status by kind.
 
         Args:
             task: Task that just transitioned to a terminal status.
-            job: Owning job of the task.
+            owner_id: Owner id of the task's job.
         """
         if self._analytics is None:
             return
@@ -401,7 +356,7 @@ class TaskTransitions:
                 else None
             )
             self._analytics.track(
-                job.owner_id,
+                owner_id,
                 AnalyticsEvent.IMPORT_COMPLETED,
                 analytics_events.build_import_completed_properties(
                     task, plugin, import_
@@ -409,7 +364,7 @@ class TaskTransitions:
             )
         elif isinstance(task, EvaluationTask):
             self._analytics.track(
-                job.owner_id,
+                owner_id,
                 AnalyticsEvent.EVALUATION_COMPLETED,
                 analytics_events.build_evaluation_completed_properties(
                     task, await self._get_task_plugin(task.plugin_version_id)
@@ -417,7 +372,7 @@ class TaskTransitions:
             )
         elif isinstance(task, AnalysisTask):
             self._analytics.track(
-                job.owner_id,
+                owner_id,
                 AnalyticsEvent.ANALYSIS_COMPLETED,
                 analytics_events.build_analysis_completed_properties(
                     task,

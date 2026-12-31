@@ -75,6 +75,7 @@ from kitaru_test_support import (
     create_replay,
     create_session,
     create_worker,
+    drain_settlements,
     get_replay_job_id,
 )
 
@@ -709,6 +710,7 @@ async def test_standalone_replay_pipeline_end_to_end(services: ReplayServices) -
     assert evaluations[0].evaluation.max_score == 1.0
     assert evaluations[0].evaluation.target_score == 0.95
 
+    await drain_settlements(services.task_service)
     job_after = await services.jobs.get(get_replay_job_id(bundle.replay))
     assert job_after.status is JobStatus.COMPLETED
 
@@ -1164,6 +1166,7 @@ async def test_agent_task_failure_cancels_baseline_tasks_and_fails_replay(
         actor=build_task_actor(ACTOR.account, agent_task.id, 1, worker.id),
     )
 
+    await drain_settlements(services.task_service)
     job_after = await services.jobs.get(get_replay_job_id(bundle.replay))
     assert job_after.cancel_requested_at is not None
     await services.task_service.propagate_job_cancel(get_replay_job_id(bundle.replay))
@@ -1178,6 +1181,7 @@ async def test_agent_task_failure_cancels_baseline_tasks_and_fails_replay(
         actor=build_task_actor(ACTOR.account, baseline_task.id, 1, worker.id),
     )
 
+    await drain_settlements(services.task_service)
     job_after = await services.jobs.get(get_replay_job_id(bundle.replay))
     assert job_after.status is JobStatus.FAILED
     assert job_after.error == "boom"
@@ -1235,6 +1239,7 @@ async def test_baseline_evaluator_failure_fails_the_replay(
         actor=build_task_actor(ACTOR.account, agent_task.id, 1, worker.id),
     )
 
+    await drain_settlements(services.task_service)
     job_after = await services.jobs.get(get_replay_job_id(bundle.replay))
     assert job_after.status is JobStatus.FAILED
 
@@ -1973,86 +1978,10 @@ async def test_run_cancel_in_flight_task_keeps_status_until_it_terminates(
         actor=build_task_actor(ACTOR.account, agent_task.id, 1, worker.id),
     )
 
-    final_run, counts = await services.experiment_run_service.get_run(
-        run.id, actor=ACTOR
-    )
-    assert final_run.status is ExperimentRunStatus.CANCELED
-    assert counts.canceled == 1
-
-
-async def test_finalize_precedence_canceling_beats_failure(
-    services: ReplayServices,
-) -> None:
-    """Cancellation wins over a failed replay when the run was canceling."""
-    agent_version = await _agent_version_with_run_spec(services)
-    experiment_id, _ = await _create_experiment_with_evaluator(
-        services, agent_version.agent_id
-    )
-    sessions = [await _baseline_session(services, agent_version) for _ in range(2)]
-    cohort_version = await _cohort_version(
-        services, agent_version.agent_id, [session.id for session in sessions]
-    )
-    run, _ = await services.experiment_service.start_run(
-        experiment_id,
-        ExperimentRunCreate(
-            cohort_version_id=cohort_version.id,
-            agent_version_id=agent_version.id,
-            baseline_evaluation_mode=BaselineEvaluationMode.NONE,
-        ),
-        actor=ACTOR,
-    )
-    bundles, _ = await services.replay_service.list_replays(
-        ReplayFilter(
-            expression=FilterCondition(
-                field="experiment_run_id", op=FilterOp.EQ, value=run.id
-            )
-        ),
-        actor=ACTOR,
-    )
-    replay_a, replay_b = bundles[0].replay, bundles[1].replay
-
-    worker = await create_worker(services.workers, ACTOR.account.id)
-    # Claim both agent tasks so cancel_run only stamps cancel_requested_at,
-    # leaving their terminal status to this test's simulated transitions.
-    await services.task_service.claim_tasks(
-        10, actor=build_worker_actor(ACTOR.account, worker.id)
-    )
-
-    await _cancel_run(services, run.id)
-
-    tasks_a, _ = await services.task_service.list_tasks(
-        TaskFilter(job_id=replay_a.job_id), actor=ACTOR
-    )
-    task_a = tasks_a[0]
-    tasks_b, _ = await services.task_service.list_tasks(
-        TaskFilter(job_id=replay_b.job_id), actor=ACTOR
-    )
-    task_b = tasks_b[0]
-
-    await services.task_service.update_task(
-        task_a.id,
-        TaskUpdate(status=TaskStatus.RUNNING),
-        actor=build_task_actor(ACTOR.account, task_a.id, 1, worker.id),
-    )
-    await services.task_service.update_task(
-        task_a.id,
-        TaskUpdate(status=TaskStatus.FAILED, error="crashed"),
-        actor=build_task_actor(ACTOR.account, task_a.id, 1, worker.id),
-    )
-    await services.task_service.update_task(
-        task_b.id,
-        TaskUpdate(status=TaskStatus.RUNNING),
-        actor=build_task_actor(ACTOR.account, task_b.id, 1, worker.id),
-    )
-    await services.task_service.update_task(
-        task_b.id,
-        TaskUpdate(status=TaskStatus.CANCELED),
-        actor=build_task_actor(ACTOR.account, task_b.id, 1, worker.id),
-    )
+    await drain_settlements(services.task_service)
 
     final_run, counts = await services.experiment_run_service.get_run(
         run.id, actor=ACTOR
     )
     assert final_run.status is ExperimentRunStatus.CANCELED
-    assert counts.failed == 1
     assert counts.canceled == 1

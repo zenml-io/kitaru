@@ -141,8 +141,8 @@ async def test_sweep_once_propagates_before_expiring_before_rescuing(
 
     async def candidates(
         *args: Any,
-    ) -> tuple[list[uuid.UUID], list[uuid.UUID], list[uuid.UUID]]:
-        return [task_id], [canceling_job_id], [expired_job_id]
+    ) -> tuple[list[uuid.UUID], list[uuid.UUID], list[uuid.UUID], list[uuid.UUID]]:
+        return [task_id], [canceling_job_id], [expired_job_id], []
 
     monkeypatch.setattr(TaskService, "sweep_stale_task", record_sweep)
     monkeypatch.setattr(TaskService, "propagate_job_cancel", record_propagate)
@@ -176,8 +176,8 @@ async def test_sweep_once_continues_after_a_failing_item(
 
     async def candidates(
         *args: Any,
-    ) -> tuple[list[uuid.UUID], list[uuid.UUID], list[uuid.UUID]]:
-        return [first, second], [], []
+    ) -> tuple[list[uuid.UUID], list[uuid.UUID], list[uuid.UUID], list[uuid.UUID]]:
+        return [first, second], [], [], []
 
     monkeypatch.setattr(TaskService, "sweep_stale_task", failing_sweep)
     monkeypatch.setattr(task_sweeper, "_read_candidates", candidates)
@@ -210,8 +210,8 @@ async def test_sweep_once_skips_a_job_whose_task_rows_are_held(
 
     async def candidates(
         *args: Any,
-    ) -> tuple[list[uuid.UUID], list[uuid.UUID], list[uuid.UUID]]:
-        return [], [held, free], []
+    ) -> tuple[list[uuid.UUID], list[uuid.UUID], list[uuid.UUID], list[uuid.UUID]]:
+        return [], [held, free], [], []
 
     monkeypatch.setattr(TaskService, "propagate_job_cancel", failing_propagate)
     monkeypatch.setattr(task_sweeper, "_read_candidates", candidates)

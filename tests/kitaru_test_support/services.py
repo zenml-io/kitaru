@@ -92,7 +92,11 @@ from kitaru_test_support.experiments_replays import (
     FakeImportRepository,
     FakeReplayRepository,
 )
-from kitaru_test_support.jobs_tasks import FakeJobRepository, FakeTaskRepository
+from kitaru_test_support.jobs_tasks import (
+    FakeJobRepository,
+    FakeJobSettlementQueue,
+    FakeTaskRepository,
+)
 from kitaru_test_support.secrets_agents import (
     FakeAgentRepository,
     FakeAgentVersionRepository,
@@ -339,6 +343,7 @@ def build_job_and_task_services(
     transitions = TaskTransitions(
         task_repository=substrate.tasks,
         job_repository=substrate.jobs,
+        settlement_queue=FakeJobSettlementQueue(),
         dispatcher=EventDispatcher(),
         import_repository=substrate.imports,
     )
@@ -502,6 +507,7 @@ def build_replay_services(policy: TaskPolicy | None = None) -> ReplayServices:
     transitions = TaskTransitions(
         task_repository=tasks,
         job_repository=jobs,
+        settlement_queue=FakeJobSettlementQueue(),
         dispatcher=dispatcher,
         import_repository=imports,
     )
@@ -709,3 +715,9 @@ def build_cohort_test_app(account: Account | None = None) -> FastAPI:
     app.dependency_overrides[authorize_with_task] = _provide_service(auth_context)
     override_idempotency(app, active_account)
     return app
+
+
+async def drain_settlements(task_service: TaskService) -> None:
+    """Drain the settlement check queue until no job advances."""
+    while await task_service.settle_queued_jobs():
+        pass

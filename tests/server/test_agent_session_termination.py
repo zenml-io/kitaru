@@ -43,6 +43,7 @@ from kitaru_test_support import (
     create_job,
     create_session,
     create_worker,
+    drain_settlements,
 )
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
@@ -215,6 +216,7 @@ async def test_agent_failure_without_a_result_session_still_settles_the_job() ->
         task.id, TaskUpdate(status=TaskStatus.FAILED, error="before recording"), actor
     )
 
+    await drain_settlements(services.task_service)
     assert (await services.jobs.get(task.job_id)).status is JobStatus.FAILED
 
 

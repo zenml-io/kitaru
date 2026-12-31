@@ -73,6 +73,7 @@ from kitaru_test_support.investigations import (
 )
 from kitaru_test_support.jobs_tasks import (
     FakeJobRepository,
+    FakeJobSettlementQueue,
     FakeTaskRepository,
     create_agent_task,
     create_analysis_task,
@@ -101,6 +102,7 @@ from kitaru_test_support.services import (
     build_replay_services,
     build_task_actor,
     build_worker_actor,
+    drain_settlements,
 )
 from kitaru_test_support.session_nodes import (
     FakeSessionNodeRepository,
@@ -139,6 +141,7 @@ __all__ = [
     "FakeInsightRepository",
     "FakeInvestigationRepository",
     "FakeJobRepository",
+    "FakeJobSettlementQueue",
     "FakePasswordHasher",
     "FakePluginRepository",
     "FakeReplayRepository",
@@ -185,6 +188,7 @@ __all__ = [
     "create_session",
     "create_tag",
     "create_worker",
+    "drain_settlements",
     "get_replay_job_id",
     "marked_idempotent_routes",
     "mint_worker_token",

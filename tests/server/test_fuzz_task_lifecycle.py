@@ -41,6 +41,7 @@ from fuzz_sequences import (
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+from conftest import wait_until
 from kitaru.analytics.client import AnalyticsClient
 from kitaru.server.adapters.rest.dependencies import (
     get_server_analytics,
@@ -306,17 +307,20 @@ async def _sweep_at_synthetic_time(runtime: SequenceRuntime) -> None:
 
 
 async def _get_task_and_job(
-    runtime: SequenceRuntime,
-) -> tuple[dict[str, Any], dict[str, Any]]:
+    runtime: SequenceRuntime, settled_status: str | None = None
+) -> tuple[dict[str, Any], dict[str, object]]:
     """Read the target task and job through separate committed requests."""
     headers = runtime.get_headers(CredentialRole.ACCOUNT)
     task_response = await runtime.client.get(
         f"/api/v1/tasks/{runtime.resolve_id('task')}", headers=headers
     )
-    job_response = await runtime.client.get(
-        f"/api/v1/jobs/{runtime.resolve_id('job')}", headers=headers
-    )
     assert task_response.status_code == 200, task_response.text
+    job_url = f"/api/v1/jobs/{runtime.resolve_id('job')}"
+    if settled_status is not None:
+        return task_response.json(), await wait_until(
+            runtime.client, job_url, "status", settled_status, headers=headers
+        )
+    job_response = await runtime.client.get(job_url, headers=headers)
     assert job_response.status_code == 200, job_response.text
     return task_response.json(), job_response.json()
 
@@ -362,12 +366,13 @@ async def _create_completed_result_session(
 
 async def _assert_model(runtime: SequenceRuntime, model: TaskModel) -> None:
     """Compare independently modeled state with persisted API state."""
-    task, job = await _get_task_and_job(runtime)
+    settled = model.job_status in {"completed", "failed", "canceled"}
+    task, job = await _get_task_and_job(runtime, model.job_status if settled else None)
     assert task["status"] == model.status
     assert task["attempt"] == model.attempt
     assert (task["cancel_requested_at"] is not None) is model.cancel_requested
     assert job["status"] == model.job_status
-    if model.job_status in {"completed", "failed", "canceled"}:
+    if settled:
         assert job["ended_at"] is not None
     if model.has_result_session:
         response = await runtime.client.get(
@@ -456,7 +461,9 @@ async def _execute_action(
             raise AssertionError(
                 f"forced lifecycle invariant failure after {action.name} sweep"
             )
-        task, job = await _get_task_and_job(runtime)
+        task, job = await _get_task_and_job(
+            runtime, "failed" if action.name == "stale_exhaust" else None
+        )
         if action.name == "stale_exhaust":
             assert task["status"] == "abandoned"
             expected_error = (

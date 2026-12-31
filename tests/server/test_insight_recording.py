@@ -45,6 +45,7 @@ from kitaru_test_support import (
     create_job,
     create_plugin,
     create_worker,
+    drain_settlements,
 )
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
@@ -192,6 +193,7 @@ async def test_empty_analysis_completes_job_without_insights(
     completed = await services.tasks.get(task.id)
     assert completed.status is TaskStatus.COMPLETED
     assert completed.result == []
+    await drain_settlements(services.task_service)
     assert (await services.jobs.get(task.job_id)).status is JobStatus.COMPLETED
     assert await _agent_insights(services, agent.id) == []
 

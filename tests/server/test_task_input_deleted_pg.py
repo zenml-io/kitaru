@@ -23,7 +23,7 @@ import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from conftest import db_settings, lifespan_client
+from conftest import db_settings, lifespan_client, wait_until
 from kitaru.api_models.v1.job import JobKind, JobStatus
 from kitaru.server.adapters.db.repositories.job_repository import SQLJobRepository
 from kitaru.server.adapters.db.repositories.task_repository import SQLTaskRepository
@@ -344,7 +344,7 @@ async def _claim_cancels_everything(
 
     task = (await client.get(f"/api/v1/tasks/{task_id}")).json()
     assert task["status"] == "canceled", task
-    job = (await client.get(f"/api/v1/jobs/{job_id}")).json()
+    job = await wait_until(client, f"/api/v1/jobs/{job_id}", "status", "canceled")
     assert job["status"] == "canceled", job
     assert job["ended_at"] is not None, job
     assert (await client.delete(f"/api/v1/jobs/{job_id}")).status_code == 204
@@ -662,7 +662,9 @@ async def test_completing_evaluator_task_after_evaluator_deleted_never_5xx() -> 
 
         # The transition committed, so the job settles rather than stranding a
         # task stuck running behind a failed evaluation insert.
-        job = (await client.get(f"/api/v1/jobs/{job_id}")).json()
+        job = await wait_until(
+            client, f"/api/v1/jobs/{job_id}", "status", JobStatus.COMPLETED.value
+        )
         assert job["status"] == JobStatus.COMPLETED.value, job
 
         # The evaluator is gone, so the completion writes no evaluation row.
@@ -683,8 +685,8 @@ async def test_job_whose_task_input_vanished_settles_on_the_claim() -> None:
     """A job whose only task lost its input settles and becomes deletable.
 
     The background sweeper runs on a fast interval, so the job gets several
-    ticks before a worker claims. Settling is the claim's job, not the
-    sweeper's, and the job must not settle before then.
+    ticks before a worker claims. The claim queues settlement; the stale-task
+    sweeper must not settle the job before the claim.
     """
     settings = db_settings(
         DB_POOL_SIZE=20,

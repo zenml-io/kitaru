@@ -60,6 +60,7 @@ from kitaru_test_support import (
     create_plugin,
     create_session,
     create_worker,
+    drain_settlements,
 )
 
 ACTOR = AuthContext(account=Account(id=uuid.uuid4(), name="ann"))
@@ -216,6 +217,7 @@ async def _finish(
         command,
         actor=build_task_actor(ACTOR.account, task.id, task.attempt, worker.id),
     )
+    await drain_settlements(services.task_service)
 
 
 async def _evaluator_tasks(

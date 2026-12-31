@@ -20,6 +20,8 @@ from functools import partial
 
 from sqlalchemy import (
     ColumnElement,
+    Text,
+    and_,
     exists,
     func,
     not_,
@@ -29,22 +31,25 @@ from sqlalchemy import (
     union_all,
     update,
 )
+from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by
 
-from kitaru.api_models.v1.task import TaskStatus
+from kitaru.api_models.v1.task import TaskKind, TaskOnFailure, TaskStatus
 from kitaru.api_models.v1.worker import WorkerScope
 from kitaru.server.adapters.db.filtering import FilterBinding, compile_filter_expression
 from kitaru.server.adapters.db.orm.job import JobORM
 from kitaru.server.adapters.db.orm.task import (
+    HARD_FAILURE_STATUS_VALUES,
     TASK_EVALUATOR_PAIR_UNIQUE_CONSTRAINT,
     TERMINAL_STATUS_VALUES,
     TaskORM,
 )
 from kitaru.server.adapters.db.pagination import IdOrder, paginate
 from kitaru.server.adapters.db.repositories.base import (
+    EXCLUSIVE_ROW_LOCK,
     BaseSQLRepository,
     ConstraintErrors,
 )
-from kitaru.server.application.models.task import TaskFilter
+from kitaru.server.application.models.task import TaskFilter, TaskSettlementStats
 from kitaru.server.domain.base import NotFoundError
 from kitaru.server.domain.task import DuplicateEvaluationTask, Task, TaskNotFound
 from kitaru.server.domain.worker import get_effective_selectors
@@ -302,6 +307,84 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
             tasks_by_job.setdefault(row.job_id, []).append(row.to_domain())
         return tasks_by_job
 
+    async def count_settlement_stats(self, job_id: uuid.UUID) -> TaskSettlementStats:
+        """Count a job's tasks into the stats driving its settlement.
+
+        Args:
+            job_id: Id the tasks belong to.
+
+        Returns:
+            Task settlement stats, zero counts when the job has no tasks.
+        """
+        stats = await self.count_settlement_stats_many([job_id])
+        return stats.get(job_id, TaskSettlementStats())
+
+    async def count_settlement_stats_many(
+        self, job_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, TaskSettlementStats]:
+        """Bulk-count many jobs' tasks into the stats driving their settlement.
+
+        Args:
+            job_ids: Ids the tasks belong to.
+
+        Returns:
+            Task settlement stats keyed by job id, jobs without tasks
+            omitted.
+        """
+        if not job_ids:
+            return {}
+        hard_failure = TaskORM.status.in_(HARD_FAILURE_STATUS_VALUES)
+        counted_failure = and_(
+            hard_failure, TaskORM.on_failure != TaskOnFailure.IGNORE.value
+        )
+        statement = (
+            select(
+                TaskORM.job_id,
+                func.count(),
+                func.count().filter(TaskORM.status.not_in(TERMINAL_STATUS_VALUES)),
+                func.count().filter(TaskORM.status == TaskStatus.CANCELED.value),
+                func.count().filter(TaskORM.status == TaskStatus.COMPLETED.value),
+                func.count().filter(counted_failure),
+                func.count().filter(
+                    and_(
+                        hard_failure,
+                        TaskORM.on_failure == TaskOnFailure.ABORT.value,
+                    )
+                ),
+                func.array_agg(
+                    aggregate_order_by(TaskORM.error, TaskORM.id.asc()),
+                    type_=ARRAY(Text),
+                ).filter(counted_failure)[1],
+                func.array_agg(func.distinct(TaskORM.kind)),
+            )
+            .where(TaskORM.job_id.in_(list(job_ids)))
+            .group_by(TaskORM.job_id)
+        )
+        rows = (await self._session.execute(statement)).all()
+        return {
+            job_id: TaskSettlementStats(
+                total=total,
+                non_terminal=non_terminal,
+                canceled=canceled,
+                successful=successful,
+                counted_failures=counted_failures,
+                abort_failures=abort_failures,
+                first_failure_error=first_failure_error,
+                kinds=tuple(TaskKind(kind) for kind in kinds),
+            )
+            for (
+                job_id,
+                total,
+                non_terminal,
+                canceled,
+                successful,
+                counted_failures,
+                abort_failures,
+                first_failure_error,
+                kinds,
+            ) in rows
+        }
+
     async def update(self, task: Task) -> Task:
         """Persist changes to an existing task.
 
@@ -352,7 +435,7 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
                 )
                 .order_by(TaskORM.id.asc())
                 .limit(limit)
-                .with_for_update(skip_locked=True)
+                .with_for_update(skip_locked=True, **EXCLUSIVE_ROW_LOCK)
             )
             rows = (await self._session.scalars(statement)).all()
         else:
@@ -375,7 +458,7 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
                     TaskORM.id.in_(oldest), TaskORM.status == TaskStatus.PENDING.value
                 )
                 .order_by(TaskORM.id.asc())
-                .with_for_update(skip_locked=True)
+                .with_for_update(skip_locked=True, **EXCLUSIVE_ROW_LOCK)
             )
             rows = (await self._session.scalars(statement)).all()
         if not rows:
@@ -409,7 +492,7 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
                 TaskORM.status.in_(IN_FLIGHT_STATUS_VALUES),
                 cutoff > _LAST_SEEN,
             )
-            .with_for_update(skip_locked=True)
+            .with_for_update(skip_locked=True, **EXCLUSIVE_ROW_LOCK)
         )
         row = (await self._session.scalars(statement)).one_or_none()
         return row.to_domain() if row is not None else None
@@ -488,7 +571,7 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
             select(TaskORM.id)
             .where(TaskORM.id.in_(candidate_ids), *candidate_filter)
             .order_by(TaskORM.id.asc())
-            .with_for_update(skip_locked=True)
+            .with_for_update(skip_locked=True, **EXCLUSIVE_ROW_LOCK)
         )
         statement = (
             update(TaskORM)
@@ -527,7 +610,7 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
                 not_(TaskORM.status.in_(TERMINAL_STATUS_VALUES)),
             )
             .order_by(TaskORM.id.asc())
-            .with_for_update(nowait=nowait)
+            .with_for_update(nowait=nowait, **EXCLUSIVE_ROW_LOCK)
         )
         await self._session.execute(statement)
 
@@ -552,7 +635,7 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
                 TaskORM.cancel_requested_at.is_(None),
             )
             .order_by(TaskORM.id.asc())
-            .with_for_update()
+            .with_for_update(**EXCLUSIVE_ROW_LOCK)
         )
         statement = (
             update(TaskORM)
@@ -586,7 +669,7 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
                 TaskORM.status == TaskStatus.PENDING.value,
             )
             .order_by(TaskORM.id.asc())
-            .with_for_update()
+            .with_for_update(**EXCLUSIVE_ROW_LOCK)
         )
         statement = (
             update(TaskORM)
