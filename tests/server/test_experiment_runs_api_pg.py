@@ -335,3 +335,212 @@ async def test_agent_version_update_allowed_once_tasks_reference_it(
     )
     assert response.status_code == 200
     assert response.json()["run_spec"]["command"] == "new.sh"
+
+
+async def test_evaluation_aggregates_group_by_metadata_and_tag_end_to_end(
+    client: httpx.AsyncClient,
+) -> None:
+    """Group evaluation aggregates by baseline session metadata and tags in Postgres."""
+    agent = (await client.post("/api/v1/agents", json={"name": "assistant"})).json()
+    version = (
+        await client.post(
+            f"/api/v1/agents/{agent['id']}/versions",
+            json={"run_spec": {"command": "run.sh", "timeout_seconds": 60}},
+        )
+    ).json()
+    blob = (
+        await client.post(
+            "/api/v1/blobs",
+            files={"file": ("score.py", b"def score(): pass", "text/plain")},
+        )
+    ).json()
+    evaluator = (
+        await client.post(
+            "/api/v1/evaluators", json={"name": "quality", "metadata": {}}
+        )
+    ).json()
+    await client.post(
+        f"/api/v1/evaluators/{evaluator['id']}/versions",
+        json={
+            "source": {
+                "type": "script",
+                "blob_id": blob["id"],
+                "entrypoint": "score",
+            }
+        },
+    )
+
+    tag_hard = (await client.post("/api/v1/tags", json={"name": "hard"})).json()
+
+    s_random = (
+        await client.post(
+            "/api/v1/sessions",
+            json={
+                "agent_id": agent["id"],
+                "agent_version_id": version["id"],
+                "origin": "recorded",
+                "status": "completed",
+                "inputs": {"q": "normal"},
+                "outputs": None,
+                "metadata": {"stratum": "random"},
+            },
+        )
+    ).json()
+    s_doubted = (
+        await client.post(
+            "/api/v1/sessions",
+            json={
+                "agent_id": agent["id"],
+                "agent_version_id": version["id"],
+                "origin": "recorded",
+                "status": "completed",
+                "inputs": {"q": "hard"},
+                "outputs": None,
+                "metadata": {"stratum": "doubted"},
+            },
+        )
+    ).json()
+    tag_link_resp = await client.post(
+        f"/api/v1/tags/{tag_hard['id']}/links",
+        json={
+            "resource_type": "session",
+            "resource_id": s_doubted["id"],
+        },
+    )
+    assert tag_link_resp.status_code == 201, tag_link_resp.text
+
+    cohort = (
+        await client.post(
+            "/api/v1/cohorts", json={"name": "cohort-1", "agent_id": agent["id"]}
+        )
+    ).json()
+    cohort_version = (
+        await client.post(
+            f"/api/v1/cohorts/{cohort['id']}/versions",
+            json={"add_session_ids": [s_random["id"], s_doubted["id"]]},
+        )
+    ).json()
+    exp_resp = await client.post(
+        "/api/v1/experiments",
+        json={
+            "name": "exp-grouped",
+            "agent_id": agent["id"],
+            "evaluators": [{"evaluator": "quality"}],
+        },
+    )
+    assert exp_resp.status_code == 201, exp_resp.text
+    experiment = exp_resp.json()
+    run_resp = await client.post(
+        f"/api/v1/experiments/{experiment['id']}/runs",
+        json={
+            "cohort_version_id": cohort_version["id"],
+            "agent_version_id": version["id"],
+            "baseline_evaluation_mode": "if_missing",
+        },
+    )
+    assert run_resp.status_code == 201, run_resp.text
+    run = run_resp.json()
+
+    worker_resp = await client.post(
+        "/api/v1/workers",
+        json={
+            "name": "replay-worker",
+            "scope": {"claims": [{"kind": "agent"}, {"kind": "evaluator"}]},
+            "runtime": {"platform": "bare"},
+        },
+    )
+    assert worker_resp.status_code == 200, worker_resp.text
+    worker_headers = {"Authorization": f"Bearer {worker_resp.json()['token']}"}
+
+    # Complete both baseline evaluator tasks and both replay agent + result
+    # evaluator tasks (with empty result-session metadata/tags) so Postgres
+    # proves result evaluations group by their baseline session.
+    baseline_scores = {s_random["id"]: True, s_doubted["id"]: False}
+    result_scores: dict[str, bool] = {}
+    while True:
+        claim_resp = await client.post(
+            "/api/v1/tasks/claim", json={"max_tasks": 1}, headers=worker_headers
+        )
+        assert claim_resp.status_code == 200, claim_resp.text
+        tasks = claim_resp.json()["tasks"]
+        if not tasks:
+            break
+        claimed = tasks[0]
+        task = claimed["task"]
+        task_headers = {"Authorization": f"Bearer {claimed['token']}"}
+        running_resp = await client.patch(
+            f"/api/v1/tasks/{task['id']}",
+            json={"status": "running"},
+            headers=task_headers,
+        )
+        assert running_resp.status_code == 200, running_resp.text
+        if task["kind"] == "agent":
+            res_session = (
+                await client.post(
+                    "/api/v1/sessions",
+                    json={"origin": "replay", "inputs": None, "outputs": None},
+                    headers=task_headers,
+                )
+            ).json()
+            assert res_session["metadata"] == {}
+            await client.patch(
+                f"/api/v1/sessions/{res_session['id']}",
+                json={"status": "completed", "outputs": {}},
+            )
+            # Flip outcome on replay: random regresses (True->False),
+            # doubted improves (False->True).
+            is_random = claimed["spec"]["details"]["inputs"] == {"q": "normal"}
+            result_scores[res_session["id"]] = not is_random
+            done_resp = await client.patch(
+                f"/api/v1/tasks/{task['id']}",
+                json={"status": "completed"},
+                headers=task_headers,
+            )
+            assert done_resp.status_code == 200, done_resp.text
+        else:
+            session_id = task["input_session_id"]
+            passed = (
+                baseline_scores[session_id]
+                if session_id in baseline_scores
+                else result_scores[session_id]
+            )
+            done_resp = await client.patch(
+                f"/api/v1/tasks/{task['id']}",
+                json={
+                    "status": "completed",
+                    "result": [{"name": "quality", "score": passed, "passed": passed}],
+                },
+                headers=task_headers,
+            )
+            assert done_resp.status_code == 200, done_resp.text
+
+    meta_resp = await client.get(
+        f"/api/v1/experiment-runs/{run['id']}/evaluation-aggregates",
+        params={"group_by": "metadata.stratum"},
+    )
+    assert meta_resp.status_code == 200
+    meta_agg = meta_resp.json()[0]
+    assert meta_agg["baseline"]["pass_rate"] == pytest.approx(0.5)
+    assert meta_agg["result"]["pass_rate"] == pytest.approx(0.5)
+    assert [
+        (
+            group["key"],
+            group["baseline"]["pass_rate"],
+            group["result"]["pass_rate"],
+        )
+        for group in meta_agg["groups"]
+    ] == [("doubted", 0.0, 1.0), ("random", 1.0, 0.0)]
+
+    tag_resp = await client.get(
+        f"/api/v1/experiment-runs/{run['id']}/evaluation-aggregates",
+        params={"group_by": "tag"},
+    )
+    assert tag_resp.status_code == 200
+    assert [
+        (
+            group["key"],
+            group["baseline"]["pass_rate"],
+            group["result"]["pass_rate"],
+        )
+        for group in tag_resp.json()[0]["groups"]
+    ] == [("hard", 0.0, 1.0), (None, 1.0, 0.0)]

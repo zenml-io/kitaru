@@ -215,17 +215,20 @@ class SessionsResource:
     async def iter(
         self,
         params: SessionListParams | None = None,
-    ) -> AsyncIterator[SessionResponse]:
+    ) -> AsyncIterator[SessionResponse | SessionDetailResponse]:
         """Iterate over all sessions.
 
         Args:
-            params: Session list params.
+            params: Session list params. Set ``include_payloads=True`` to
+                yield ``SessionDetailResponse`` items with ``inputs`` and
+                ``outputs``.
 
         Raises:
             APIError: The request failed.
 
         Returns:
-            Async iterator over every session.
+            Async iterator over every session, with payloads when
+            include_payloads is set.
         """
         async for item in iterate_pages(params or SessionListParams(), self.list):
             yield item

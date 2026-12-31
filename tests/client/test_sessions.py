@@ -237,6 +237,40 @@ async def test_list_include_payloads(api_client: KitaruAPIClient) -> None:
     assert page.items[0].outputs is None
 
 
+async def test_iter_include_payloads(api_client: KitaruAPIClient) -> None:
+    """Iterate across multiple pages with session payloads populated."""
+    agent_id = uuid.uuid4()
+    for index in range(5):
+        await api_client.sessions.create(
+            SessionCreateRequest(
+                agent_id=agent_id,
+                origin=SessionOrigin.RECORDED,
+                inputs={"q": f"prompt-{index}"},
+                outputs={"a": f"answer-{index}"},
+                metadata={},
+            )
+        )
+    agent_filter = FilterCondition(field="agent_id", op=FilterOp.EQ, value=agent_id)
+    collected = [
+        item
+        async for item in api_client.sessions.iter(
+            SessionListParams(filter=agent_filter, size=2, include_payloads=True)
+        )
+    ]
+    assert len(collected) == 5
+    assert all(isinstance(item, SessionDetailResponse) for item in collected)
+    assert {
+        item.inputs["q"]
+        for item in collected
+        if isinstance(item, SessionDetailResponse)
+    } == {f"prompt-{index}" for index in range(5)}
+    assert {
+        item.outputs["a"]
+        for item in collected
+        if isinstance(item, SessionDetailResponse)
+    } == {f"answer-{index}" for index in range(5)}
+
+
 async def test_list_with_filter_expression(api_client: KitaruAPIClient) -> None:
     """List sessions filtered by a filter expression built from the DTO classes."""
     agent_id = uuid.uuid4()

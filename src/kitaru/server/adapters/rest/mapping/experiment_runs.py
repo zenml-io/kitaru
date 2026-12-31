@@ -14,6 +14,7 @@
 """Experiment run DTO conversions."""
 
 from kitaru.api_models.v1.experiment_run import (
+    EvaluationAggregateGroup,
     EvaluationAggregateResponse,
     EvaluationStats,
     EvaluationValue,
@@ -111,6 +112,16 @@ def evaluation_aggregate_to_response(
             )
             for pair in aggregate.replays
         ],
+        groups=[
+            EvaluationAggregateGroup(
+                key=group.key,
+                baseline=_map_evaluation_stats(group.baseline),
+                result=_map_evaluation_stats(group.result),
+            )
+            for group in aggregate.groups
+        ]
+        if aggregate.groups is not None
+        else None,
     )
 
 
