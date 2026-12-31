@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from kitaru.cli import app as app_module
-from kitaru.cli import diagnostics
+from kitaru.cli import root_commands
 from kitaru.cli.output import CLIError
 from kitaru.client.exceptions import APIError
 from kitaru.feedback import SKILLS_ISSUE_URL
@@ -115,7 +115,7 @@ def test_only_likely_bugs_suggest_kitaru_feedback(
     def fail_version() -> str:
         raise exception
 
-    monkeypatch.setattr(diagnostics, "package_version", fail_version)
+    monkeypatch.setattr(root_commands, "package_version", fail_version)
     assert app_module.main(["version", "--output", "json"]) != 0
 
     hint = json.loads(capsys.readouterr().err)["error"].get("hint", "")

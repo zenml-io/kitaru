@@ -18,10 +18,9 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TextIO
 
-from kitaru.cli import registration
+from kitaru import client
 from kitaru.cli.config import ResolvedTarget, resolve_target, validate_server_url
 from kitaru.cli.output import CLIError
-from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.credential_store import CredentialStore
 
 
@@ -80,8 +79,10 @@ def get_invocation() -> Invocation:
     return value
 
 
-def open_asset_client() -> AbstractAsyncContextManager[KitaruAPIClient]:
+def open_asset_client() -> "AbstractAsyncContextManager[client.KitaruAPIClient]":
     """Open an SDK client for the invocation's resolved target."""
+    from kitaru.cli import registration
+
     invocation = get_invocation()
     target = invocation.resolve_target()
     return registration.open_client(

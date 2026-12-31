@@ -107,7 +107,7 @@ async def create_session(
 @router.post(
     "/ingest",
     status_code=status.HTTP_201_CREATED,
-    responses=error_responses(400, 404, 409),
+    responses=error_responses(400, 404, 409, 413, 415),
 )
 @idempotent
 async def ingest_session(
@@ -116,6 +116,10 @@ async def ingest_session(
     actor: Annotated[AuthContext, Depends(authorize_with_task)],
 ) -> SessionResponse:
     """Create a session and all its initial nodes atomically.
+
+    Gzip uploads accept one member up to 8 MiB both compressed and decoded.
+    Malformed gzip returns 400, oversized gzip returns 413 and an unsupported
+    content encoding returns 415.
 
     Clients observe HTTP 201 on success, 409 for an existing source identity,
     and 422 on invalid input. A node failure rolls back the session and all
@@ -245,7 +249,7 @@ async def delete_session(
     await service.delete_session(session_id, actor=actor)
 
 
-@router.post("/{session_id}/nodes", responses=error_responses(404, 409))
+@router.post("/{session_id}/nodes", responses=error_responses(400, 404, 409, 413, 415))
 async def ingest_session_nodes(
     session_id: uuid.UUID,
     body: SessionNodeBatchRequest,
@@ -253,6 +257,10 @@ async def ingest_session_nodes(
     actor: Annotated[AuthContext, Depends(authorize_with_task)],
 ) -> list[SessionNodeResponse]:
     """Ingest a batch of session nodes.
+
+    Gzip uploads accept one member up to 8 MiB both compressed and decoded.
+    Malformed gzip returns 400, oversized gzip returns 413 and an unsupported
+    content encoding returns 415.
 
     An external id already stored is replaced whole, matching the upsert
     semantics of ``POST /api/v1/workers``. Clients observe HTTP 200 on success,

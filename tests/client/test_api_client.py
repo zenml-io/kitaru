@@ -13,6 +13,8 @@
 #  permissions and limitations under the License.
 """Retry and idempotency tests for the API client."""
 
+import subprocess
+import sys
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
@@ -247,6 +249,70 @@ async def test_no_retry_for_streaming_request_body() -> None:
     assert len(requests) == 1
 
 
+def test_fresh_sdk_loads_only_requested_exports_and_resources() -> None:
+    """Discovery must not import clients or bind unused resource classes."""
+    script = """
+import asyncio
+import sys
+import kitaru.client as sdk
+
+discovered = set(dir(sdk))
+assert set(sdk.__all__) <= discovered
+assert not any(name.startswith("kitaru.client.") for name in sys.modules)
+assert sdk.exceptions.APIError is sdk.APIError
+assert sdk.references.__name__ == "kitaru.client.references"
+assert sdk.resources.__name__ == "kitaru.client.resources"
+assert {"exceptions", "references", "resources"} <= discovered
+assert "kitaru.client.api_client" not in sys.modules
+from kitaru.client import KitaruAPIClient
+
+assert sdk.KitaruAPIClient is KitaruAPIClient
+assert "kitaru.client.client" not in sys.modules
+assert "kitaru.client.sync_client" not in sys.modules
+client = KitaruAPIClient("https://example.test", api_key="test-key")
+assert "sessions" in dir(client)
+assert not any(name.startswith("kitaru.client.resources.") for name in sys.modules)
+assert client.info is client.info
+assert "kitaru.client.resources.info" in sys.modules
+assert "kitaru.client.resources.sessions" not in sys.modules
+asyncio.run(client.close())
+
+from kitaru.client import *
+assert all(globals()[name] is getattr(sdk, name) for name in sdk.__all__)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=15
+    )
+    assert result.returncode == 0, result.stderr
+
+
+async def test_resource_requests_use_the_active_view() -> None:
+    """Cached resources follow neither a parent nor a sibling's request options."""
+    requests: list[tuple[str | None, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        headers = request.headers
+        requests.append((headers.get("Authorization"), headers.get("Prefer")))
+        return httpx.Response(200, json={"items": [], "next_cursor": None})
+
+    async with mock_api_client(handler) as client:
+        await client.accounts.list()
+        async with client.with_token("view-token") as token_view:
+            await token_view.accounts.list()
+            async with token_view.with_options(consistency="strong") as strong_view:
+                await strong_view.accounts.list()
+            await token_view.accounts.list()
+        await client.accounts.list()
+
+    assert requests == [
+        (None, None),
+        ("Bearer view-token", None),
+        ("Bearer view-token", "consistency=strong"),
+        ("Bearer view-token", None),
+        (None, None),
+    ]
+
+
 def test_client_registers_every_resource() -> None:
     """Expose every endpoint group as an attribute on the client."""
     client = KitaruAPIClient("http://test")
@@ -254,11 +320,15 @@ def test_client_registers_every_resource() -> None:
         "accounts",
         "agents",
         "agent_versions",
+        "analyses",
+        "analyzers",
+        "annotations",
         "api_keys",
         "auth",
         "blobs",
         "cohorts",
         "cohort_versions",
+        "connections",
         "devices",
         "evaluations",
         "evaluators",
@@ -267,16 +337,24 @@ def test_client_registers_every_resource() -> None:
         "importers",
         "imports",
         "info",
+        "insights",
+        "investigations",
         "jobs",
         "replays",
         "secrets",
+        "service_accounts",
         "session_runs",
         "sessions",
         "tags",
         "tasks",
+        "users",
         "workers",
     }
-    assert expected <= vars(client).keys()
+    assert expected <= set(dir(client))
+    for name in expected:
+        resource = getattr(client, name)
+        assert type(resource).__module__ == f"kitaru.client.resources.{name}"
+        assert resource is getattr(client, name)
 
 
 def test_conflicting_auth_inputs_are_rejected(tmp_path: Path) -> None:

@@ -97,7 +97,7 @@ def _resource_methods(client: KitaruAPIClient) -> dict[tuple[str, str], MethodTy
         Mapping from (resource attribute, method name) to the bound method.
     """
     methods: dict[tuple[str, str], MethodType] = {}
-    for attribute, resource in vars(client).items():
+    for attribute, resource in inspect.getmembers(client):
         if attribute.startswith("_"):
             continue
         for name, member in inspect.getmembers(resource, predicate=inspect.ismethod):

@@ -1,5 +1,9 @@
 import type { QueryParameters } from "../query.js";
-import { jsonBody, type KitaruTransport } from "../transport.js";
+import {
+  jsonBody,
+  type KitaruTransport,
+  type RequestBody,
+} from "../transport.js";
 import type {
   Page,
   SessionCreateRequest,
@@ -26,9 +30,45 @@ import {
 } from "./pagination.js";
 
 const RETRYABLE_UPSERT_STATUSES = new Set([502, 503, 504]);
+const MIN_GZIP_BYTES = 64 * 1024;
+const MAX_GZIP_BYTES = 8 * 1024 * 1024;
 const validateSessionPage = createPageValidator(validateSession);
 const validateSessionDetailPage = createPageValidator(validateSessionDetail);
 const validateNodePage = createPageValidator<SessionNodeResponse>(validateNode);
+
+async function createNodeBatchBody(
+  request: SessionNodeBatchRequest,
+  signal?: AbortSignal,
+): Promise<RequestBody> {
+  const plain = jsonBody(request);
+  const { body } = plain.create();
+  // Each UTF-16 code unit takes at most three UTF-8 bytes. Skip encoding
+  // batches that cannot possibly qualify.
+  if (
+    typeof body !== "string" ||
+    body.length * 3 < MIN_GZIP_BYTES ||
+    body.length > MAX_GZIP_BYTES ||
+    typeof CompressionStream !== "function" ||
+    signal?.aborted
+  ) {
+    return plain;
+  }
+  const json = new Blob([body]);
+  if (json.size < MIN_GZIP_BYTES || json.size > MAX_GZIP_BYTES) {
+    return plain;
+  }
+  try {
+    const stream = json
+      .stream()
+      .pipeThrough(new CompressionStream("gzip"), { signal });
+    const gzip = await new Response(stream).blob();
+    return gzip.size < json.size ? { ...plain, gzip } : plain;
+  } catch {
+    // Compression is optional. The transport reports caller cancellation
+    // before sending either representation.
+    return plain;
+  }
+}
 
 function encodeSessionListParams(params: SessionListParams): QueryParameters {
   return {
@@ -184,16 +224,17 @@ export class SessionsResource {
     request: SessionNodeBatchRequest,
     options: ResourceRequestOptions = {},
   ): Promise<SessionNodeResponse[]> {
+    const { signal } = options;
     return this.#transport.request({
       method: "POST",
       path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/nodes`,
-      body: jsonBody(request),
+      body: await createNodeBatchBody(request, signal),
       retry: {
         attempts: 2,
         retryTransportErrors: true,
         statuses: RETRYABLE_UPSERT_STATUSES,
       },
-      signal: options.signal,
+      signal,
       validate: validateNodes,
     });
   }

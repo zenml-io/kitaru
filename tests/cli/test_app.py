@@ -30,7 +30,6 @@ from kitaru.cli import app as app_module
 from kitaru.cli import auth as auth_commands
 from kitaru.cli import (
     command_registry,
-    diagnostics,
     invocation_context,
     local_runtime,
     root_commands,
@@ -58,7 +57,7 @@ def test_main_emits_deep_error_as_structured_stderr(monkeypatch, capsys) -> None
     def fail_version() -> str:
         raise CLIError("invalid_arguments", "Invalid input", details=details)
 
-    monkeypatch.setattr(diagnostics, "package_version", fail_version)
+    monkeypatch.setattr(root_commands, "package_version", fail_version)
     assert app_module.main(["version", "--output", "json"]) == 2
     captured = capsys.readouterr()
     assert captured.out == ""

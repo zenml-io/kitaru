@@ -16,8 +16,10 @@
 import copy
 import os
 from collections.abc import AsyncIterable
+from functools import cached_property
+from importlib import import_module
 from types import TracebackType
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 import httpx
 
@@ -36,40 +38,64 @@ from kitaru.client.exceptions import (
     InvalidServerResponseError,
     raise_for_response,
 )
-from kitaru.client.resources.accounts import AccountsResource
-from kitaru.client.resources.agent_versions import AgentVersionsResource
-from kitaru.client.resources.agents import AgentsResource
-from kitaru.client.resources.analyses import AnalysesResource
-from kitaru.client.resources.analyzers import AnalyzersResource
-from kitaru.client.resources.annotations import AnnotationsResource
-from kitaru.client.resources.api_keys import ApiKeysResource
-from kitaru.client.resources.auth import AuthResource
-from kitaru.client.resources.blobs import BlobsResource
-from kitaru.client.resources.cohort_versions import CohortVersionsResource
-from kitaru.client.resources.cohorts import CohortsResource
-from kitaru.client.resources.connections import ConnectionsResource
-from kitaru.client.resources.devices import DevicesResource
-from kitaru.client.resources.evaluations import EvaluationsResource
-from kitaru.client.resources.evaluators import EvaluatorsResource
-from kitaru.client.resources.experiment_runs import ExperimentRunsResource
-from kitaru.client.resources.experiments import ExperimentsResource
-from kitaru.client.resources.importers import ImportersResource
-from kitaru.client.resources.imports import ImportsResource
-from kitaru.client.resources.info import InfoResource
-from kitaru.client.resources.insights import InsightsResource
-from kitaru.client.resources.investigations import InvestigationsResource
-from kitaru.client.resources.jobs import JobsResource
-from kitaru.client.resources.replays import ReplaysResource
-from kitaru.client.resources.secrets import SecretsResource
-from kitaru.client.resources.service_accounts import ServiceAccountsResource
-from kitaru.client.resources.session_runs import SessionRunsResource
-from kitaru.client.resources.sessions import SessionsResource
-from kitaru.client.resources.tags import TagsResource
-from kitaru.client.resources.tasks import TasksResource
-from kitaru.client.resources.users import UsersResource
-from kitaru.client.resources.workers import WorkersResource
 from kitaru.headers import CLIENT_HEADER, SKILL_HEADER, format_client_header
-from kitaru.transport import IDEMPOTENCY_KEY_HEADER, build_async_client
+from kitaru.transport import IDEMPOTENCY_KEY_HEADER, build_async_client, is_trace_upload
+
+if TYPE_CHECKING:
+    from kitaru.client.resources.accounts import AccountsResource as AccountsResource
+    from kitaru.client.resources.agent_versions import (
+        AgentVersionsResource as AgentVersionsResource,
+    )
+    from kitaru.client.resources.agents import AgentsResource as AgentsResource
+    from kitaru.client.resources.analyses import AnalysesResource as AnalysesResource
+    from kitaru.client.resources.analyzers import AnalyzersResource as AnalyzersResource
+    from kitaru.client.resources.annotations import (
+        AnnotationsResource as AnnotationsResource,
+    )
+    from kitaru.client.resources.api_keys import ApiKeysResource as ApiKeysResource
+    from kitaru.client.resources.auth import AuthResource as AuthResource
+    from kitaru.client.resources.blobs import BlobsResource as BlobsResource
+    from kitaru.client.resources.cohort_versions import (
+        CohortVersionsResource as CohortVersionsResource,
+    )
+    from kitaru.client.resources.cohorts import CohortsResource as CohortsResource
+    from kitaru.client.resources.connections import (
+        ConnectionsResource as ConnectionsResource,
+    )
+    from kitaru.client.resources.devices import DevicesResource as DevicesResource
+    from kitaru.client.resources.evaluations import (
+        EvaluationsResource as EvaluationsResource,
+    )
+    from kitaru.client.resources.evaluators import (
+        EvaluatorsResource as EvaluatorsResource,
+    )
+    from kitaru.client.resources.experiment_runs import (
+        ExperimentRunsResource as ExperimentRunsResource,
+    )
+    from kitaru.client.resources.experiments import (
+        ExperimentsResource as ExperimentsResource,
+    )
+    from kitaru.client.resources.importers import ImportersResource as ImportersResource
+    from kitaru.client.resources.imports import ImportsResource as ImportsResource
+    from kitaru.client.resources.info import InfoResource as InfoResource
+    from kitaru.client.resources.insights import InsightsResource as InsightsResource
+    from kitaru.client.resources.investigations import (
+        InvestigationsResource as InvestigationsResource,
+    )
+    from kitaru.client.resources.jobs import JobsResource as JobsResource
+    from kitaru.client.resources.replays import ReplaysResource as ReplaysResource
+    from kitaru.client.resources.secrets import SecretsResource as SecretsResource
+    from kitaru.client.resources.service_accounts import (
+        ServiceAccountsResource as ServiceAccountsResource,
+    )
+    from kitaru.client.resources.session_runs import (
+        SessionRunsResource as SessionRunsResource,
+    )
+    from kitaru.client.resources.sessions import SessionsResource as SessionsResource
+    from kitaru.client.resources.tags import TagsResource as TagsResource
+    from kitaru.client.resources.tasks import TasksResource as TasksResource
+    from kitaru.client.resources.users import UsersResource as UsersResource
+    from kitaru.client.resources.workers import WorkersResource as WorkersResource
 
 _MAX_IDEMPOTENCY_KEY_LENGTH = 255
 
@@ -101,8 +127,57 @@ def validate_idempotency_key(key: str | None, parameter: str) -> str | None:
     return normalized
 
 
+_T = TypeVar("_T")
+
+
+class _Resource(cached_property[_T]):
+    """Import the module named by the attribute and bind its resource once."""
+
+    def __init__(self, class_name: str) -> None:
+        """Register a resource class without importing its API models."""
+
+        def bind(client: "KitaruAPIClient") -> _T:
+            module = import_module(f"kitaru.client.resources.{self.attrname}")
+            return getattr(module, class_name)(client)
+
+        super().__init__(bind)
+
+
 class KitaruAPIClient:
     """Kitaru API client."""
+
+    accounts = _Resource["AccountsResource"]("AccountsResource")
+    agent_versions = _Resource["AgentVersionsResource"]("AgentVersionsResource")
+    agents = _Resource["AgentsResource"]("AgentsResource")
+    analyses = _Resource["AnalysesResource"]("AnalysesResource")
+    analyzers = _Resource["AnalyzersResource"]("AnalyzersResource")
+    annotations = _Resource["AnnotationsResource"]("AnnotationsResource")
+    api_keys = _Resource["ApiKeysResource"]("ApiKeysResource")
+    auth = _Resource["AuthResource"]("AuthResource")
+    blobs = _Resource["BlobsResource"]("BlobsResource")
+    cohort_versions = _Resource["CohortVersionsResource"]("CohortVersionsResource")
+    cohorts = _Resource["CohortsResource"]("CohortsResource")
+    connections = _Resource["ConnectionsResource"]("ConnectionsResource")
+    devices = _Resource["DevicesResource"]("DevicesResource")
+    evaluations = _Resource["EvaluationsResource"]("EvaluationsResource")
+    evaluators = _Resource["EvaluatorsResource"]("EvaluatorsResource")
+    experiment_runs = _Resource["ExperimentRunsResource"]("ExperimentRunsResource")
+    experiments = _Resource["ExperimentsResource"]("ExperimentsResource")
+    importers = _Resource["ImportersResource"]("ImportersResource")
+    imports = _Resource["ImportsResource"]("ImportsResource")
+    info = _Resource["InfoResource"]("InfoResource")
+    insights = _Resource["InsightsResource"]("InsightsResource")
+    investigations = _Resource["InvestigationsResource"]("InvestigationsResource")
+    jobs = _Resource["JobsResource"]("JobsResource")
+    replays = _Resource["ReplaysResource"]("ReplaysResource")
+    secrets = _Resource["SecretsResource"]("SecretsResource")
+    service_accounts = _Resource["ServiceAccountsResource"]("ServiceAccountsResource")
+    session_runs = _Resource["SessionRunsResource"]("SessionRunsResource")
+    sessions = _Resource["SessionsResource"]("SessionsResource")
+    tags = _Resource["TagsResource"]("TagsResource")
+    tasks = _Resource["TasksResource"]("TasksResource")
+    users = _Resource["UsersResource"]("UsersResource")
+    workers = _Resource["WorkersResource"]("WorkersResource")
 
     def __init__(
         self,
@@ -177,46 +252,18 @@ class KitaruAPIClient:
             else:
                 self._auth = StaticTokenAuth(api_key)
 
-        self._bind_resources()
         if credential_store is not None:
             self._auth = RenewingTokenAuth(
                 CredentialStoreTokenSource(base_url, credential_store, self.auth)
             )
 
-    def _bind_resources(self) -> None:
-        """Bind every API resource to this client."""
-        self.accounts = AccountsResource(self)
-        self.agents = AgentsResource(self)
-        self.agent_versions = AgentVersionsResource(self)
-        self.analyses = AnalysesResource(self)
-        self.analyzers = AnalyzersResource(self)
-        self.annotations = AnnotationsResource(self)
-        self.api_keys = ApiKeysResource(self)
-        self.auth = AuthResource(self)
-        self.blobs = BlobsResource(self)
-        self.cohorts = CohortsResource(self)
-        self.cohort_versions = CohortVersionsResource(self)
-        self.connections = ConnectionsResource(self)
-        self.devices = DevicesResource(self)
-        self.evaluations = EvaluationsResource(self)
-        self.evaluators = EvaluatorsResource(self)
-        self.experiments = ExperimentsResource(self)
-        self.experiment_runs = ExperimentRunsResource(self)
-        self.importers = ImportersResource(self)
-        self.imports = ImportsResource(self)
-        self.info = InfoResource(self)
-        self.insights = InsightsResource(self)
-        self.investigations = InvestigationsResource(self)
-        self.jobs = JobsResource(self)
-        self.replays = ReplaysResource(self)
-        self.secrets = SecretsResource(self)
-        self.service_accounts = ServiceAccountsResource(self)
-        self.session_runs = SessionRunsResource(self)
-        self.sessions = SessionsResource(self)
-        self.tags = TagsResource(self)
-        self.tasks = TasksResource(self)
-        self.users = UsersResource(self)
-        self.workers = WorkersResource(self)
+    def _copy_for_view(self) -> "KitaruAPIClient":
+        """Share transport state without reusing resources bound to this client."""
+        view = copy.copy(self)
+        for name, descriptor in vars(KitaruAPIClient).items():
+            if isinstance(descriptor, _Resource):
+                vars(view).pop(name, None)
+        return view
 
     def with_token(self, token: str) -> "KitaruAPIClient":
         """Return a view of this client authenticating with a fixed bearer token.
@@ -252,11 +299,10 @@ class KitaruAPIClient:
         Returns:
             Client view authenticating with the given auth flow.
         """
-        view: KitaruAPIClient = copy.copy(self)
+        view: KitaruAPIClient = self._copy_for_view()
         view._auth = auth
         view._owns_transport = False
         view._owns_auth = True
-        view._bind_resources()
         return view
 
     def with_options(
@@ -275,7 +321,7 @@ class KitaruAPIClient:
         Returns:
             Client view with the options applied.
         """
-        view: KitaruAPIClient = copy.copy(self)
+        view: KitaruAPIClient = self._copy_for_view()
         if consistency == "strong":
             view._request_headers = {
                 **self._request_headers,
@@ -283,7 +329,6 @@ class KitaruAPIClient:
             }
         view._owns_transport = False
         view._owns_auth = False
-        view._bind_resources()
         return view
 
     async def request(
@@ -348,6 +393,9 @@ class KitaruAPIClient:
             content=content,
             headers=headers,
             auth=self._auth if authenticate else None,
+            extensions={"kitaru.gzip": True}
+            if json is not None and is_trace_upload(method, path)
+            else None,
         )
         raise_for_response(response)
         # A UI catch-all or proxy answers an unknown path with an HTML page

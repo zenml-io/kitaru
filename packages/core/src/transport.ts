@@ -14,6 +14,7 @@ export type ResponseType = "bytes" | "empty" | "json";
 export type { CredentialProvider } from "./auth/index.js";
 
 export interface RequestBody {
+  readonly gzip?: Blob;
   create(): { body: BodyInit; contentType?: string };
 }
 
@@ -380,6 +381,7 @@ export class KitaruTransport {
       : undefined;
     let attempt = 0;
     let authenticationRetried = false;
+    let gzip = request.body?.gzip;
     while (attempt < attempts) {
       const attemptDeadline = createRequestDeadline(
         request.signal,
@@ -406,6 +408,7 @@ export class KitaruTransport {
                 ...(createdBody?.contentType === undefined
                   ? {}
                   : { "Content-Type": createdBody.contentType }),
+                ...(gzip === undefined ? {} : { "Content-Encoding": "gzip" }),
                 ...(credential === undefined
                   ? {}
                   : { Authorization: `Bearer ${credential.token}` }),
@@ -414,7 +417,7 @@ export class KitaruTransport {
                   : { [IDEMPOTENCY_KEY_HEADER]: idempotencyKey }),
                 ...request.headers,
               },
-              body: createdBody?.body,
+              body: gzip ?? createdBody?.body,
               signal: attemptDeadline.signal,
             },
           );
@@ -521,6 +524,18 @@ export class KitaruTransport {
         }
 
         if (!response.ok) {
+          // Older servers reject gzip before ingestion. Switch once, keeping
+          // the same idempotency key and remaining retry budget.
+          if (
+            gzip !== undefined &&
+            (response.status === 415 ||
+              (response.status === 400 &&
+                isRecord(value) &&
+                value.detail === "There was an error parsing the body"))
+          ) {
+            gzip = undefined;
+            continue;
+          }
           throw new KitaruApiError(
             request.method,
             request.path,
