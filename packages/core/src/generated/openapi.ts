@@ -3213,6 +3213,10 @@ export interface paths {
          * Ingest Session
          * @description Create a session and all its initial nodes atomically.
          *
+         *     Gzip uploads accept one member up to 100 MiB both compressed and decoded.
+         *     Malformed gzip returns 400, oversized gzip returns 413 and an unsupported
+         *     content encoding returns 415.
+         *
          *     Clients observe HTTP 201 on success, 409 for an existing source identity,
          *     and 422 on invalid input. A node failure rolls back the session and all
          *     initial nodes.
@@ -3389,6 +3393,10 @@ export interface paths {
         /**
          * Ingest Session Nodes
          * @description Ingest a batch of session nodes.
+         *
+         *     Gzip uploads accept one member up to 100 MiB both compressed and decoded.
+         *     Malformed gzip returns 400, oversized gzip returns 413 and an unsupported
+         *     content encoding returns 415.
          *
          *     An external id already stored is replaced whole, matching the upsert
          *     semantics of ``POST /api/v1/workers``. Clients observe HTTP 200 on success,
@@ -21442,6 +21450,24 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -21932,6 +21958,15 @@ export interface operations {
                     "application/json": components["schemas"]["SessionNodeResponse"][];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Unauthorized */
             401: {
                 headers: {
@@ -21961,6 +21996,24 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -51,6 +51,7 @@ from kitaru.server.adapters.db.repositories.plugin_repository import (
 from kitaru.server.adapters.db.repositories.server_settings_repository import (
     SQLServerSettingsRepository,
 )
+from kitaru.server.adapters.rest.ingest_compression import IngestCompressionMiddleware
 from kitaru.server.adapters.rest.responses import error_responses
 from kitaru.server.adapters.rest.routers import (
     accounts,
@@ -397,6 +398,7 @@ def create_app(settings: APISettings) -> FastAPI:
         root_path=settings.ROOT_URL_PATH,
     )
     app.add_middleware(GZipMiddleware, minimum_size=1024)
+    app.add_middleware(IngestCompressionMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_allow_origins,

@@ -22,6 +22,7 @@ import httpx
 from httpx._utils import get_environment_proxies
 
 IDEMPOTENCY_KEY_HEADER = "Idempotency-Key"
+MAX_GZIP_BYTES = 100 * 1024 * 1024
 _IDEMPOTENT_METHODS = {"POST"}
 
 

@@ -28099,7 +28099,7 @@
     },
     "/api/v1/sessions/ingest": {
       "post": {
-        "description": "Create a session and all its initial nodes atomically.\n\nClients observe HTTP 201 on success, 409 for an existing source identity,\nand 422 on invalid input. A node failure rolls back the session and all\ninitial nodes.\n\nArgs:\n    body: Session and complete initial nodes.\n    service: Session ingestion service.\n    actor: Caller context.\n\nReturns:\n    Created session with its node rollups.",
+        "description": "Create a session and all its initial nodes atomically.\n\nGzip uploads accept one member up to 100 MiB both compressed and decoded.\nMalformed gzip returns 400, oversized gzip returns 413 and an unsupported\ncontent encoding returns 415.\n\nClients observe HTTP 201 on success, 409 for an existing source identity,\nand 422 on invalid input. A node failure rolls back the session and all\ninitial nodes.\n\nArgs:\n    body: Session and complete initial nodes.\n    service: Session ingestion service.\n    actor: Caller context.\n\nReturns:\n    Created session with its node rollups.",
         "operationId": "ingest_session_api_v1_sessions_ingest_post",
         "parameters": [
           {
@@ -28189,6 +28189,26 @@
               }
             },
             "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
           },
           "422": {
             "content": {
@@ -28848,7 +28868,7 @@
         ]
       },
       "post": {
-        "description": "Ingest a batch of session nodes.\n\nAn external id already stored is replaced whole, matching the upsert\nsemantics of ``POST /api/v1/workers``. Clients observe HTTP 200 on success,\n404 when no session has this id, and 409 when the session does not\ncurrently accept node ingestion.\n\nArgs:\n    session_id: Id of the session to ingest into.\n    body: Session node batch request.\n    service: Session node service.\n    actor: Caller context.\n\nReturns:\n    Stored nodes in batch order, with inputs, outputs, and attributes null.",
+        "description": "Ingest a batch of session nodes.\n\nGzip uploads accept one member up to 100 MiB both compressed and decoded.\nMalformed gzip returns 400, oversized gzip returns 413 and an unsupported\ncontent encoding returns 415.\n\nAn external id already stored is replaced whole, matching the upsert\nsemantics of ``POST /api/v1/workers``. Clients observe HTTP 200 on success,\n404 when no session has this id, and 409 when the session does not\ncurrently accept node ingestion.\n\nArgs:\n    session_id: Id of the session to ingest into.\n    body: Session node batch request.\n    service: Session node service.\n    actor: Caller context.\n\nReturns:\n    Stored nodes in batch order, with inputs, outputs, and attributes null.",
         "operationId": "ingest_session_nodes_api_v1_sessions__session_id__nodes_post",
         "parameters": [
           {
@@ -28886,6 +28906,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {
@@ -28926,6 +28956,26 @@
               }
             },
             "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
           },
           "422": {
             "content": {

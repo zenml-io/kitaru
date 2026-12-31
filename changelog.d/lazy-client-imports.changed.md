@@ -1,1 +1,2 @@
 - Reduced CLI and Python SDK startup time by loading command groups and API resources on first use.
+- Reduced transfer size for large session and node uploads with gzip in the Python and TypeScript SDKs. The server limits gzip requests to 100 MiB both compressed and decoded.

@@ -13,9 +13,14 @@
 #  permissions and limitations under the License.
 """Sessions resource."""
 
+import asyncio
+import gzip
+import json
 import uuid
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING
+
+import httpx
 
 from kitaru.api_models.v1.base import Page
 from kitaru.api_models.v1.evaluation import EvaluationResponse
@@ -34,7 +39,11 @@ from kitaru.api_models.v1.session_node import (
     SessionNodeResponse,
     SessionWithNodesResponse,
 )
+from kitaru.client.exceptions import APIError
 from kitaru.client.resources.pagination import iterate_pages
+from kitaru.transport import MAX_GZIP_BYTES
+
+_GZIP_THRESHOLD = 64 * 1024
 
 if TYPE_CHECKING:
     from kitaru.client.api_client import KitaruAPIClient
@@ -93,11 +102,8 @@ class SessionsResource:
         Returns:
             Created session with its node rollups.
         """
-        response = await self._client.request(
-            "POST",
-            "/api/v1/sessions/ingest",
-            json=request.model_dump(mode="json", exclude_unset=True),
-            idempotency_key=idempotency_key,
+        response = await self._post_trace(
+            "/api/v1/sessions/ingest", request, idempotency_key
         )
         return SessionResponse.model_validate(response.json())
 
@@ -155,12 +161,49 @@ class SessionsResource:
         Returns:
             Stored nodes in batch order.
         """
-        response = await self._client.request(
-            "POST",
-            f"/api/v1/sessions/{session_id}/nodes",
-            json=batch.model_dump(mode="json", exclude_unset=True),
-        )
+        response = await self._post_trace(f"/api/v1/sessions/{session_id}/nodes", batch)
         return [SessionNodeResponse.model_validate(item) for item in response.json()]
+
+    async def _post_trace(
+        self,
+        path: str,
+        request: SessionNodeBatchRequest,
+        idempotency_key: str | None = None,
+    ) -> httpx.Response:
+        """Compress large JSON uploads and preserve their original wire identity."""
+        # Match httpx's JSON bytes because the server fingerprints the raw body.
+        body = json.dumps(
+            request.model_dump(mode="json", exclude_unset=True),
+            ensure_ascii=False,
+            allow_nan=False,
+            separators=(",", ":"),
+        ).encode()
+        headers = {"Content-Type": "application/json"}
+        if _GZIP_THRESHOLD <= len(body) <= MAX_GZIP_BYTES:
+            packed = await asyncio.to_thread(
+                gzip.compress, body, compresslevel=1, mtime=0
+            )
+            if len(packed) < len(body):
+                if idempotency_key is None:
+                    idempotency_key = str(uuid.uuid4())
+                try:
+                    return await self._client.request(
+                        "POST",
+                        path,
+                        content=packed,
+                        headers={**headers, "Content-Encoding": "gzip"},
+                        idempotency_key=idempotency_key,
+                    )
+                except APIError as exc:
+                    # Older FastAPI servers reject gzip before route execution.
+                    if exc.status_code != 415 and not (
+                        exc.status_code == 400
+                        and exc.detail == "There was an error parsing the body"
+                    ):
+                        raise
+        return await self._client.request(
+            "POST", path, content=body, headers=headers, idempotency_key=idempotency_key
+        )
 
     async def create_evaluations(
         self, session_id: uuid.UUID, request: SessionEvaluationsRequest
