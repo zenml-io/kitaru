@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 class TaskProcessSpec(BaseModel):
     """Fields a plugin process reads from its claim, excluding credentials."""
 
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    model_config = ConfigDict(extra="ignore", hide_input_in_errors=True)
 
     task_id: uuid.UUID
     timeout_seconds: int

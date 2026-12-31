@@ -14,9 +14,11 @@
 """Authorization, concurrency, and eviction for evaluator session reuse."""
 
 import asyncio
+import json
 import uuid
 from datetime import timedelta
 
+import httpx
 import pytest
 from fakes import (
     FakeKitaruAPIClient,
@@ -28,7 +30,8 @@ from fakes import (
 from kitaru.api_models.v1.session import SessionDetailResponse
 from kitaru.api_models.v1.session_node import SessionWithNodesResponse
 from kitaru.api_models.v1.tag import TagResponse
-from kitaru.client.exceptions import AuthorizationError
+from kitaru.client.api_client import KitaruAPIClient
+from kitaru.client.exceptions import AuthorizationError, NotFoundError
 from kitaru.worker.session_cache import SessionCache
 
 
@@ -58,11 +61,12 @@ class _Sessions(FakeSessionsResource):
         )
 
 
-async def test_concurrent_fills_and_revalidation() -> None:
+@pytest.mark.parametrize("max_bytes", [1, 1024 * 1024], ids=["oversized", "retained"])
+async def test_concurrent_fills_and_revalidation(max_bytes: int) -> None:
     fake = FakeKitaruAPIClient()
     sessions = _Sessions()
     fake.sessions = sessions
-    cache = SessionCache()
+    cache = SessionCache(max_bytes=max_bytes)
     session_id = sessions.header.id
 
     async def read_burst() -> SessionDetailResponse:
@@ -94,8 +98,74 @@ async def test_concurrent_fills_and_revalidation() -> None:
     assert sessions.downloads == [session_id] * 3
 
 
-async def test_rejected_fill_does_not_block_an_authorized_waiter(
+async def test_new_token_counters_survive_the_download_and_probe() -> None:
+    session = make_session_response()
+    header = session.model_dump(mode="json")
+    header.update(tokens={"new_counter": 1}, inputs=None, outputs=None)
+    full = json.dumps({"session": header, "nodes": []}).encode()
+    reads = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        reads.append(request.url.path)
+        if request.url.path.endswith("/full"):
+            return httpx.Response(200, content=full)
+        return httpx.Response(200, json=header)
+
+    cache = SessionCache()
+    async with KitaruAPIClient(
+        base_url="https://example.com", api_key="task"
+    ) as client:
+        client._http = httpx.AsyncClient(
+            base_url=client.base_url, transport=httpx.MockTransport(respond)
+        )
+        for _ in range(2):
+            assert await cache.get(client, session.id) == full
+    path = f"/api/v1/sessions/{session.id}"
+    assert reads == [f"{path}/full", path]
+
+
+async def test_oversized_waiters_must_still_have_access_to_the_same_revision() -> None:
+    session = make_session_response()
+    initial = {**session.model_dump(mode="json"), "inputs": None, "outputs": "old"}
+    updated = (session.updated + timedelta(seconds=1)).isoformat()
+    latest = {**initial, "updated": updated, "outputs": "new"}
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        token = request.headers["Authorization"]
+        if token == "Bearer first":
+            started.set()
+            await release.wait()
+            return httpx.Response(200, json={"session": initial, "nodes": []})
+        if token == "Bearer deleted":
+            return httpx.Response(404, json={"detail": "deleted"})
+        if request.url.path.endswith("/full"):
+            return httpx.Response(200, json={"session": latest, "nodes": []})
+        release.set()
+        return httpx.Response(200, json={**latest, "outputs": None})
+
+    cache = SessionCache(max_bytes=1)
+    async with (
+        asyncio.timeout(5),
+        KitaruAPIClient(base_url="https://example.com", api_key="first") as client,
+    ):
+        client._http = httpx.AsyncClient(
+            base_url=client.base_url, transport=httpx.MockTransport(respond)
+        )
+        first = asyncio.create_task(cache.get(client, session.id))
+        await started.wait()
+        with pytest.raises(NotFoundError):
+            await cache.get(client.with_token("deleted"), session.id)
+        second = await cache.get(client.with_token("second"), session.id)
+        assert json.loads(await first)["session"] == initial
+        assert json.loads(second)["session"] == latest
+
+
+@pytest.mark.parametrize("cancel", [True, False], ids=["canceled", "rejected"])
+async def test_failed_fill_does_not_block_an_authorized_waiter(
     monkeypatch: pytest.MonkeyPatch,
+    cancel: bool,
 ) -> None:
     fake = FakeKitaruAPIClient()
     sessions = _Sessions()
@@ -118,8 +188,11 @@ async def test_rejected_fill_does_not_block_an_authorized_waiter(
         second = asyncio.create_task(cache.get(as_client(fake), session_id))
         other = uuid.uuid4()
         await cache.get(as_client(fake), other)
-        release.set()
-        with pytest.raises(AuthorizationError):
+        if cancel:
+            first.cancel()
+        else:
+            release.set()
+        with pytest.raises(asyncio.CancelledError if cancel else AuthorizationError):
             await first
         await second
     assert sessions.downloads == [other, session_id]

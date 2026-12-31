@@ -18,6 +18,8 @@ from collections import deque
 from datetime import UTC, datetime
 from typing import Any, cast
 
+import httpx
+
 from kitaru.api_models.v1.base import Page
 from kitaru.api_models.v1.hook import TaskHook
 from kitaru.api_models.v1.job import JobKind, JobResponse, JobStatus
@@ -478,14 +480,20 @@ class FakeSessionsResource:
         self.list_calls: list[Any] = []
         self.list_responses: deque[Any] = deque()
 
+    async def get(
+        self, session_id: uuid.UUID, *, include_payloads: bool
+    ) -> SessionDetailResponse:
+        """Return an empty session for an evaluator task."""
+        return SessionDetailResponse(
+            **make_session_response(id=session_id).model_dump(),
+            inputs=None,
+            outputs=None,
+        )
+
     async def get_with_nodes(self, session_id: uuid.UUID) -> SessionWithNodesResponse:
         """Return a complete empty session for an evaluator task."""
         return SessionWithNodesResponse(
-            session=SessionDetailResponse(
-                **make_session_response(id=session_id).model_dump(),
-                inputs=None,
-                outputs=None,
-            ),
+            session=await self.get(session_id, include_payloads=True),
             nodes=[],
         )
 
@@ -527,6 +535,19 @@ class FakeKitaruAPIClient:
         self.blobs = FakeBlobsResource()
         self.closed = False
         self.auth_swaps: list[object] = []
+
+    async def request(
+        self, method: str, path: str, params: dict[str, Any] | None = None
+    ) -> httpx.Response:
+        """Serve raw session responses for the evaluator cache."""
+        assert method == "GET" and path.startswith("/api/v1/sessions/")
+        session_id = uuid.UUID(path.removesuffix("/full").rsplit("/", 1)[-1])
+        if path.endswith("/full"):
+            result = await self.sessions.get_with_nodes(session_id)
+        else:
+            assert params == {"include_payloads": False}
+            result = await self.sessions.get(session_id, include_payloads=False)
+        return httpx.Response(200, content=result.model_dump_json())
 
     async def __aenter__(self) -> "FakeKitaruAPIClient":
         """Enter the context manager."""

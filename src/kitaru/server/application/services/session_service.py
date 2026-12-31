@@ -288,7 +288,7 @@ class SessionService:
 
         Args:
             session_id: Id of the session.
-            include_payloads: Whether to read and resolve the inputs and outputs.
+            include_payloads: Whether to read and resolve inputs and outputs.
             actor: Caller context.
 
         Raises:

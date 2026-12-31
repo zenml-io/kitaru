@@ -141,7 +141,9 @@ async def test_evaluators_reuse_full_session_with_their_own_token_and_baseline(
         "inputs": ["input"],
         "outputs": {"text": "answer"},
         "attributes": {"extra": 7},
+        "new_server_field": "visible to a newer evaluator",
     }
+    full = json.dumps({"session": header, "nodes": [node]}).encode()
     reads: list[tuple[str, str]] = []
     script = b"""
 from kitaru.api_models.v1.evaluation import EvaluationResult
@@ -171,7 +173,7 @@ def score(view, threshold):
             reads.append(("full", token))
             if token == "Bearer denied":
                 return httpx.Response(403, json={"detail": "denied"})
-            return httpx.Response(200, json={"session": header, "nodes": [node]})
+            return httpx.Response(200, content=full)
         assert request.url.path == f"/api/v1/sessions/{session.id}"
         assert request.url.params["include_payloads"] == "false"
         reads.append(("metadata", token))
@@ -184,6 +186,7 @@ def score(view, threshold):
         path = Path(process.env["KITARU_TASK_SESSION_PATH"])
         result_path = Path(process.env["KITARU_TASK_RESULT_PATH"])
         assert path.parent == result_path.parent
+        assert path.read_bytes() == full
         if os.name == "posix":
             assert path.stat().st_mode & 0o077 == 0
         paths.append(path)
@@ -263,11 +266,15 @@ async def test_plugin_reads_only_claimed_details(
         assert path.parent == Path(process.env["KITARU_TASK_RESULT_PATH"]).parent
         if os.name == "posix":
             assert path.stat().st_mode & 0o077 == 0
-        assert json.loads(path.read_bytes()) == {
+        payload = json.loads(path.read_bytes())
+        assert payload == {
             "task_id": str(task.id),
             "timeout_seconds": spec.timeout_seconds,
             "details": spec.details.model_dump(mode="json"),
         }
+        # A newer worker can add fields that this plugin does not use.
+        payload["new_worker_field"] = True
+        path.write_text(json.dumps(payload))
         paths.append(path)
         with monkeypatch.context() as child:
             for key, value in process.env.items():

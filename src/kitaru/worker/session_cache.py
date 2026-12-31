@@ -17,17 +17,14 @@ import asyncio
 import hashlib
 import uuid
 from collections import OrderedDict
+from datetime import datetime
 from typing import NamedTuple
-from weakref import WeakValueDictionary
 
-from pydantic import TypeAdapter
+from pydantic import BaseModel, ConfigDict
 
-from kitaru.api_models.v1.session import SessionDetailResponse
-from kitaru.api_models.v1.session_node import SessionWithNodesResponse
 from kitaru.client.api_client import KitaruAPIClient
 
 _Key = tuple[str, uuid.UUID]
-_SESSION_JSON = TypeAdapter(SessionWithNodesResponse)
 
 
 class _Entry(NamedTuple):
@@ -35,8 +32,30 @@ class _Entry(NamedTuple):
     content: bytes
 
 
-def _get_version(session: SessionDetailResponse) -> bytes:
+class _SessionHeader(BaseModel):
+    """Keep new metadata fields in the revision without decoding plugin DTOs."""
+
+    model_config = ConfigDict(extra="allow", hide_input_in_errors=True)
+    id: uuid.UUID
+    updated: datetime
+
+
+class _FullSessionHeader(BaseModel):
+    """Read the session header without constructing node models."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+    session: _SessionHeader
+
+
+def _get_version(session_id: uuid.UUID, content: bytes, *, full: bool) -> bytes:
     """Identify a session revision, including linked data outside the session row."""
+    session = (
+        _FullSessionHeader.model_validate_json(content).session
+        if full
+        else _SessionHeader.model_validate_json(content)
+    )
+    if session.id != session_id:
+        raise ValueError("The server returned a different session.")
     # Every node upsert stamps session.updated, even when the rollups don't
     # change. Tag edits and foreign keys cleared on deletion need not stamp it.
     metadata = session.model_dump_json(exclude={"inputs", "outputs"})
@@ -55,7 +74,7 @@ class SessionCache:
         self._max_bytes = max_bytes
         self._size = 0
         self._entries: OrderedDict[_Key, _Entry] = OrderedDict()
-        self._locks: WeakValueDictionary[_Key, asyncio.Lock] = WeakValueDictionary()
+        self._pending: dict[_Key, asyncio.Future[_Entry | None]] = {}
 
     async def get(self, client: KitaruAPIClient, session_id: uuid.UUID) -> bytes:
         """Fetch a full session or reauthorize and validate a cached copy.
@@ -68,15 +87,24 @@ class SessionCache:
             JSON bytes for a private copy in the task's work directory.
         """
         key = (client.base_url, session_id)
-        lock = self._locks.setdefault(key, asyncio.Lock())
-        # A cold read authorizes itself. Other evaluators can check their
-        # grants and the current revision in parallel while the first fills.
-        version = None
-        if key in self._entries or lock.locked():
-            current = await client.sessions.get(session_id, include_payloads=False)
-            version = _get_version(current)
+        path = f"/api/v1/sessions/{session_id}"
+        # Hold the pending result across this task's own grant check, even
+        # when the response is too large to retain after the download.
+        pending = self._pending.get(key)
+        if pending is not None or key in self._entries:
+            current = await client.request(
+                "GET", path, params={"include_payloads": False}
+            )
+            version = await asyncio.to_thread(
+                _get_version, session_id, current.content, full=False
+            )
+            pending = pending or self._pending.get(key)
+            while pending is not None:
+                shared = await asyncio.shield(pending)
+                if shared is not None and shared.version == version:
+                    return shared.content
+                pending = self._pending.get(key)
 
-        async with lock:
             cached = self._entries.get(key)
             if cached is not None and cached.version == version:
                 self._entries.move_to_end(key)
@@ -84,13 +112,23 @@ class SessionCache:
 
             if cached is not None:
                 self._size -= len(self._entries.pop(key).content)
-            full = await client.sessions.get_with_nodes(session_id)
-            if full.session.id != session_id:
-                raise ValueError("The server returned a different session.")
-            content = await asyncio.to_thread(_SESSION_JSON.dump_json, full)
+
+        pending = self._pending[key] = asyncio.get_running_loop().create_future()
+        entry = None
+        try:
+            response = await client.request("GET", f"{path}/full")
+            content = response.content
+            version = await asyncio.to_thread(
+                _get_version, session_id, content, full=True
+            )
+            entry = _Entry(version, content)
             if len(content) <= self._max_bytes:
                 while self._size + len(content) > self._max_bytes:
                     self._size -= len(self._entries.popitem(last=False)[1].content)
-                self._entries[key] = _Entry(_get_version(full.session), content)
+                self._entries[key] = entry
                 self._size += len(content)
             return content
+        finally:
+            # A failed or canceled download lets another task try its own token.
+            del self._pending[key]
+            pending.set_result(entry)
