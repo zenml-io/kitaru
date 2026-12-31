@@ -2,6 +2,7 @@
 """The session viewer page's runtime, driven through a fake MCP Apps host."""
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -9,7 +10,11 @@ from typing import Any
 
 import pytest
 
-from kitaru.mcp.apps import load_session_viewer_html
+from kitaru.mcp.apps import (
+    SESSION_VIEWER_URI,
+    list_views,
+    load_session_viewer_html,
+)
 
 _DRIVER = Path(__file__).with_name("viewer_page_driver.mjs")
 
@@ -114,3 +119,60 @@ def test_a_draft_answer_stays_with_its_investigation(page: dict[str, Any]) -> No
         "shownInSecond": "",
         "keptOnReturn": "Draft for the first review",
     }
+
+
+def test_the_session_viewer_page_inlines_mcp_kit_with_brand_origins() -> None:
+    html = load_session_viewer_html()
+
+    assert not re.search(r"\{\{[A-Z_]+\}\}", html)
+    origins = {m.group(1) for m in re.finditer(r"(https?://[^/\"'\s)]+)", html)}
+    assert origins == {"https://cloud.zenml.io", "https://fonts.gstatic.com"}
+    assert not re.search(r"<(script|link|img|iframe)[^>]+(src|href)=\"(?!data:)", html)
+    assert "@import" not in html
+    css_urls = re.findall(r"url\(([^)]*)\)", html)
+    assert css_urls and all(
+        u.startswith("https://fonts.gstatic.com/s/") and u.endswith(".woff2")
+        for u in css_urls
+    )
+    # Custom user viewers inherit --kv-* tokens from the shell.
+    for token in (
+        "--kv-card",
+        "--kv-subtle",
+        "--kv-ink",
+        "--kv-ink-2",
+        "--kv-ink-3",
+        "--kv-border",
+        "--kv-sans",
+        "--kv-mono",
+        "--kv-brand",
+        "--kv-brand-ink",
+        "--kv-good",
+        "--kv-bad",
+        "--kv-warn",
+        "--kv-note",
+        "--kv-radius",
+    ):
+        assert f"{token}:" in html
+
+
+def test_the_session_viewer_inlines_the_current_app_kit_and_declares_font_csp() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("needs Node.js")
+    ui = Path(__file__).parents[2] / "src" / "kitaru" / "mcp" / "ui"
+    synced = subprocess.run(
+        [
+            node,
+            str(ui / "mcp-kit" / "sync-kit.mjs"),
+            "--check",
+            str(ui / "session_viewer.html"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    [spec] = [v for v in list_views() if v.uri == SESSION_VIEWER_URI]
+
+    assert synced.returncode == 0, synced.stdout + synced.stderr
+    assert spec.csp is not None
+    assert spec.csp.resource_domains == ["https://fonts.gstatic.com"]

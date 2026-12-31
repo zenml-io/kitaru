@@ -1,0 +1,1 @@
+- Rebuilt the `kitaru_session_view` MCP App shell and built-in default trace viewer on the shared `mcp-kit` design system with Hashi tokens, `fonts.gstatic.com` CSP, and `--kv-*` custom-viewer compatibility aliases.

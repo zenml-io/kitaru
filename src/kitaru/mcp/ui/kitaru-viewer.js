@@ -29,10 +29,26 @@
   }
   const notify = (method, params) => window.parent.postMessage({ jsonrpc: "2.0", method, params }, "*");
 
+  const K = window.MCPKit;
+  const hasRealDom = () => {
+    const app = document.getElementById("app");
+    return Boolean(app && typeof app.addEventListener === "function" && typeof app.querySelector === "function");
+  };
+  function svgNode(markup) {
+    const box = document.createElement("div");
+    box.innerHTML = markup;
+    return box.firstElementChild;
+  }
+  function iconNode(name, size = 14, fallback = "") {
+    if (K && hasRealDom()) return svgNode(K.icon(name, size));
+    return document.createTextNode ? document.createTextNode(fallback) : fallback;
+  }
+
   // `args` is the latest tool input; `viewArgs` holds the host arguments, such
   // as a workspace, of the session on screen, so its reads and saves stay in
   // the workspace it was opened in until another session replaces it.
-  const state = { args: {}, viewArgs: {}, viewKey: null, view: null, openTicket: 0, mounted: false, mounting: null, hostContext: {}, sessionCallbacks: [], annotationCallbacks: [], nodeIndex: new Map() };
+  const state = { args: {}, viewArgs: {}, viewTarget: null, viewKey: null, view: null, openTicket: 0, mounted: false, mounting: null, hostContext: {}, sessionCallbacks: [], annotationCallbacks: [], nodeIndex: new Map() };
+  let sizer = null;
 
   window.addEventListener("message", (event) => {
     if (event.source !== window.parent) return;
@@ -57,18 +73,55 @@
 
   let reportedHeight = 0;
   function reportSize() {
+    if (sizer) { sizer.report(); return; }
     const height = Math.ceil(document.documentElement.getBoundingClientRect().height);
     if (height !== reportedHeight) { reportedHeight = height; notify("ui/notifications/size-changed", { height }); }
   }
 
+  function syncFullscreenButton() {
+    if (!hasRealDom()) return;
+    const on = state.hostContext.displayMode === "fullscreen";
+    const frame = document.getElementById("frame");
+    if (frame) frame.dataset.size = on ? "fullscreen" : "inline";
+    const btn = document.getElementById("kv-fullscreen");
+    if (!btn) return;
+    btn.setAttribute("aria-label", on ? "Exit fullscreen" : "Fullscreen");
+    if (K) btn.replaceChildren(svgNode(K.icon(on ? "minimize-2" : "maximize-2", 14)));
+  }
+
   function applyHostContext(ctx) {
     state.hostContext = { ...state.hostContext, ...ctx };
-    const root = document.documentElement;
-    if (ctx.theme) root.setAttribute("data-theme", ctx.theme);
-    for (const [name, value] of Object.entries(ctx.styles?.variables || {})) if (value) root.style.setProperty(name, value);
-    const fonts = ctx.styles?.css?.fonts;
-    if (fonts && !document.getElementById("kv-host-fonts")) { const s = document.createElement("style"); s.id = "kv-host-fonts"; s.textContent = fonts; document.head.append(s); }
+    if (K && hasRealDom()) {
+      K.applyHostContext(ctx);
+      const btn = document.getElementById("kv-fullscreen");
+      if (btn) btn.hidden = !(state.hostContext.availableDisplayModes || []).includes("fullscreen");
+      syncFullscreenButton();
+    } else if (ctx?.theme && document.documentElement?.setAttribute) {
+      document.documentElement.setAttribute("data-theme", ctx.theme);
+    }
     document.dispatchEvent(new CustomEvent("kitaru:host-context", { detail: state.hostContext }));
+  }
+
+  function setUpChrome() {
+    if (!K || !hasRealDom()) return;
+    const app = document.getElementById("app");
+    const brand = document.getElementById("kv-brand");
+    const refreshBtn = document.getElementById("kv-refresh");
+    const fullBtn = document.getElementById("kv-fullscreen");
+    if (brand) brand.replaceChildren(svgNode(K.brand("kitaru")));
+    if (refreshBtn) {
+      refreshBtn.replaceChildren(svgNode(K.icon("refresh-cw", 14)));
+      refreshBtn.addEventListener("click", () => {
+        if (state.viewTarget) openView(state.viewTarget, state.viewArgs);
+      });
+    }
+    if (fullBtn) {
+      fullBtn.addEventListener("click", () => toggleFullscreen());
+    }
+    syncFullscreenButton();
+    K.applyTheme(null);
+    K.tooltips(app);
+    K.bindLinks(app, openLink);
   }
 
   // ---------- Tool calls ----------
@@ -118,6 +171,7 @@
       if (key !== state.viewKey) { closeComposer(); dropNoteOffers(); }
       state.view = data;
       state.viewArgs = hostArgs;
+      state.viewTarget = target;
       state.viewKey = key;
       state.nodeIndex = new Map(data.nodes.map((n) => [n.id, n]));
       (envelope.warnings || []).forEach((w) => console.warn(`[kitaru] ${w}`));
@@ -187,13 +241,53 @@
   }
 
   // ---------- Status ----------
+  let initialSkeleton = null;
   function showStatus(text, isError = false) {
     const el = document.getElementById("kv-status");
+    const root = document.getElementById("kv-root");
+    const app = document.getElementById("app");
+    if (hasRealDom() && K) {
+      if (initialSkeleton == null && el) initialSkeleton = el.innerHTML;
+      if (!isError && state.view && state.mounted) {
+        K.setBusy(app, true, text);
+        reportSize();
+        return;
+      }
+      K.setBusy(app, false);
+      if (root) root.hidden = true;
+      if (!el) return;
+      el.hidden = false;
+      if (!isError && initialSkeleton) {
+        el.className = "sv-skeleton";
+        el.setAttribute("aria-busy", "true");
+        el.innerHTML = initialSkeleton;
+        K.announce(text, app);
+      } else {
+        el.className = "sv-status-wrap";
+        el.setAttribute("aria-busy", "false");
+        const stateName = isError ? "error" : "empty";
+        const glyph = isError ? "circle-alert" : "inbox";
+        el.innerHTML = `<div class="mcp-state-banner" data-state="${stateName}">`
+          + `<div class="mcp-state-banner__media">${K.icon(glyph, 20)}</div>`
+          + (isError ? `<p class="mcp-state-banner__title">Couldn't open this session</p>` : "")
+          + `<p class="mcp-state-banner__body">${K.esc(text)}</p>`
+          + `</div>`;
+      }
+      reportSize();
+      return;
+    }
     if (!el) return;
     el.hidden = false; el.textContent = text; el.className = `kv-status${isError ? " kv-error" : ""}`;
     reportSize();
   }
-  function hideStatus() { const el = document.getElementById("kv-status"); if (el) el.hidden = true; }
+  function hideStatus() {
+    const el = document.getElementById("kv-status");
+    const root = document.getElementById("kv-root");
+    const app = document.getElementById("app");
+    if (el) el.hidden = true;
+    if (root) root.hidden = false;
+    if (hasRealDom() && K) K.setBusy(app, false);
+  }
   function safeCall(cb, ...args) { try { cb(...args); } catch (error) { console.error("[kitaru] viewer callback failed", error); showStatus(`The viewer failed to render: ${error.message}`, true); } }
 
   // ---------- JSON Pointer and text helpers ----------
@@ -444,7 +538,10 @@
   function openLink(url) { return request("ui/open-link", { url }).catch(() => {}); }
   async function toggleFullscreen() {
     const next = state.hostContext.displayMode === "fullscreen" ? "inline" : "fullscreen";
-    try { const r = await request("ui/request-display-mode", { mode: next }); state.hostContext.displayMode = r?.mode ?? next; } catch {}
+    try {
+      const r = await request("ui/request-display-mode", { mode: next });
+      applyHostContext({ displayMode: r?.mode ?? next });
+    } catch {}
     return state.hostContext.displayMode;
   }
 
@@ -495,9 +592,10 @@
     for (const c of kids.flat()) if (c != null && c !== false) n.append(c);
     return n;
   };
+  function overlayHost() { return hasRealDom() ? (document.getElementById("app") || document.body) : document.body; }
   function toast(text, isError = false) {
     const t = h("div", { class: `kv-toast${isError ? " kv-error" : ""}`, text, role: "status" });
-    document.body.append(t);
+    overlayHost().append(t);
     setTimeout(() => t.remove(), 4200);
   }
   async function saving(button, work) {
@@ -531,10 +629,11 @@
       quote ? h("div", { class: "kv-note-quote", text: quote }) : null,
       box, h("div", { class: "kv-row" }, h("button", { class: "kv-btn", text: "Cancel", onclick: closeComposer }), save));
     composer = dialog;
-    document.body.append(composer);
+    overlayHost().append(composer);
     const rect = target.rect || target.element?.getBoundingClientRect();
-    const top = (rect ? rect.bottom : 80) + window.scrollY + 8;
-    const left = Math.max(8, Math.min((rect ? rect.left : 16) + window.scrollX, window.scrollX + document.documentElement.clientWidth - composer.offsetWidth - 8));
+    const hostRect = hasRealDom() ? overlayHost().getBoundingClientRect() : { top: 0, left: 0 };
+    const top = (rect ? rect.bottom - hostRect.top : 80) + 8;
+    const left = Math.max(8, Math.min((rect ? rect.left - hostRect.left : 16), (document.documentElement.clientWidth || 760) - (composer.offsetWidth || 320) - 8));
     composer.style.top = `${top}px`; composer.style.left = `${left}px`;
     box.focus();
     reportSize();
@@ -564,9 +663,10 @@
       hide();
       if (!sel || !state.view) return;
       button = h("button", { class: "kv-btn kv-primary kv-float", text: "+ Note", onmousedown: (e) => e.preventDefault(), onclick: () => { hide(); compose(sel, { title: title ? title(sel) : undefined }); } });
-      document.body.append(button);
-      button.style.top = `${sel.rect.top + window.scrollY - button.offsetHeight - 6}px`;
-      button.style.left = `${sel.rect.right + window.scrollX - button.offsetWidth}px`;
+      overlayHost().append(button);
+      const hostRect = hasRealDom() ? overlayHost().getBoundingClientRect() : { top: 0, left: 0 };
+      button.style.top = `${sel.rect.top - hostRect.top - (button.offsetHeight || 26) - 6}px`;
+      button.style.left = `${sel.rect.right - hostRect.left - (button.offsetWidth || 68)}px`;
     }, 0);
     document.addEventListener("mouseup", onUp);
     document.addEventListener("keyup", (e) => { if (e.key === "Escape") { hide(); closeComposer(); } else if (e.shiftKey) onUp(); });
@@ -592,40 +692,40 @@
       const focused = container.contains(active) && active.dataset?.draft ? { key: active.dataset.draft, start: active.selectionStart, end: active.selectionEnd } : null;
       const inv = v.investigation, canWrite = v.capabilities.can_write;
       const parts = [];
-      if (!canWrite) parts.push(h("div", { class: "kv-banner", text: "Viewing only: start the Kitaru MCP server with --mode standard to save notes." }));
+      if (!canWrite) parts.push(h("div", { class: "kv-banner" }, iconNode("info", 14), h("span", { text: "Viewing only: start the Kitaru MCP server with --mode standard to save notes." })));
       if (inv) {
         const last = inv.sessions.length - 1;
         parts.push(h("div", { class: "kv-nav" },
           h("span", { class: "kv-nav-name", text: inv.name, title: inv.description || inv.name }),
-          h("button", { class: "kv-icon", text: "‹", title: "Previous session", "aria-label": "Previous session", disabled: inv.position === 0, onclick: () => goTo(inv.position - 1).catch(fail) }),
-          h("span", { class: "kv-dots" }, inv.sessions.map((s) => h("button", { class: `kv-dot${s.position === inv.position ? " kv-current" : ""}${s.verdict ? ` kv-${s.verdict}` : ""}`, title: `Session ${s.position + 1}${s.verdict ? `: ${s.verdict}` : ""}`, "aria-label": `Session ${s.position + 1}`, onclick: () => goTo(s.position).catch(fail) }))),
-          h("button", { class: "kv-icon", text: "›", title: "Next session", "aria-label": "Next session", disabled: inv.position >= last, onclick: () => goTo(inv.position + 1).catch(fail) })));
+          h("button", { class: "kv-icon", type: "button", title: "Previous session", "aria-label": "Previous session", disabled: inv.position === 0, onclick: () => goTo(inv.position - 1).catch(fail) }, iconNode("chevron-left", 14, "‹")),
+          h("span", { class: "kv-dots" }, inv.sessions.map((s) => h("button", { class: `kv-dot${s.position === inv.position ? " kv-current" : ""}${s.verdict ? ` kv-${s.verdict}` : ""}`, type: "button", title: `Session ${s.position + 1}${s.verdict ? `: ${s.verdict}` : ""}`, "aria-label": `Session ${s.position + 1}`, onclick: () => goTo(s.position).catch(fail) }))),
+          h("button", { class: "kv-icon", type: "button", title: "Next session", "aria-label": "Next session", disabled: inv.position >= last, onclick: () => goTo(inv.position + 1).catch(fail) }, iconNode("chevron-right", 14, "›"))));
         for (const q of inv.investigation_session.questions || []) {
           const existing = answerFor(q.key);
           // A session can sit in several investigations, so an answer draft
           // belongs to this one's link to it, read with these host arguments.
           const key = `answer:${JSON.stringify(state.viewArgs)}:${inv.investigation_session.id}:${q.key}`;
-          const box = draftBox(key, existing ? annotationText(existing) : "", { placeholder: "Answer", disabled: !canWrite });
-          const save = h("button", { class: "kv-btn kv-primary", text: existing ? "Update" : "Save", disabled: !canWrite, onclick: () => saving(save, async () => {
+          const box = draftBox(key, existing ? annotationText(existing) : "", { placeholder: "Write an answer…", disabled: !canWrite });
+          const save = h("button", { class: "kv-btn kv-primary", type: "button", text: existing ? "Update" : "Save", disabled: !canWrite, onclick: () => saving(save, async () => {
             if (!box.value.trim()) return null;
             const r = await answer(q.key, { text: box.value.trim() }); drafts.delete(key); toast("Saved"); return r;
           }) });
           parts.push(h("section", { class: "kv-section" },
             h("div", { class: "kv-question", text: q.question }),
-            (q.highlights || []).map((hl) => h("button", { class: "kv-link", text: `↳ ${hl.description}`, onclick: () => reveal(hl.selector) || toast("Not shown in this viewer") })),
+            (q.highlights || []).map((hl) => h("button", { class: "kv-link", type: "button", onclick: () => reveal(hl.selector) || toast("Not shown in this viewer") }, iconNode("arrow-right", 12, "↳"), h("span", { text: hl.description }))),
             box, h("div", { class: "kv-row kv-end" }, save)));
         }
         const verdict = inv.investigation_session.verdict;
         parts.push(h("section", { class: "kv-section" }, h("div", { class: "kv-label", text: "Verdict" }),
           h("div", { class: "kv-seg", role: "group", "aria-label": "Verdict" }, VERDICTS.map((x) => {
-            const b = h("button", { class: `kv-${x}${verdict === x ? " kv-on" : ""}`, text: x, "aria-pressed": String(verdict === x), disabled: !canWrite, onclick: () => saving(b, () => setVerdict(verdict === x ? null : x)) });
+            const b = h("button", { class: `kv-${x}${verdict === x ? " kv-on" : ""}`, type: "button", text: x, "aria-pressed": String(verdict === x), disabled: !canWrite, onclick: () => saving(b, () => setVerdict(verdict === x ? null : x)) });
             return b;
           }))));
       }
       const notes = allNotes();
-      const sessionBtn = h("button", { class: "kv-link", text: "+ Session note", disabled: !canWrite, onclick: () => compose({ kind: "session", selector: { node_id: null, path: null, span: null }, element: sessionBtn }, { title: "Note on the whole session" }) });
+      const sessionBtn = h("button", { class: "kv-link", type: "button", disabled: !canWrite, onclick: () => compose({ kind: "session", selector: { node_id: null, path: null, span: null }, element: sessionBtn }, { title: "Note on the whole session" }) }, iconNode("plus", 12, "+"), h("span", { text: "Session note" }));
       const list = h("section", { class: "kv-section" }, h("div", { class: "kv-label" }, h("span", { text: notes.length ? `Notes · ${notes.length}` : "Notes" }), sessionBtn));
-      if (!notes.length) list.append(h("div", { class: "kv-hint", text: "Select text to add one." }));
+      if (!notes.length) list.append(h("div", { class: "kv-hint", text: "Select text to add a note." }));
       for (const a of notes) {
         const quote = quoteOf(a);
         const node = a.selector?.node_id ? findNode(a.selector.node_id) : null;
@@ -634,10 +734,10 @@
         let body = h("div", { class: "kv-note-text", text: annotationText(a) });
         if (editing) {
           const box = draftBox(key, annotationText(a), { onclick: (ev) => ev.stopPropagation() });
-          const save = h("button", { class: "kv-btn kv-primary", text: "Save", onclick: (ev) => { ev.stopPropagation(); if (box.value.trim()) saving(save, async () => { const r = await edit(a.id, box.value.trim()); drafts.delete(key); render(); return r; }); } });
-          body = h("div", { class: "kv-note-edit" }, box, h("div", { class: "kv-row kv-end" }, h("button", { class: "kv-btn", text: "Cancel", onclick: (ev) => { ev.stopPropagation(); drafts.delete(key); render(); } }), save));
+          const save = h("button", { class: "kv-btn kv-primary", type: "button", text: "Save", onclick: (ev) => { ev.stopPropagation(); if (box.value.trim()) saving(save, async () => { const r = await edit(a.id, box.value.trim()); drafts.delete(key); render(); return r; }); } });
+          body = h("div", { class: "kv-note-edit" }, box, h("div", { class: "kv-row kv-end" }, h("button", { class: "kv-btn", type: "button", text: "Cancel", onclick: (ev) => { ev.stopPropagation(); drafts.delete(key); render(); } }), save));
         }
-        const editBtn = h("button", { class: "kv-link kv-edit", text: "Edit", hidden: editing, disabled: !canWrite, onclick: (e) => {
+        const editBtn = h("button", { class: "kv-link kv-edit", type: "button", text: "Edit", hidden: editing, disabled: !canWrite, onclick: (e) => {
           e.stopPropagation();
           drafts.set(key, annotationText(a));
           render();
@@ -649,8 +749,8 @@
           body));
       }
       parts.push(list);
-      const ask = h("button", { class: "kv-link", text: "Discuss with the assistant", onclick: () => tellAssistant(`I reviewed session ${v.session.name || "#" + v.session.number} (${v.session.id}) in the ${v.viewer} viewer and saved ${notes.length} notes${inv ? ` in investigation "${inv.name}"` : ""}. Read what I saved with kitaru_review_read and tell me what stands out.`) });
-      parts.push(h("div", { class: "kv-row kv-foot" }, ask, v.links?.session ? h("button", { class: "kv-link", text: "Kitaru UI ↗", onclick: () => openLink(v.links.session) }) : null));
+      const ask = h("button", { class: "kv-link", type: "button", onclick: () => tellAssistant(`I reviewed session ${v.session.name || "#" + v.session.number} (${v.session.id}) in the ${v.viewer} viewer and saved ${notes.length} notes${inv ? ` in investigation "${inv.name}"` : ""}. Read what I saved with kitaru_review_read and tell me what stands out.`) }, iconNode("message-square", 12), h("span", { text: "Discuss in chat" }));
+      parts.push(h("div", { class: "kv-row kv-foot" }, ask, v.links?.session ? h("button", { class: "kv-link", type: "button", onclick: () => openLink(v.links.session) }, h("span", { text: "Open in Kitaru" }), iconNode("external-link", 12, "↗")) : null));
       container.replaceChildren(...parts);
       if (focused) {
         const box = container.querySelector(`[data-draft="${focused.key}"]`);
@@ -680,6 +780,7 @@
   });
 
   async function start() {
+    setUpChrome();
     try {
       const result = await request("ui/initialize", { protocolVersion: PROTOCOL_VERSION, appInfo: { name: "kitaru-session-viewer", version: "1.0.0" }, appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] } }, 15000);
       applyHostContext(result?.hostContext || {});
@@ -687,8 +788,12 @@
       showStatus("This view needs a host that supports MCP Apps.", true);
     }
     notify("ui/notifications/initialized", {});
-    new ResizeObserver(reportSize).observe(document.body);
-    reportSize();
+    if (K && hasRealDom()) {
+      sizer = K.reportSize(document.getElementById("app"), (height) => notify("ui/notifications/size-changed", { height }));
+    } else {
+      new ResizeObserver(reportSize).observe(document.body);
+      reportSize();
+    }
   }
   start();
 })();
