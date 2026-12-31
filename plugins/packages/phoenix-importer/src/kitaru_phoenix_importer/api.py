@@ -195,7 +195,7 @@ def _parse_span_time(value: Any) -> datetime | None:
 
 
 def _can_reuse_spans(spans: list[Any], until: datetime) -> bool:
-    """Refetch traces with missing ancestors or spans reaching the window end."""
+    """Check that the visible spans have their parents and end within the window."""
     ids = {span["context"]["span_id"] for span in spans}
     for span in spans:
         parent = span.get("parent_id")

@@ -338,6 +338,14 @@ async def fetch_trace(trace_id: str) -> FetchedTrace:
     return FetchedTrace(id=trace_id, observations=observations)
 
 
+async def _fetch_import_trace(trace_id: str) -> FetchedTrace:
+    """Retry once if a live trace changes between metadata reads."""
+    try:
+        return await fetch_trace(trace_id)
+    except _MetadataChanged:
+        return await fetch_trace(trace_id)
+
+
 async def _fetch_trace_identity(trace_id: str) -> FetchedTrace:
     """Read complete grouping context without fetching I/O or metadata."""
     return FetchedTrace(
@@ -459,7 +467,8 @@ async def _fetch_sessions(parsed: LangfuseImportQuery) -> AsyncGenerator[bytes, 
     held: dict[str, list[dict[str, Any]]] = {}
     async with aclosing(
         stream_bounded(
-            (fetch_trace(trace_id) for trace_id in trace_ids), parsed.concurrency
+            (_fetch_import_trace(trace_id) for trace_id in trace_ids),
+            parsed.concurrency,
         )
     ) as traces:
         async for trace in traces:

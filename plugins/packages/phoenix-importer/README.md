@@ -16,7 +16,7 @@ The importer accepts Phoenix UI and CLI export shapes, preserves trace hierarchy
 
 API imports retain the queried project, or the Phoenix environment project, in the parser payload. The adapter retains its configured environment project in the same way. Reuse that exact project identifier for file imports: project names and project IDs are not resolved to one another. This changes external IDs from earlier importer versions, which used bare trace IDs; reimporting an older trace can create a second session.
 
-Time-window imports reuse spans when all visible spans end before the window closes. A child with a skewed clock can start before the window, and a background job can start after it closes even if the root ended earlier. For traces with that timing, select the trace ID directly to include spans outside the window.
+Time-window imports reuse spans when all visible spans have their parents and end before the window closes. A child with a skewed clock can start before the window, and a background job can start after it closes even if the root ended earlier. For traces with that timing, use `--trace-id` on the first import into an agent. If the agent already has the trace, Kitaru skips its external ID. Import into a different agent to capture the complete trace.
 
 See [Import your traces](https://docs.zenml.io/kitaru/getting-started/import-your-traces) for the live import workflow. The [provider-specific guide in the Kitaru repository](https://github.com/zenml-io/kitaru/blob/develop/docs/book/guides/import-phoenix-traces.md) documents accepted Phoenix formats, deduplication behavior, and fidelity limits.
 

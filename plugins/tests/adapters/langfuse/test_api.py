@@ -677,6 +677,7 @@ async def test_real_sdk_http_transport_deserializes_rich_trace_into_parser(
         "name": "agent",
         "tags": ["release-test"],
         "release": "v5",
+        "metadata": {"conversation_key": "x" * 200},
         "input": '{"question":"hello"}',
         "output": '{"answer":"world"}',
     }
@@ -715,6 +716,16 @@ async def test_real_sdk_http_transport_deserializes_rich_trace_into_parser(
             )
             return httpx.Response(200, json={"data": [root], "meta": {"cursor": None}})
         assert params["traceId"] == "trace"
+        if params["fields"] == "core,metadata":
+            assert params["expandMetadata"] == "conversation_key"
+            minimal = {
+                key: root[key]
+                for key in ("id", "traceId", "projectId", "type", "startTime")
+            }
+            minimal["metadata"] = {"conversation_key": "x" * 300}
+            return httpx.Response(
+                200, json={"data": [minimal], "meta": {"cursor": None}}
+            )
         assert set(params["fields"].split(",")) == {
             "core",
             "basic",
@@ -754,7 +765,7 @@ async def test_real_sdk_http_transport_deserializes_rich_trace_into_parser(
         )
         query = _WINDOW if window else {"trace_ids": ["trace"]}
         [session] = _sessions(await collect_payloads(fetch(query)))
-    assert len(requests) == (3 if window else 2)
+    assert len(requests) == (4 if window else 3)
     assert session.external_id == "project-1:conversation"
     assert session.name == "Answer question"
     assert session.inputs["turns"][0]["inputs"] == {"question": "hello"}
@@ -856,6 +867,22 @@ async def test_custom_metadata_is_expanded_before_parser_join(fake_langfuse):
     assert session.metadata["langfuse.session_id"] == "x" * 300
 
 
+async def test_bulk_fetch_retries_a_shifted_metadata_snapshot_once(fake_langfuse):
+    root = build_observation_v2("root", "trace", metadata={"join": "x" * 200})
+    stable = root.model_copy(update={"metadata": {"join": "stable"}})
+    fake_langfuse.observation_pages["trace"] = [
+        build_observations_page([root]),
+        build_observations_page([]),
+        build_observations_page([stable]),
+    ]
+
+    [payload] = await collect_payloads(fetch({"trace_ids": ["trace"]}))
+    [session] = list(parse(payload, {"join_on": "metadata.join"}))
+    assert isinstance(session, ImportedSession)
+    assert session.metadata["langfuse.session_id"] == "stable"
+    assert len(fake_langfuse.observation_calls) == 3
+
+
 async def test_missing_expanded_join_key_fails_instead_of_importing_a_truncated_id(
     fake_langfuse,
 ):
@@ -863,10 +890,11 @@ async def test_missing_expanded_join_key_fails_instead_of_importing_a_truncated_
     fake_langfuse.observation_pages["trace"] = [
         build_observations_page([root]),
         build_observations_page([root.model_copy(update={"metadata": {}})]),
-    ]
+    ] * 2
 
     with pytest.raises(SessionImportError, match="metadata expansion"):
         await collect_payloads(fetch({"trace_ids": ["trace"]}))
+    assert len(fake_langfuse.observation_calls) == 4
 
 
 @pytest.mark.parametrize(
