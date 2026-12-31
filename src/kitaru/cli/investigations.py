@@ -33,7 +33,7 @@ from kitaru.api_models.v1.investigation import (
     InvestigationStatus,
     InvestigationUpdateRequest,
 )
-from kitaru.cli.links import resolve_dashboard_links
+from kitaru.cli.links import read_with_dashboard_links, resolve_dashboard_links
 from kitaru.cli.output import CLIError, CommandResult
 from kitaru.cli.registration import list_params, page_result, resolve_asset
 from kitaru.client.dashboard_urls import get_investigation_review_page_url
@@ -424,10 +424,10 @@ async def get_investigation(
     agent: str | None = None,
 ) -> CommandResult:
     """Get one investigation by exact UUID or unambiguous case-sensitive name."""
-    resolved = await _resolve_investigation(client, investigation, agent=agent)
-    links, warnings = await resolve_dashboard_links(
+    resolved, links, warnings = await read_with_dashboard_links(
         client,
-        lambda base: {
+        _resolve_investigation(client, investigation, agent=agent),
+        lambda base, resolved: {
             "review": get_investigation_review_page_url(
                 base,
                 agent_id=resolved.agent_id,

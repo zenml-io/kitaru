@@ -814,3 +814,49 @@ def test_public_run_list_invalid_filter_fails_before_experiment_lookup(
     assert json.loads(capsys.readouterr().err)["error"]["kind"] == "invalid_arguments"
     assert client.experiment_lookups == 0
     assert client.list_calls == []
+
+
+@pytest.mark.parametrize("pending", [False, True])
+async def test_run_polling_checks_pending_replays_once_during_initial_ramp(
+    pending: bool,
+) -> None:
+    client = StubRunsClient()
+    run = client.created_run
+    if not pending:
+        run = run.model_copy(
+            update={
+                "progress": run.progress.model_copy(
+                    update={"pending": 0, "evaluating": 1}
+                )
+            }
+        )
+    client.get_responses = [run] * 5 + [
+        run.model_copy(update={"status": ExperimentRunStatus.COMPLETED})
+    ]
+    delays: list[float] = []
+    observed: list[int] = []
+    original = client.tasks.diagnostics
+
+    async def diagnostics(**kwargs):
+        assert kwargs["experiment_run_id"] == client.run_id
+        observed.append(client.get_calls)
+        return await original(**kwargs)
+
+    async def sleep(delay: float) -> None:
+        delays.append(delay)
+
+    client.tasks.diagnostics = diagnostics
+    token = set_output_context(_output_context("json", io.StringIO()))
+    try:
+        await experiment_runs.poll_run(
+            client,
+            client.run_id,
+            interval=None,
+            timeout=None,
+            sleep=sleep,
+            initial_run=run,
+        )
+    finally:
+        reset_output_context(token)
+    assert delays == [0.25, 0.5, 1, 2, 2]
+    assert observed == ([1] if pending else [])

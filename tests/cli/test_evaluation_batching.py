@@ -287,11 +287,11 @@ async def test_multi_batch_wait_aggregates_tasks_results_and_job_statuses(
         _client: Any,
         job_id: uuid.UUID,
         *,
-        interval: float,
+        interval: float | None,
         timeout: float,
         initial_job: JobResponse | None = None,
     ) -> tuple[JobResponse, list[TaskResponse]]:
-        assert interval == 2.0
+        assert interval is None
         assert timeout > 0
         assert initial_job is not None and initial_job.id == job_id
         waited_job_ids.append(job_id)

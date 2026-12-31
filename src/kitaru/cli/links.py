@@ -14,12 +14,13 @@
 """Best-effort dashboard link resolution for CLI command results."""
 
 import asyncio
-from collections.abc import Callable
-from typing import Any, Protocol, runtime_checkable
+from collections.abc import Callable, Coroutine
+from typing import Any, Protocol, TypeVar, runtime_checkable
 
 import httpx
 
 from kitaru.api_models.v1.info import ServerInfoResponse
+from kitaru.cli.concurrency import gather_pair
 from kitaru.client.dashboard_urls import (
     get_dashboard_base_url,
     validate_dashboard_base_url,
@@ -27,6 +28,7 @@ from kitaru.client.dashboard_urls import (
 from kitaru.client.exceptions import APIError, InvalidServerResponseError
 
 _INFO_LOOKUP_TIMEOUT_SECONDS = 5.0
+_ItemT = TypeVar("_ItemT")
 
 
 @runtime_checkable
@@ -104,3 +106,17 @@ async def resolve_dashboard_links(
     if base is None:
         return {}, warnings
     return build_links(base), warnings
+
+
+async def read_with_dashboard_links(
+    client: Any,
+    read: Coroutine[Any, Any, _ItemT],
+    build_links: Callable[[str, _ItemT], dict[str, str]],
+    *,
+    warning: str,
+) -> tuple[_ItemT, dict[str, str], list[str]]:
+    """Read an item and its optional dashboard base concurrently."""
+    item, (base, warnings) = await gather_pair(
+        read, lambda: get_dashboard_base(client, warning=warning)
+    )
+    return item, build_links(base, item) if base is not None else {}, warnings

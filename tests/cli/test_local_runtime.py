@@ -17,6 +17,7 @@ import json
 import os
 import socket
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -385,10 +386,7 @@ async def test_interactive_start_streams_pull_and_compose_progress(
     runner.results[("image", "inspect", server_image)] = ProcessResult(1, "", "")
     monkeypatch.setattr(local_runtime, "_reject_occupied_port", lambda _: None)
 
-    async def healthy(server_url: str, timeout: float) -> None:
-        del server_url, timeout
-
-    monkeypatch.setattr(local_runtime, "_wait_for_health", healthy)
+    monkeypatch.setattr(local_runtime, "_wait_for_health", AsyncMock())
     progress: list[str] = []
     await local_runtime.start_local_runtime(
         package_version="0.21.0",
@@ -399,7 +397,8 @@ async def test_interactive_start_streams_pull_and_compose_progress(
         paths=runtime_paths,
     )
 
-    assert progress == ["server ready", "db ready", "server ready", "db ready"]
+    assert progress[:2] == [f"[{server_image}] {line}" for line in runner.stream_lines]
+    assert progress[2:] == list(runner.stream_lines)
     assert ("pull", "--platform", "linux/amd64", server_image) in runner.stream_calls
     compose_call = next(call for call in runner.stream_calls if "up" in call)
     assert compose_call[:3] == ("compose", "--progress", "plain")
@@ -662,9 +661,8 @@ async def test_developer_override_must_exist_locally(
 ) -> None:
     """A developer image override never causes an implicit registry pull."""
     runner = FakeDockerRunner()
-    runner.results[("image", "inspect", "kitaru-dev:test")] = ProcessResult(
-        1, "", "missing"
-    )
+    for image in ("kitaru-dev:test", local_runtime.POSTGRES_IMAGE):
+        runner.results[("image", "inspect", image)] = ProcessResult(1, "", "missing")
     monkeypatch.setenv(local_runtime.LOCAL_IMAGE_ENV, "kitaru-dev:test")
     monkeypatch.setattr(local_runtime, "_reject_occupied_port", lambda _: None)
 

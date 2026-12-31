@@ -206,9 +206,9 @@ class StubRunsClient:
             assert agent_id == self.owner.agent.id
             return self.owner.agent
 
-        async def iter_versions(self, agent_id: uuid.UUID):
+        async def list_versions(self, agent_id: uuid.UUID, params: Any):
             assert agent_id == self.owner.agent.id
-            yield self.owner.agent_version
+            return SimpleNamespace(items=[self.owner.agent_version], next_cursor=None)
 
     class _AgentVersions:
         def __init__(self, owner: "StubRunsClient") -> None:

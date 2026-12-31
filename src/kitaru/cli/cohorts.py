@@ -28,7 +28,7 @@ from kitaru.api_models.v1.cohort_version import (
     CohortVersionResponse,
     CohortVersionUpdateRequest,
 )
-from kitaru.cli.links import resolve_dashboard_links
+from kitaru.cli.links import read_with_dashboard_links, resolve_dashboard_links
 from kitaru.cli.output import CLIError, CommandResult
 from kitaru.cli.registration import (
     list_params,
@@ -208,10 +208,10 @@ async def list_cohorts(
 
 async def get_cohort(client: Any, reference: str) -> CommandResult:
     """Get one cohort by exact UUID or case-sensitive name."""
-    cohort = await resolve_asset(client.cohorts, reference, "Cohort")
-    links, warnings = await resolve_dashboard_links(
+    cohort, links, warnings = await read_with_dashboard_links(
         client,
-        lambda base: {
+        resolve_asset(client.cohorts, reference, "Cohort"),
+        lambda base, cohort: {
             "dashboard": get_cohort_url(
                 base, agent_id=cohort.agent_id, cohort_id=cohort.id
             )
@@ -408,12 +408,12 @@ async def get_cohort_version(
 
 async def get_cohort_version_result(client: Any, reference: str) -> CommandResult:
     """Get one exact cohort version."""
-    cohort, version = await get_cohort_version(client, reference)
-    links, warnings = await resolve_dashboard_links(
+    (_, version), links, warnings = await read_with_dashboard_links(
         client,
-        lambda base: {
+        get_cohort_version(client, reference),
+        lambda base, pair: {
             "dashboard": get_cohort_url(
-                base, agent_id=cohort.agent_id, cohort_id=cohort.id
+                base, agent_id=pair[0].agent_id, cohort_id=pair[0].id
             )
         },
         warning=(

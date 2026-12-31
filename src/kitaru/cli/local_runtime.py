@@ -27,6 +27,7 @@ import webbrowser
 from collections.abc import AsyncIterator, Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Literal, Protocol
 from urllib.parse import urlsplit
@@ -35,6 +36,7 @@ import httpx
 from packaging.version import InvalidVersion
 from pydantic import BaseModel, ConfigDict, Field
 
+from kitaru.cli.concurrency import gather_pair
 from kitaru.cli.output import CLIError
 from kitaru.client.config import (
     DIRECTORY_MODE,
@@ -272,20 +274,24 @@ async def start_local_runtime(
         if running and not upgrade and not port_changed:
             action = "reused"
         else:
-            await _ensure_image(
-                runner,
-                image,
-                pull_if_missing=not overridden,
-                refresh=upgrade and not overridden,
-                platform="linux/amd64",
-                progress=progress,
+            ensure_postgres = partial(
+                _ensure_image, runner, POSTGRES_IMAGE, progress=progress
             )
-            await _ensure_image(
-                runner,
-                POSTGRES_IMAGE,
-                pull_if_missing=True,
-                progress=progress,
-            )
+            if overridden:
+                # Fail on a missing local build before contacting a registry.
+                await _ensure_image(runner, image, pull_if_missing=False)
+                await ensure_postgres()
+            else:
+                await gather_pair(
+                    _ensure_image(
+                        runner,
+                        image,
+                        refresh=upgrade,
+                        platform="linux/amd64",
+                        progress=progress,
+                    ),
+                    ensure_postgres,
+                )
             if upgrade:
                 action = "upgraded"
             elif port_changed:
@@ -294,13 +300,7 @@ async def start_local_runtime(
                 action = "created"
             else:
                 action = "started"
-            compose_arguments = (
-                "up",
-                "-d",
-                "--pull",
-                "never",
-                "--remove-orphans",
-            )
+            compose_arguments = ("up", "-d", "--pull", "never", "--remove-orphans")
             try:
                 if state is not None and (state.server_image != image or port_changed):
                     _write_runtime_files(
@@ -709,7 +709,7 @@ async def _ensure_image(
     runner: ContainerCommandRunner,
     image: str,
     *,
-    pull_if_missing: bool,
+    pull_if_missing: bool = True,
     refresh: bool = False,
     platform: str | None = None,
     progress: Callable[[str], None] | None = None,
@@ -731,7 +731,7 @@ async def _ensure_image(
         await _stream_container_command(
             runner,
             tuple(arguments),
-            progress=progress,
+            progress=lambda line: progress(f"[{image}] {line}"),
             timeout=600,
             failure_message=f"{runner.runtime.title()} could not pull {image!r}.",
         )

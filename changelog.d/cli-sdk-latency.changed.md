@@ -1,0 +1,3 @@
+- The CLI now tags and deletes sessions in bounded batches, pulls local server and PostgreSQL images in parallel, and looks up dashboard links alongside resource reads. MCP tools reuse dashboard information for up to five minutes unless the server runs in stateless mode.
+- CLI, Python, and TypeScript waits now poll after 0.25 seconds and double the delay up to 2 seconds unless you set a fixed interval. The CLI checks worker coverage when work is pending, stalls, or nears its timeout.
+- The CLI and Python SDK now resolve `@latest` agent and cohort references without fetching older pages when the highest assigned version is present.

@@ -4,6 +4,7 @@
 """Best-effort dashboard links for exact MCP results."""
 
 import asyncio
+from contextlib import nullcontext
 
 import httpx
 
@@ -32,6 +33,12 @@ async def get_dashboard_info(
     state: MCPServerState, *, warning: str
 ) -> tuple[ServerInfoResponse | None, str | None, list[str]]:
     """Resolve a safe dashboard base without affecting a completed operation."""
+    client = state.client
+    origin = client.base_url
+    cache = None if state.settings.stateless else state.dashboard_info
+    cached = cache.get(origin) if cache is not None else None
+    if cached is not None:
+        return cached[0], cached[1], []
     try:
         timeout = min(
             _INFO_LOOKUP_MAX_SECONDS,
@@ -42,12 +49,21 @@ async def get_dashboard_info(
             timeout = min(timeout, remaining - _INFO_LOOKUP_DEADLINE_MARGIN_SECONDS)
         if timeout <= 0:
             return None, None, [warning]
-        async with asyncio.timeout(timeout):
-            info = await state.client.info.get()
-        base = get_dashboard_base_url(info, state.client.base_url)
-        if base is None:
-            return None, None, []
-        return info, validate_dashboard_base_url(base), []
+        lock = nullcontext() if cache is None else state.dashboard_info_lock
+        async with asyncio.timeout(timeout), lock:
+            # Concurrent tool calls can share a cold lookup within their own deadlines.
+            cached = cache.get(origin) if cache is not None else None
+            if cached is None:
+                info = await client.info.get()
+                base = get_dashboard_base_url(info, origin)
+                cached = (
+                    (info, validate_dashboard_base_url(base))
+                    if base is not None
+                    else (None, None)
+                )
+                if cache is not None:
+                    cache.put(origin, cached)
+            return cached[0], cached[1], []
     except (
         APIError,
         InvalidServerResponseError,

@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """Round-trip tests for the synchronous user-facing Kitaru client."""
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
@@ -117,6 +118,21 @@ def test_context_manager_returns_self_and_closes_the_loop() -> None:
     with KitaruSyncClient(api_client=api_client) as client:
         assert client.api is api_client
     assert client._loop.is_closed()
+
+
+def test_sync_wait_uses_the_default_ramp(
+    mock_client: tuple[KitaruAPIClient, KitaruSyncClient],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api, client = mock_client
+    pending = _replay_response()
+    done = pending.model_copy(update={"status": ReplayStatus.COMPLETED})
+    api.replays.get = AsyncMock(side_effect=[pending, pending, done])
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+
+    assert client.wait_for_replay(pending.id) is done
+    assert [call.args[0] for call in sleep.await_args_list] == [0.25, 0.5]
 
 
 def test_get_agent_by_name(

@@ -13,6 +13,7 @@
 #  permissions and limitations under the License.
 """Dashboard link resolution across CLI commands."""
 
+import asyncio
 import io
 import json
 import uuid
@@ -51,7 +52,12 @@ from kitaru.cli import (
     links,
     sessions,
 )
-from kitaru.cli.output import OutputContext, reset_output_context, set_output_context
+from kitaru.cli.output import (
+    CLIError,
+    OutputContext,
+    reset_output_context,
+    set_output_context,
+)
 from kitaru.client.api_client import KitaruAPIClient
 from kitaru.client.exceptions import APIError
 
@@ -741,3 +747,83 @@ def test_cli_json_output_emits_dashboard_links(
 
 async def _async_return(value: Any) -> Any:
     return value
+
+
+@pytest.mark.parametrize("fail_info", [False, True])
+async def test_session_read_overlaps_info_and_keeps_link_failures_advisory(
+    fail_info: bool,
+) -> None:
+    session_id = uuid.uuid4()
+    started = False
+
+    async def info() -> ServerInfoResponse:
+        nonlocal started
+        started = True
+        if fail_info:
+            raise APIError(503, "unavailable")
+        return _dashboard_info()
+
+    async def read(requested: uuid.UUID):
+        await asyncio.sleep(0)
+        assert started
+        return SimpleNamespace(
+            id=requested, model_dump=lambda **_: {"id": str(requested)}
+        )
+
+    client = SimpleNamespace(
+        base_url="https://api.example.com",
+        sessions=SimpleNamespace(get=read),
+        info=SimpleNamespace(get=info),
+    )
+    result = await sessions.get_session(client, session_id)
+    assert result.item == {"id": str(session_id)}
+    if fail_info:
+        assert result.links == {}
+        assert result.warnings == [
+            "Could not resolve a dashboard link because the server info "
+            "request failed. The session read succeeded."
+        ]
+    else:
+        assert result.links == {"dashboard": f"{DASHBOARD_BASE}/sessions/{session_id}"}
+        assert result.warnings == []
+
+
+async def test_invalid_cohort_version_does_not_start_a_dashboard_request() -> None:
+    called = False
+
+    async def info() -> ServerInfoResponse:
+        nonlocal called
+        called = True
+        return _dashboard_info()
+
+    client = SimpleNamespace(
+        base_url="https://api.example.com", info=SimpleNamespace(get=info)
+    )
+    with pytest.raises(CLIError):
+        await cohorts.get_cohort_version_result(client, "cohort@bad")
+    assert not called
+
+
+async def test_failed_primary_read_cancels_and_drains_dashboard_lookup() -> None:
+    stopped = False
+
+    async def info() -> None:
+        nonlocal stopped
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped = True
+
+    async def read(_requested: uuid.UUID) -> None:
+        await asyncio.sleep(0)
+        raise APIError(404, "missing session")
+
+    client = SimpleNamespace(
+        base_url="https://api.example.com",
+        sessions=SimpleNamespace(get=read),
+        info=SimpleNamespace(get=info),
+    )
+    async with asyncio.timeout(2):
+        with pytest.raises(APIError, match="missing session"):
+            await sessions.get_session(client, uuid.uuid4())
+    assert stopped

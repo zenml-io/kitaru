@@ -20,7 +20,7 @@ from kitaru.api_models.v1.experiment import (
     ExperimentCreateRequest,
     ExperimentUpdateRequest,
 )
-from kitaru.cli.links import resolve_dashboard_links
+from kitaru.cli.links import read_with_dashboard_links, resolve_dashboard_links
 from kitaru.cli.output import CLIError, CommandResult
 from kitaru.cli.registration import (
     list_params,
@@ -95,10 +95,10 @@ async def list_experiments(
 
 async def get_experiment(client: Any, reference: str) -> CommandResult:
     """Get one experiment by exact UUID or case-sensitive name."""
-    experiment = await resolve_asset(client.experiments, reference, "Experiment")
-    links, warnings = await resolve_dashboard_links(
+    experiment, links, warnings = await read_with_dashboard_links(
         client,
-        lambda base: {"dashboard": get_experiment_url(base, experiment.id)},
+        resolve_asset(client.experiments, reference, "Experiment"),
+        lambda base, experiment: {"dashboard": get_experiment_url(base, experiment.id)},
         warning=(
             "Could not resolve a dashboard link because the server info "
             "request failed. The experiment read succeeded."

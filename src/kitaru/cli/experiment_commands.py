@@ -631,7 +631,7 @@ async def experiment_run_watch(
     run: uuid.UUID,
     /,
     *,
-    interval: float = 2.0,
+    interval: float | None = None,
     timeout: float | None = None,
 ) -> CommandResult:
     """Watch one run locally without changing remote work."""

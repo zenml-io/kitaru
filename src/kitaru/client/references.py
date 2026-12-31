@@ -14,7 +14,7 @@
 """Bounded UUID, name, and version reference lookup for the Python SDK."""
 
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Literal, Protocol, TypeVar
 
 from kitaru.api_models.v1.filter import (
@@ -53,7 +53,7 @@ class _VersionItem(Protocol):
 
 NamedT = TypeVar("NamedT", bound=_NamedItem)
 NamedT_co = TypeVar("NamedT_co", bound=_NamedItem, covariant=True)
-ParentT = TypeVar("ParentT", bound=_NamedItem)
+ItemT_co = TypeVar("ItemT_co", covariant=True)
 VersionedParentT = TypeVar("VersionedParentT", bound=_VersionedParent)
 VersionT = TypeVar("VersionT", bound=_VersionItem)
 ListParamsT = TypeVar("ListParamsT", bound=FilterableListParams)
@@ -62,12 +62,17 @@ ListParamsT_contra = TypeVar(
 )
 
 
-class _Page(Protocol[NamedT_co]):
+class _Page(Protocol[ItemT_co]):
     """Page container exposing a sequence of items."""
 
     @property
-    def items(self) -> Sequence[NamedT_co]:
+    def items(self) -> Sequence[ItemT_co]:
         """Items on this page."""
+        ...
+
+    @property
+    def next_cursor(self) -> str | None:
+        """Cursor for the next page, if any."""
         ...
 
 
@@ -206,10 +211,11 @@ async def resolve_named_resource(
 
 
 async def resolve_version_by_number(
-    parent: ParentT,
+    parent: VersionedParentT,
     requested: int | Literal["latest"],
-    iter_versions: Callable[[uuid.UUID], AsyncIterator[VersionT]],
+    list_versions: Callable[[uuid.UUID, ListParamsT], Awaitable[_Page[VersionT]]],
     *,
+    params_type: type[ListParamsT],
     label: str,
 ) -> VersionT:
     """Resolve one exact or latest surviving version by scanning parent versions.
@@ -217,7 +223,8 @@ async def resolve_version_by_number(
     Args:
         parent: Resolved parent resource.
         requested: Positive version number or ``"latest"``.
-        iter_versions: Async iterator over versions of ``parent.id``.
+        list_versions: Load one page of versions for a parent ID.
+        params_type: List parameters for this version resource.
         label: Resource label used in error messages.
 
     Raises:
@@ -229,13 +236,27 @@ async def resolve_version_by_number(
     Returns:
         Matching version.
     """
-    versions = [item async for item in iter_versions(parent.id)]
-    version_number = (
-        max((item.version for item in versions), default=None)
-        if requested == "latest"
-        else requested
-    )
-    matches = [item for item in versions if item.version == version_number]
+    # Pages are ordered by creation ID, not version number. Only the highest
+    # assigned number proves that older pages cannot hold a better match.
+    latest = requested == "latest" or requested == parent.latest_version
+    params = params_type(size=2 if latest else 1000)
+    version_number = None if requested == "latest" else requested
+    matches: list[VersionT] = []
+    while True:
+        page = await list_versions(parent.id, params)
+        for item in page.items:
+            if requested == "latest" and (
+                version_number is None or item.version > version_number
+            ):
+                version_number = item.version
+                matches.clear()
+            if item.version == version_number:
+                matches.append(item)
+        if page.next_cursor is None or (
+            matches and version_number == parent.latest_version
+        ):
+            break
+        params = params_type(size=1000, cursor=page.next_cursor)
     if not matches:
         detail = (
             f"{label} {parent.name!r} has no versions."
@@ -257,8 +278,9 @@ async def resolve_versioned_reference(
     *,
     label: str,
     get_version: Callable[[uuid.UUID], Awaitable[VersionT]],
-    resolve_parent: Callable[[uuid.UUID | str], Awaitable[ParentT]],
-    iter_versions: Callable[[uuid.UUID], AsyncIterator[VersionT]],
+    resolve_parent: Callable[[uuid.UUID | str], Awaitable[VersionedParentT]],
+    list_versions: Callable[[uuid.UUID, ListParamsT], Awaitable[_Page[VersionT]]],
+    params_type: type[ListParamsT],
 ) -> VersionT:
     """Resolve a version by UUID or ``PARENT@N`` / ``PARENT@latest`` reference.
 
@@ -267,7 +289,8 @@ async def resolve_versioned_reference(
         label: Resource label used in error messages.
         get_version: Direct fetch of one version by UUID.
         resolve_parent: Parent lookup by UUID or exact name.
-        iter_versions: Async iterator over versions of a parent id.
+        list_versions: Load one page of versions for a parent ID.
+        params_type: List parameters for this version resource.
 
     Raises:
         InvalidReferenceError: The reference is blank or malformed.
@@ -289,7 +312,7 @@ async def resolve_versioned_reference(
     parent_reference, requested = parse_version_reference(normalized, label)
     parent = await resolve_parent(parent_reference)
     return await resolve_version_by_number(
-        parent, requested, iter_versions, label=label
+        parent, requested, list_versions, params_type=params_type, label=label
     )
 
 

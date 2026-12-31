@@ -216,9 +216,9 @@ class StubImportClient:
             self.owner.lookup_calls.append("agent")
             return SimpleNamespace(items=[self.owner.agent], next_cursor=None)
 
-        async def iter_versions(self, parent_id: uuid.UUID):
+        async def list_versions(self, parent_id: uuid.UUID, params: Any):
             assert parent_id == self.owner.agent.id
-            yield self.owner.agent_version
+            return SimpleNamespace(items=[self.owner.agent_version], next_cursor=None)
 
     class _Evaluators:
         def __init__(self, owner: "StubImportClient") -> None:
@@ -1255,7 +1255,7 @@ async def test_waited_session_import_returns_validated_stats_and_task_action(
     async def wait_for_terminal_tasks(*args, **kwargs):
         assert args[1] == client.job.id
         assert kwargs == {
-            "interval": 2.0,
+            "interval": None,
             "timeout": 300.0,
             "initial_job": client.job,
         }

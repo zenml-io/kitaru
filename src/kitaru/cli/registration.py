@@ -21,7 +21,10 @@ import yaml
 from packaging.requirements import InvalidRequirement, Requirement
 
 from kitaru.api_models.v1.agent import AgentCreateRequest
-from kitaru.api_models.v1.agent_version import AgentVersionCreateRequest
+from kitaru.api_models.v1.agent_version import (
+    AgentVersionCreateRequest,
+    AgentVersionListParams,
+)
 from kitaru.api_models.v1.analyzer import (
     AnalyzerCreateRequest,
     AnalyzerUpdateRequest,
@@ -190,7 +193,8 @@ async def get_agent_version(client: Any, reference: str) -> tuple[Any, Any]:
         version = await resolve_version_by_number(
             agent,
             target,
-            client.agents.iter_versions,
+            client.agents.list_versions,
+            params_type=AgentVersionListParams,
             label="Agent",
         )
     except ReferenceNotFoundError as error:

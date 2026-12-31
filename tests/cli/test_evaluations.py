@@ -753,7 +753,7 @@ async def test_waited_evaluation_returns_sorted_task_receipt_without_aggregation
     async def wait_for_terminal_tasks(*args, **kwargs):
         assert args[1] == client.job.id
         assert kwargs == {
-            "interval": 2.0,
+            "interval": None,
             "timeout": 300.0,
             "initial_job": client.job,
         }

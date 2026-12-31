@@ -288,7 +288,6 @@ class CohortsResource:
             label="Cohort",
             get_version=self._client.cohort_versions.get,
             resolve_parent=self.resolve,
-            iter_versions=lambda cohort_id: self.iter_versions(
-                cohort_id, CohortVersionListParams(size=1000)
-            ),
+            list_versions=self.list_versions,
+            params_type=CohortVersionListParams,
         )

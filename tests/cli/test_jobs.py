@@ -378,6 +378,29 @@ async def test_watch_timeout_bounds_an_in_flight_poll() -> None:
     assert error.value.details["last_status"] is None
 
 
+@pytest.mark.parametrize("source", ["load", "sleep"])
+async def test_poll_propagates_timeout_before_local_deadline(source: str) -> None:
+    job = _job(uuid.uuid4(), JobStatus.RUNNING)
+
+    async def get(_: uuid.UUID) -> JobResponse:
+        if source == "load":
+            raise TimeoutError("load")
+        return job
+
+    async def sleep(_: float) -> None:
+        raise TimeoutError("sleep")
+
+    with pytest.raises(TimeoutError, match=source):
+        await jobs.poll_job(
+            SimpleNamespace(jobs=SimpleNamespace(get=get)),
+            job.id,
+            interval=1,
+            timeout=30,
+            sleep=sleep,
+            initial_job=job,
+        )
+
+
 async def test_cancel_calls_endpoint_once_and_does_not_wait() -> None:
     """Cancellation reports a request rather than claiming terminal settlement."""
     job_id = uuid.uuid4()
@@ -660,14 +683,17 @@ async def test_watch_reports_analyzer_added_after_import_and_clears_warning() ->
             assert kwargs["job_id"] == job_id
             return observations.pop(0)
 
-    async def sleep(_: float) -> None:
-        return None
+    now = 0.0
+
+    async def sleep(delay: float) -> None:
+        nonlocal now
+        now += delay
 
     client = SimpleNamespace(
         tasks=Tasks(),
         jobs=StubJobs(
             [
-                *[_job(job_id, JobStatus.RUNNING) for _ in range(4)],
+                *[_job(job_id, JobStatus.RUNNING) for _ in range(5)],
                 _job(job_id, JobStatus.COMPLETED),
             ]
         ),
@@ -676,7 +702,7 @@ async def test_watch_reports_analyzer_added_after_import_and_clears_warning() ->
     token = set_output_context(_output_context("jsonl", stdout))
     try:
         result = await jobs.watch_job(
-            client, job_id, interval=1, timeout=None, sleep=sleep
+            client, job_id, interval=10, timeout=None, clock=lambda: now, sleep=sleep
         )
     finally:
         reset_output_context(token)
@@ -684,9 +710,83 @@ async def test_watch_reports_analyzer_added_after_import_and_clears_warning() ->
     events = [json.loads(line) for line in stdout.getvalue().splitlines()]
     diagnostics = [event["item"] for event in events if event["event"] == "diagnostics"]
     assert len(diagnostics) == 2
+    assert [item["job_id"] for item in diagnostics] == [str(job_id)] * 2
     assert "analyzer" in diagnostics[0]["warnings"][0]
     assert (
         "Explicit --claim options replace the defaults" in diagnostics[0]["warnings"][0]
     )
     assert diagnostics[1]["warnings"] == []
     assert observations == []
+
+
+@pytest.mark.parametrize(
+    ("interval", "expected"),
+    [(None, [0.25, 0.5, 1, 2, 2]), (2.0, [2.0] * 5)],
+)
+async def test_job_polls_ramp_only_by_default_and_skip_healthy_diagnostics(
+    interval: float | None, expected: list[float]
+) -> None:
+    job_id = uuid.uuid4()
+    resource = StubJobs(
+        [
+            *[_job(job_id, JobStatus.RUNNING, updated_offset=i) for i in range(5)],
+            _job(job_id, JobStatus.COMPLETED),
+        ]
+    )
+    sleeps: list[float] = []
+    calls = 0
+
+    async def diagnostics(**kwargs):
+        nonlocal calls
+        calls += 1
+        return await EmptyTaskDiagnostics().diagnostics(**kwargs)
+
+    async def sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    token = set_output_context(_output_context("json", io.StringIO()))
+    try:
+        job = await jobs.poll_job(
+            SimpleNamespace(
+                jobs=resource, tasks=SimpleNamespace(diagnostics=diagnostics)
+            ),
+            job_id,
+            interval=interval,
+            timeout=None,
+            sleep=sleep,
+        )
+    finally:
+        reset_output_context(token)
+    assert job.status is JobStatus.COMPLETED
+    assert sleeps == expected
+    assert calls == 0
+
+
+async def test_pending_job_diagnostics_are_throttled_during_initial_polls() -> None:
+    job_id = uuid.uuid4()
+    resource = StubJobs(
+        [_job(job_id, JobStatus.PENDING)] * 4 + [_job(job_id, JobStatus.COMPLETED)]
+    )
+    observed: list[int] = []
+
+    async def diagnostics(**kwargs):
+        observed.append(resource.get_calls)
+        return await EmptyTaskDiagnostics().diagnostics(**kwargs)
+
+    async def sleep(_: float) -> None:
+        pass
+
+    token = set_output_context(_output_context("json", io.StringIO()))
+    try:
+        await jobs.poll_job(
+            SimpleNamespace(
+                jobs=resource, tasks=SimpleNamespace(diagnostics=diagnostics)
+            ),
+            job_id,
+            interval=0.25,
+            timeout=None,
+            sleep=sleep,
+        )
+    finally:
+        reset_output_context(token)
+    assert observed == [1]

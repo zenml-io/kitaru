@@ -14,6 +14,7 @@
 """Kitaru client."""
 
 import asyncio
+import math
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -60,6 +61,7 @@ from kitaru.api_models.v1.session import (
 from kitaru.api_models.v1.session_node import SessionNodeResponse
 from kitaru.client.api_client import KitaruAPIClient, validate_idempotency_key
 from kitaru.client.exceptions import AgentRegistrationError
+from kitaru.client.polling import iter_poll_intervals
 from kitaru.client.references import parse_uuid
 
 TERMINAL_REPLAY_STATUSES = frozenset(
@@ -422,7 +424,8 @@ class KitaruClient:
             timeout: Seconds to wait before giving up.
 
         Raises:
-            ValueError: An agent version reference is blank or malformed.
+            ValueError: An agent version reference is blank or malformed, or
+                the wait timeout is NaN.
             APIError: The request failed, including 404 for a missing session
                 or agent version.
             TimeoutError: The replay did not finish within the timeout.
@@ -430,6 +433,8 @@ class KitaruClient:
         Returns:
             Replay, in a terminal status when waited for.
         """
+        if wait:
+            self._validate_wait_timeout(timeout)
         resolved_agent_version_id: uuid.UUID | None = None
         if agent_version_id is not None:
             resolved_agent_version_id = (
@@ -467,16 +472,20 @@ class KitaruClient:
         self,
         replay_id: uuid.UUID,
         timeout: float | None = None,
-        poll_interval: float = 2.0,
+        poll_interval: float | None = None,
     ) -> ReplayResponse:
         """Wait for a replay to reach a terminal status.
 
         Args:
             replay_id: Id of the replay.
-            timeout: Seconds to wait before giving up.
-            poll_interval: Seconds between status checks.
+            timeout: Seconds to wait before the final status check. Zero
+                checks the status once.
+            poll_interval: Fixed seconds between checks. By default, the delay
+                doubles from 0.25 seconds up to 2 seconds.
 
         Raises:
+            ValueError: The timeout is NaN or the poll interval is negative
+                or nonfinite.
             APIError: The request failed.
             TimeoutError: The replay did not finish within the timeout.
 
@@ -541,7 +550,8 @@ class KitaruClient:
             timeout: Seconds to wait before giving up.
 
         Raises:
-            ValueError: A reference is blank or malformed.
+            ValueError: A reference is blank or malformed, or the wait
+                timeout is NaN.
             APIError: The request failed, including 404 for a missing
                 experiment, cohort version, or agent version.
             TimeoutError: The run did not finish within the timeout.
@@ -549,6 +559,8 @@ class KitaruClient:
         Returns:
             Experiment run, in a terminal status when waited for.
         """
+        if wait:
+            self._validate_wait_timeout(timeout)
         experiment_id = (await self.get_experiment(experiment)).id
         resolved_cohort_version_id = (
             parse_uuid(cohort_version_id)
@@ -586,16 +598,20 @@ class KitaruClient:
         self,
         run_id: uuid.UUID,
         timeout: float | None = None,
-        poll_interval: float = 2.0,
+        poll_interval: float | None = None,
     ) -> ExperimentRunResponse:
         """Wait for an experiment run to reach a terminal status.
 
         Args:
             run_id: Id of the experiment run.
-            timeout: Seconds to wait before giving up.
-            poll_interval: Seconds between status checks.
+            timeout: Seconds to wait before the final status check. Zero
+                checks the status once.
+            poll_interval: Fixed seconds between checks. By default, the delay
+                doubles from 0.25 seconds up to 2 seconds.
 
         Raises:
+            ValueError: The timeout is NaN or the poll interval is negative
+                or nonfinite.
             APIError: The request failed.
             TimeoutError: The run did not finish within the timeout.
 
@@ -609,12 +625,18 @@ class KitaruClient:
             poll_interval=poll_interval,
         )
 
+    @staticmethod
+    def _validate_wait_timeout(timeout: float | None) -> None:
+        """Reject a timeout that cannot be compared to a deadline."""
+        if timeout is not None and math.isnan(timeout):
+            raise ValueError("timeout must not be NaN.")
+
     async def _wait_for_status(
         self,
         load: Callable[[], Awaitable[StatusT]],
         is_terminal: Callable[[StatusT], bool],
         timeout: float | None,
-        poll_interval: float,
+        poll_interval: float | None,
     ) -> StatusT:
         """Poll a resource until it reaches a terminal status.
 
@@ -622,7 +644,8 @@ class KitaruClient:
             load: Loads the current resource state.
             is_terminal: Whether the resource reached a terminal status.
             timeout: Seconds to wait before giving up.
-            poll_interval: Seconds between status checks.
+            poll_interval: Fixed seconds between checks. By default, the delay
+                doubles from 0.25 seconds up to 2 seconds.
 
         Raises:
             TimeoutError: The resource did not reach a terminal status within
@@ -631,13 +654,23 @@ class KitaruClient:
         Returns:
             Resource in a terminal status.
         """
+        self._validate_wait_timeout(timeout)
+        if poll_interval is not None and (
+            poll_interval < 0 or not math.isfinite(poll_interval)
+        ):
+            raise ValueError("poll_interval must be nonnegative and finite.")
+        delays = iter_poll_intervals(poll_interval)
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
             resource = await load()
             if is_terminal(resource):
                 return resource
-            if deadline is not None and time.monotonic() >= deadline:
-                raise TimeoutError(
-                    f"Timed out after {timeout} seconds waiting for {resource.id}"
-                )
-            await asyncio.sleep(poll_interval)
+            delay = next(delays)
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(
+                        f"Timed out after {timeout} seconds waiting for {resource.id}"
+                    )
+                delay = min(delay, remaining)
+            await asyncio.sleep(delay)
