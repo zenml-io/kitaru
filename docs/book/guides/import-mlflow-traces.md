@@ -102,7 +102,7 @@ Omitting FILE and setting `--since` selects an API import: the worker searches t
 | `until` | Timezone-aware ISO 8601 datetime, upper bound of trace start time. Defaults to now. |
 | `experiment_ids` | Experiments a time window searches. Defaults to `MLFLOW_EXPERIMENT_ID`; a time window with neither fails. |
 | `filter_string` | An MLflow search filter combined with the time window, for example `"trace.status = 'OK'"` or `"tags.env = 'prod'"`. |
-| `concurrency` | Batches fetched at once. Defaults to 4. |
+| `concurrency` | Traces fetched at once. Defaults to 4. |
 
 The worker installs the package's `api` extra for an API import, which carries the MLflow tracing SDK. A [connection](provider-connections.md) you name with `--connection`, or the provider's default connection, supplies the tracking server settings:
 

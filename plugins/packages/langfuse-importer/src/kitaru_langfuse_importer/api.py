@@ -41,6 +41,7 @@ _DEFAULT_RETRY_AFTER = 60.0
 _OBSERVATION_FIELDS = "core,basic,time,io,metadata,model,usage,prompt,trace_context"
 _OBSERVATION_LIMIT = 500
 _EXPAND_METADATA = {"attributes", "resourceAttributes"}
+_METADATA_TRUNCATION_LENGTH = 200
 _DEFAULT_HOST = "https://cloud.langfuse.com"
 _AUTH_HELP = (
     "Check that the public and secret key come from the same project, and that "
@@ -208,6 +209,10 @@ def _decode_io(value: Any) -> Any:
     return value
 
 
+class _MetadataChanged(SessionImportError):
+    """Observations changed between the initial read and metadata expansion."""
+
+
 class FetchedTrace(BaseModel):
     """A trace reconstructed from all pages of the observations API."""
 
@@ -279,6 +284,15 @@ async def _list_observations(
             )
 
 
+def _needs_expansion(value: Any) -> bool:
+    """Check a metadata value for a potentially truncated string or join key."""
+    if isinstance(value, dict):
+        return any(_needs_expansion(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_needs_expansion(item) for item in value)
+    return isinstance(value, str) and len(value) >= _METADATA_TRUNCATION_LENGTH
+
+
 async def fetch_trace(trace_id: str) -> FetchedTrace:
     """Fetch every observation of one exact trace, including all cursor pages.
 
@@ -291,16 +305,45 @@ async def fetch_trace(trace_id: str) -> FetchedTrace:
     # An exact id has no known start/end bounds. Restrict by traceId instead
     # of imposing an arbitrary lookback that would silently truncate traces.
     observations = await _list_observations(trace_id=trace_id)
-    metadata_keys = _EXPAND_METADATA | {
-        key for row in observations for key in (row.metadata or {})
-    }
-    if metadata_keys != _EXPAND_METADATA:
-        # v2 truncates values of unexpanded keys. Discover custom keys before
-        # rereading so joins and selected provider metadata keep their values.
-        observations = await _list_observations(
-            trace_id=trace_id, expand_metadata=metadata_keys
+    # V2 cuts unexpanded values at 200 characters. A value exactly that
+    # long is indistinguishable from a truncated join key.
+    needed: dict[int, set[str]] = {}
+    for index, row in enumerate(observations):
+        keys = {
+            key
+            for key, value in (row.metadata or {}).items()
+            if key not in _EXPAND_METADATA and _needs_expansion(value)
+        }
+        if keys:
+            needed[index] = keys
+    if needed:
+        # Pages can shift between reads. Match metadata by observation identity
+        # and keep the I/O and other fields from the original snapshot.
+        expanded = await _list_observations(
+            trace_id=trace_id,
+            fields="core,metadata",
+            expand_metadata=set().union(*needed.values()),
         )
+        by_id = {(row.trace_id, row.id): row.metadata or {} for row in expanded}
+        for index, keys in needed.items():
+            row = observations[index]
+            values = by_id.get((row.trace_id, row.id), {})
+            if not keys.issubset(values):
+                raise _MetadataChanged(
+                    "Langfuse observations changed during metadata expansion. "
+                    "Try the import again."
+                )
+            metadata = (row.metadata or {}) | {key: values[key] for key in keys}
+            observations[index] = row.model_copy(update={"metadata": metadata})
     return FetchedTrace(id=trace_id, observations=observations)
+
+
+async def _fetch_import_trace(trace_id: str) -> FetchedTrace:
+    """Retry once if a live trace changes between metadata reads."""
+    try:
+        return await fetch_trace(trace_id)
+    except _MetadataChanged:
+        return await fetch_trace(trace_id)
 
 
 async def _fetch_trace_identity(trace_id: str) -> FetchedTrace:
@@ -324,7 +367,7 @@ async def wait_for_trace(trace_id: str) -> FetchedTrace:
     while True:
         try:
             trace = await fetch_trace(trace_id)
-        except NotFoundError:
+        except (NotFoundError, _MetadataChanged):
             previous = None
         else:
             roots = [row for row in trace.observations if _is_root(row)]
@@ -424,7 +467,8 @@ async def _fetch_sessions(parsed: LangfuseImportQuery) -> AsyncGenerator[bytes, 
     held: dict[str, list[dict[str, Any]]] = {}
     async with aclosing(
         stream_bounded(
-            (fetch_trace(trace_id) for trace_id in trace_ids), parsed.concurrency
+            (_fetch_import_trace(trace_id) for trace_id in trace_ids),
+            parsed.concurrency,
         )
     ) as traces:
         async for trace in traces:

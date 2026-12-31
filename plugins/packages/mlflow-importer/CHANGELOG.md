@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Apply the API import's `concurrency` limit to individual trace reads, including imports that fit in a single batch.
+
 ## 0.2.0 - 2026-11-25
 
 - Import MLflow's `cache_creation_input_tokens` token usage as `cache_write_input_tokens`.

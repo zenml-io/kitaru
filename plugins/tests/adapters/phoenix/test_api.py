@@ -15,6 +15,7 @@
 
 import json
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 import pytest
@@ -112,7 +113,7 @@ async def test_fetch_bounds_concurrency_across_batches_and_preserves_order(
 @pytest.mark.parametrize("same_timestamp", [False, True])
 @pytest.mark.parametrize("selection", ["window", "trace"])
 async def test_fetch_preserves_more_than_1000_spans_with_real_sdk_pagination(
-    same_timestamp: bool, selection: str
+    same_timestamp: bool, selection: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Follow provider cursors even with descending or tied start timestamps."""
     since = datetime(2026, 8, 27, 9, tzinfo=UTC)
@@ -124,6 +125,7 @@ async def test_fetch_preserves_more_than_1000_spans_with_real_sdk_pagination(
             start_time=(
                 since + timedelta(seconds=0 if same_timestamp else index)
             ).isoformat(),
+            end_time=(until - timedelta(seconds=1)).isoformat(),
         )
         for index in range(1005)
     ]
@@ -159,10 +161,15 @@ async def test_fetch_preserves_more_than_1000_spans_with_real_sdk_pagination(
     ) as http_client:
         client = AsyncClient(http_client=http_client)
         if selection == "window":
-            trace_ids = await api_module._list_root_trace_ids(
-                client, PROJECT, since, until
+            monkeypatch.setattr(api_module, "AsyncClient", lambda: client)
+            payloads = await collect_payloads(
+                fetch({"project": PROJECT, "since": since, "until": until})
             )
-            assert trace_ids == [span["context"]["trace_id"] for span in spans]
+            assert [
+                trace["traceId"]
+                for payload in payloads
+                for trace in json.loads(payload)
+            ] == [span["context"]["trace_id"] for span in spans]
         else:
             # Fetch through the same multi-id-capable call fetch() uses for a
             # batch, to prove it still paginates fully with a real server.
@@ -171,6 +178,24 @@ async def test_fetch_preserves_more_than_1000_spans_with_real_sdk_pagination(
                 span["context"]["span_id"] for span in spans
             }
     assert cursors == [None, *map(str, range(100, 1005, 100))]
+
+
+async def test_window_refetches_trace_with_missing_parent(
+    fake_phoenix: FakePhoenix,
+) -> None:
+    """A span outside the window may connect a visible child to its root."""
+    root = build_span("root", "trace")
+    middle = build_span(
+        "middle", "trace", parent_id="root", start_time="2026-08-27T08:59:59Z"
+    )
+    child = build_span("child", "trace", parent_id="middle")
+    fake_phoenix.list_pages = [[root, child]]
+    fake_phoenix.span_builders = [lambda _: [root, middle, child]]
+
+    [payload] = await collect_payloads(
+        fetch({"since": "2026-08-27T09:00:00Z", "until": "2026-08-27T11:00:00Z"})
+    )
+    assert payload == serialize_spans([root, middle, child], project=PROJECT)
 
 
 async def test_time_window_fetch_batches_traces_and_preserves_oldest_first_order(
@@ -206,19 +231,13 @@ async def test_time_window_fetch_batches_traces_and_preserves_oldest_first_order
             ),
         ],
     ]
-    fake_phoenix.span_builders = [
-        build_complete_spans,
-        build_complete_spans,
-        build_complete_spans,
-    ]
-
     payloads = await collect_payloads(
         fetch(
             {"since": "2026-08-27T09:00:00+00:00", "until": "2026-08-27T11:00:00+00:00"}
         )
     )
 
-    assert fake_phoenix.batches == [["trace-c", "trace-a"], ["trace-b"]]
+    assert fake_phoenix.batches == []
     assert len(payloads) == 2
     sessions_per_payload = [
         [
@@ -236,6 +255,50 @@ async def test_time_window_fetch_batches_traces_and_preserves_oldest_first_order
         f"{PROJECT}:trace-a",
         f"{PROJECT}:trace-b",
     ]
+
+
+@pytest.mark.parametrize(
+    "end_time", ["2026-08-27T13:00:00+02:00", "2026-08-27T13:00:01+02:00"]
+)
+async def test_window_refetches_only_unfinished_and_boundary_traces(
+    fake_phoenix: FakePhoenix,
+    end_time: str,
+) -> None:
+    """Keep complete spans and replace partial traces, including late children."""
+    complete = build_complete_spans("b")
+    unfinished = build_span("initial", "a") | {"end_time": None}
+    crossing = build_complete_spans("c")
+    crossing[1]["end_time"] = end_time
+    fake_phoenix.list_pages = [
+        [
+            *reversed(crossing),
+            *complete,
+            unfinished,
+            build_span("orphan", "outside", parent_id="earlier"),
+        ]
+    ]
+
+    def with_late_child(trace_id: str) -> list[dict[str, Any]]:
+        return [
+            *build_complete_spans(trace_id),
+            build_span(
+                "late",
+                trace_id,
+                parent_id="root",
+                start_time="2026-08-27T11:00:01Z",
+                end_time="2026-08-27T11:00:02Z",
+            ),
+        ]
+
+    fake_phoenix.span_builders = [with_late_child, with_late_child]
+    [payload] = await collect_payloads(
+        fetch({"since": "2026-08-27T09:00:00Z", "until": "2026-08-27T11:00:00Z"})
+    )
+
+    assert fake_phoenix.batches == [["a", "c"]]
+    assert payload == serialize_spans(
+        [*with_late_child("a"), *complete, *with_late_child("c")], project=PROJECT
+    )
 
 
 async def test_trace_ids_mode_chunks_into_batches_of_the_configured_size(

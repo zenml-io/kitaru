@@ -183,9 +183,8 @@ class PhoenixImportQuery(ImportQuery):
     project: str | None = None
 
 
-def _span_start_time(span: Any) -> datetime | None:
-    """Parse one fetched span's start time, or None when absent or unparsable."""
-    value = span.get("start_time")
+def _parse_span_time(value: Any) -> datetime | None:
+    """Parse a span timestamp, or return None when absent or unparsable."""
     if not isinstance(value, str) or not value.strip():
         return None
     try:
@@ -195,10 +194,24 @@ def _span_start_time(span: Any) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
-async def _list_root_trace_ids(
+def _can_reuse_spans(spans: list[Any], until: datetime) -> bool:
+    """Check that the visible spans have their parents and end within the window."""
+    ids = {span["context"]["span_id"] for span in spans}
+    for span in spans:
+        parent = span.get("parent_id")
+        if parent is not None and parent not in ids:
+            return False
+        # A child can outlive the root and have descendants starting at until.
+        end = _parse_span_time(span.get("end_time"))
+        if end is None or end >= until:
+            return False
+    return True
+
+
+async def _list_window_traces(
     client: AsyncClient, project: str, since: datetime, until: datetime
-) -> list[str]:
-    """List root-span trace ids in a time window, oldest first.
+) -> tuple[list[str], dict[str, list[Any]]]:
+    """List traces rooted in a time window and retain reusable spans.
 
     Args:
         client: Phoenix client.
@@ -207,11 +220,13 @@ async def _list_root_trace_ids(
         until: Upper bound of span start time.
 
     Returns:
-        Trace ids ordered by ascending root span start time.
+        Trace ids ordered by root start time and spans for traces with
+        no missing parents or observed spans reaching the upper bound.
     """
     # get_spans has no ordering parameter, so sort the root spans here
     # before collecting trace ids.
     starts: dict[str, datetime] = {}
+    by_trace: dict[str, list[Any]] = {}
     spans = await retry_rate_limited(
         functools.partial(
             client.spans.get_spans,
@@ -223,13 +238,20 @@ async def _list_root_trace_ids(
         _get_retry_after,
     )
     for span in spans:
-        if span.get("parent_id") is not None:
-            continue
         trace_id = span["context"]["trace_id"]
-        starts.setdefault(
-            trace_id, _span_start_time(span) or datetime.min.replace(tzinfo=UTC)
-        )
-    return sorted(starts, key=lambda trace_id: (starts[trace_id], trace_id))
+        by_trace.setdefault(trace_id, []).append(span)
+        if span.get("parent_id") is None:
+            starts.setdefault(
+                trace_id,
+                _parse_span_time(span.get("start_time"))
+                or datetime.min.replace(tzinfo=UTC),
+            )
+    trace_ids = sorted(starts, key=lambda trace_id: (starts[trace_id], trace_id))
+    return trace_ids, {
+        key: by_trace[key]
+        for key in trace_ids
+        if _can_reuse_spans(by_trace[key], until)
+    }
 
 
 def _chunk_trace_ids(trace_ids: list[str]) -> list[list[str]]:
@@ -272,7 +294,10 @@ async def _fetch_batch_spans(
 
 
 async def _fetch_batch_payload(
-    batch: list[str], project: str, client: AsyncClient
+    batch: list[str],
+    project: str,
+    client: AsyncClient,
+    window_spans: dict[str, list[Any]],
 ) -> bytes | None:
     """Fetch one batch of traces and serialize them into a parser payload.
 
@@ -280,15 +305,18 @@ async def _fetch_batch_payload(
         batch: Batch of Phoenix trace ids, in listing order.
         project: Phoenix project identifier.
         client: Phoenix client.
+        window_spans: Reusable spans remaining from the window listing.
 
     Returns:
         Trace payload bytes covering every batch trace with spans, ordered
         to match the batch, or None when no batch trace has spans.
     """
-    spans = await _fetch_batch_spans(batch, project, client)
-    by_trace: dict[str, list[Any]] = {}
-    for span in spans:
-        by_trace.setdefault(span["context"]["trace_id"], []).append(span)
+    # Window batches are disjoint, so release each batch's spans as we go.
+    by_trace = {key: window_spans.pop(key) for key in batch if key in window_spans}
+    missing = [key for key in batch if key not in by_trace]
+    if missing:
+        for span in await _fetch_batch_spans(missing, project, client):
+            by_trace.setdefault(span["context"]["trace_id"], []).append(span)
     # Reorder to the batch's listing order, since get_spans does not
     # guarantee the returned spans follow the requested trace id order.
     ordered = [span for trace_id in batch for span in by_trace.get(trace_id, [])]
@@ -298,9 +326,9 @@ async def _fetch_batch_payload(
 async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
     """Fetch one parser payload per batch of matching traces, oldest first.
 
-    Trace ids are chunked into batches of at most _TRACES_PER_BATCH and each
-    batch is fetched with a single get_spans call covering every id in the
-    batch. Batches are fetched concurrently,
+    Reuse spans from the window listing unless a parent is missing or a
+    span reaches its end. Exact ids always fetch the full trace. Batches
+    of at most _TRACES_PER_BATCH are fetched concurrently,
     up to the query's concurrency, and yielded back in listing order, each
     payload holding every fetched trace of its batch so the parser still
     sees one session per trace. A request that hits the Phoenix rate limit
@@ -323,18 +351,24 @@ async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
     if not project:
         raise ValueError("Phoenix project must be a non-empty string")
 
+    window_spans: dict[str, list[Any]] = {}
     if parsed.trace_ids is not None:
         trace_ids = parsed.trace_ids
     else:
         since, until = parsed.get_window()
-        trace_ids = await _list_root_trace_ids(client, project, since, until)
+        trace_ids, window_spans = await _list_window_traces(
+            client, project, since, until
+        )
 
     batches = _chunk_trace_ids(trace_ids)
 
     # Close the stream explicitly so an early stop cancels in-flight fetches.
     async with aclosing(
         stream_bounded(
-            (_fetch_batch_payload(batch, project, client) for batch in batches),
+            (
+                _fetch_batch_payload(batch, project, client, window_spans)
+                for batch in batches
+            ),
             parsed.concurrency,
         )
     ) as payloads:

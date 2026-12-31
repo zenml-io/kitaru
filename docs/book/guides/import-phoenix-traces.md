@@ -125,6 +125,8 @@ A span whose parent is absent from the file remains importable as a root node. T
 
 ## Limits
 
+Time-window imports reuse spans when all visible spans have their parents and end before the window closes. This can miss a child whose clock places it before the window or a detached job that starts after the window closes. If you expect either, use `--trace-id` on the first import into an agent. Kitaru skips external IDs that already exist in that agent, so use a different agent if you already imported the trace.
+
 - The parser reads files. Live API access is the separate fetch path described above, not something the parser itself does.
 - It supports Phoenix's native JSON and JSONL trace shapes, not arbitrary OTLP JSON envelopes. Export JSONL from the Phoenix UI or JSON with the Phoenix CLI.
 - It does not accept JSONL produced by serializing `get_spans_dataframe()`. That table uses flattened top-level column names rather than the UI and CLI span objects.

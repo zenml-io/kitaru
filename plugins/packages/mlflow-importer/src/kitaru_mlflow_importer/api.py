@@ -34,7 +34,7 @@ from .importer import get_default_join_value
 
 __all__ = ["fetch", "fetch_traces", "serialize_traces"]
 
-# Traces fetched by one batch. Whole sessions are never split across batches.
+# Target payload size. Whole sessions are never split across window batches.
 _TRACES_PER_BATCH = 25
 
 
@@ -205,6 +205,24 @@ def _split_batches(groups: dict[str, list[str]]) -> list[list[str]]:
     return batches
 
 
+async def _fetch_batches(
+    batches: list[list[str]], concurrency: int
+) -> AsyncGenerator[list[Trace], None]:
+    """Bound individual blocking reads across all batches, preserving batch order."""
+    reads = (
+        asyncio.to_thread(fetch_traces, [trace_id])
+        for batch in batches
+        for trace_id in batch
+    )
+    async with aclosing(stream_bounded(reads, concurrency)) as results:
+        for batch in batches:
+            traces: list[Trace] = []
+            # A missing trace still consumes one result, an empty list.
+            for _ in batch:
+                traces.extend(await anext(results))
+            yield traces
+
+
 async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
     """Fetch parser payloads matching a query, one per batch of complete sessions.
 
@@ -220,9 +238,8 @@ async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
     its session. A trace without session metadata is yielded as soon as its
     chunk completes.
 
-    Batches and chunks are fetched concurrently, up to the query's
-    concurrency, and yielded in submission order. The blocking MLflow client
-    runs in worker threads.
+    Individual traces are fetched in worker threads up to the query's
+    concurrency. Batches and chunks are yielded in submission order.
 
     Args:
         query: Fetch query. ``trace_ids`` fetches exactly those traces and
@@ -244,12 +261,7 @@ async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
             for index in range(0, len(parsed.trace_ids), _TRACES_PER_BATCH)
         ]
         held: dict[str, list[Trace]] = {}
-        async with aclosing(
-            stream_bounded(
-                (asyncio.to_thread(fetch_traces, chunk) for chunk in chunks),
-                parsed.concurrency,
-            )
-        ) as results:
+        async with aclosing(_fetch_batches(chunks, parsed.concurrency)) as results:
             async for traces in results:
                 immediate: list[Trace] = []
                 for trace in traces:
@@ -276,12 +288,7 @@ async def fetch(query: dict[str, Any]) -> AsyncGenerator[bytes, None]:
             info.trace_id
         )
     batches = _split_batches(groups)
-    async with aclosing(
-        stream_bounded(
-            (asyncio.to_thread(fetch_traces, batch) for batch in batches),
-            parsed.concurrency,
-        )
-    ) as results:
+    async with aclosing(_fetch_batches(batches, parsed.concurrency)) as results:
         async for traces in results:
             if traces:
                 yield serialize_traces(traces)
