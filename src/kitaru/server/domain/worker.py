@@ -25,6 +25,7 @@ from kitaru.api_models.v1.worker import (
     WorkerRuntime,
     WorkerScope,
 )
+from kitaru.base import FrozenModel
 from kitaru.server.domain.base import (
     DomainModel,
     ForbiddenError,
@@ -172,8 +173,10 @@ class Worker(DomainModel):
     id: uuid.UUID = Field(default_factory=uuid7)
     owner_id: uuid.UUID
     name: Name
+    pool_id: uuid.UUID | None = None
     scope: WorkerScope
     runtime: WorkerRuntime
+    concurrency: int = 1
     last_seen_at: datetime
     metadata: dict[str, str] = Field(default_factory=dict)
     created: datetime | None = None
@@ -201,3 +204,10 @@ class Worker(DomainModel):
             Whether the worker would claim the task.
         """
         return scope_covers(self.scope, task)
+
+
+class LiveWorkerStats(FrozenModel):
+    """Live worker stats."""
+
+    count: int
+    capacity: int

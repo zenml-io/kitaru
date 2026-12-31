@@ -59,6 +59,7 @@ class Settings(BaseSettings):
     SKIP_DB_MIGRATION: bool = False
 
     WORKER_LIVENESS_TIMEOUT_SECONDS: int = 60
+    WORKER_RETENTION_SECONDS: int = Field(default=86400, ge=1)
     MAX_BLOB_SIZE_BYTES: int = Field(default=100 * 1024 * 1024, ge=0)
     BLOB_STORAGE: BlobStorageSettings = BlobStorageSettings()
     EPHEMERAL_WORKER: EphemeralWorkerSettings = EphemeralWorkerSettings()

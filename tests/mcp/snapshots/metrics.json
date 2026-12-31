@@ -6,8 +6,8 @@
   },
   "modes": {
     "destructive": {
-      "discovery_response_bytes": 344344,
-      "model_discovery_response_bytes": 325256,
+      "discovery_response_bytes": 344579,
+      "model_discovery_response_bytes": 325491,
       "model_tool_count": 19,
       "tool_count": 22,
       "tools": {
@@ -97,10 +97,10 @@
         },
         "kitaru_registry_read": {
           "$defs_count": 51,
-          "combined_bytes": 33706,
+          "combined_bytes": 33941,
           "input_bytes": 5204,
           "maximum_nesting_depth": 8,
-          "output_bytes": 28502
+          "output_bytes": 28737
         },
         "kitaru_review_manage": {
           "$defs_count": 118,
@@ -168,8 +168,8 @@
       }
     },
     "read-only": {
-      "discovery_response_bytes": 166245,
-      "model_discovery_response_bytes": 152967,
+      "discovery_response_bytes": 166480,
+      "model_discovery_response_bytes": 153202,
       "model_tool_count": 9,
       "tool_count": 11,
       "tools": {
@@ -217,10 +217,10 @@
         },
         "kitaru_registry_read": {
           "$defs_count": 51,
-          "combined_bytes": 33706,
+          "combined_bytes": 33941,
           "input_bytes": 5204,
           "maximum_nesting_depth": 8,
-          "output_bytes": 28502
+          "output_bytes": 28737
         },
         "kitaru_review_read": {
           "$defs_count": 63,
@@ -253,8 +253,8 @@
       }
     },
     "standard": {
-      "discovery_response_bytes": 333790,
-      "model_discovery_response_bytes": 314702,
+      "discovery_response_bytes": 334025,
+      "model_discovery_response_bytes": 314937,
       "model_tool_count": 17,
       "tool_count": 20,
       "tools": {
@@ -337,10 +337,10 @@
         },
         "kitaru_registry_read": {
           "$defs_count": 51,
-          "combined_bytes": 33706,
+          "combined_bytes": 33941,
           "input_bytes": 5204,
           "maximum_nesting_depth": 8,
-          "output_bytes": 28502
+          "output_bytes": 28737
         },
         "kitaru_review_manage": {
           "$defs_count": 118,

@@ -103,6 +103,7 @@ def _response(name: str, *, live: bool) -> WorkerResponse:
         name=name,
         scope={"claims": [{"kind": "agent"}]},
         runtime=WorkerRuntime(platform="bare"),
+        concurrency=1,
         last_seen_at=datetime.now(UTC),
         live=live,
         metadata={},
@@ -271,6 +272,19 @@ def test_drain_timeout_merges_explicit_over_environment(
 
     from_env = workers.build_worker_config()
     assert from_env.drain_timeout == 5.0
+
+
+def test_pool_merges_explicit_over_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """--pool overrides KITARU_WORKER_POOL when both are set."""
+    monkeypatch.setenv("KITARU_WORKER_POOL", "env-pool")
+
+    explicit = workers.build_worker_config(pool="cli-pool")
+    assert explicit.pool == "cli-pool"
+
+    from_env = workers.build_worker_config()
+    assert from_env.pool == "env-pool"
 
 
 def test_selector_shorthand_and_json_cover_required_behavior() -> None:

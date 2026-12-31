@@ -112,6 +112,10 @@ from kitaru_test_support.sessions import (
     create_session,
     create_tag,
 )
+from kitaru_test_support.worker_pools import (
+    FakeWorkerPoolRepository,
+    create_worker_pool,
+)
 
 __all__ = [
     "DEFAULT_MAX_BLOB_SIZE_BYTES",
@@ -148,6 +152,7 @@ __all__ = [
     "FakeSessionRepository",
     "FakeTagRepository",
     "FakeTaskRepository",
+    "FakeWorkerPoolRepository",
     "FakeWorkerRepository",
     "JobAndTaskServices",
     "ListItemT",
@@ -185,6 +190,7 @@ __all__ = [
     "create_session",
     "create_tag",
     "create_worker",
+    "create_worker_pool",
     "get_replay_job_id",
     "marked_idempotent_routes",
     "mint_worker_token",

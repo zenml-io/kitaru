@@ -4011,6 +4011,145 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/worker-pools": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Worker Pools
+         * @description List worker pools.
+         *
+         *     Clients observe HTTP 200 on success and 422 on invalid pagination
+         *     parameters.
+         *
+         *     Args:
+         *         service: Worker pool service.
+         *         actor: Caller context.
+         *         params: Worker pool list params.
+         *
+         *     Returns:
+         *         Page of worker pools.
+         */
+        get: operations["list_worker_pools_api_v1_worker_pools_get"];
+        put?: never;
+        /**
+         * Create Worker Pool
+         * @description Create a worker pool.
+         *
+         *     Clients observe HTTP 201 on success, 409 when the name is already
+         *     registered, and 422 when the scope names a job or on other invalid
+         *     input.
+         *
+         *     Args:
+         *         body: Worker pool create request.
+         *         service: Worker pool service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Created worker pool.
+         */
+        post: operations["create_worker_pool_api_v1_worker_pools_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/worker-pools/{pool_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Worker Pool
+         * @description Get a worker pool by id.
+         *
+         *     Clients observe HTTP 200 on success and 404 when no worker pool has
+         *     this id.
+         *
+         *     Args:
+         *         pool_id: Id of the worker pool.
+         *         service: Worker pool service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Stored worker pool.
+         */
+        get: operations["get_worker_pool_api_v1_worker_pools__pool_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Worker Pool
+         * @description Delete a worker pool.
+         *
+         *     Clients observe HTTP 204 on success, 404 when no worker pool has this
+         *     id, and 409 when a worker still references it.
+         *
+         *     Args:
+         *         pool_id: Id of the worker pool.
+         *         service: Worker pool service.
+         *         actor: Caller context.
+         */
+        delete: operations["delete_worker_pool_api_v1_worker_pools__pool_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Worker Pool
+         * @description Update a worker pool.
+         *
+         *     Clients observe HTTP 200 on success, 404 when no worker pool has this
+         *     id, 409 when the new name is already registered, and 422 when the
+         *     update clears the name or scope, or the new scope names a job.
+         *
+         *     Args:
+         *         pool_id: Id of the worker pool.
+         *         body: Worker pool update request.
+         *         service: Worker pool service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Updated worker pool.
+         */
+        patch: operations["update_worker_pool_api_v1_worker_pools__pool_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/worker-pools/{pool}/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Worker Pool Stats
+         * @description Get a worker pool's queue depth and live worker count.
+         *
+         *     The path segment accepts either a worker pool id or its name. Clients
+         *     observe HTTP 200 on success and 404 when no worker pool matches either
+         *     form.
+         *
+         *     Args:
+         *         pool: Id or name of the worker pool.
+         *         service: Worker pool service.
+         *         actor: Caller context.
+         *
+         *     Returns:
+         *         Computed worker pool stats.
+         */
+        get: operations["get_worker_pool_stats_api_v1_worker_pools__pool__stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workers": {
         parameters: {
             query?: never;
@@ -4043,7 +4182,7 @@ export interface paths {
          *
          *     Every registration creates a new worker, names are labels and need not
          *     be unique. Clients observe HTTP 200 on success, 426 from an SDK that
-         *     renews by re-registering, and 422 on invalid input.
+         *     renews by re-registering, 404 for an unknown pool, and 422 on invalid input.
          *
          *     Args:
          *         body: Worker create request.
@@ -8847,6 +8986,19 @@ export interface components {
              */
             next_cursor: string | null;
         };
+        /** Page[WorkerPoolResponse] */
+        Page_WorkerPoolResponse_: {
+            /**
+             * Items
+             * @description Items on this page.
+             */
+            items: components["schemas"]["WorkerPoolResponse"][];
+            /**
+             * Next Cursor
+             * @description Cursor for the next page, null on the last page.
+             */
+            next_cursor: string | null;
+        };
         /** Page[WorkerResponse] */
         Page_WorkerResponse_: {
             /**
@@ -11804,6 +11956,12 @@ export interface components {
          */
         WorkerCreateRequest: {
             /**
+             * Concurrency
+             * @description Concurrent task capacity the worker reports.
+             * @default 1
+             */
+            concurrency: number;
+            /**
              * Metadata
              * @description Arbitrary metadata.
              */
@@ -11815,10 +11973,15 @@ export interface components {
              * @description Worker name.
              */
             name: string;
+            /**
+             * Pool
+             * @description Pool the worker joins.
+             */
+            pool?: string | null;
             /** @description Runtime the worker reports. */
             runtime: components["schemas"]["WorkerRuntime"];
-            /** @description Tasks this worker is willing to claim. */
-            scope: components["schemas"]["WorkerScope"];
+            /** @description Claim scope for an ad-hoc worker. */
+            scope?: components["schemas"]["WorkerScope"] | null;
         };
         /**
          * WorkerHeartbeatRequest
@@ -11841,6 +12004,100 @@ export interface components {
              * @description Held tasks whose cancellation was requested.
              */
             cancel_task_ids: string[];
+        };
+        /**
+         * WorkerPoolCreateRequest
+         * @description Worker pool create request.
+         */
+        WorkerPoolCreateRequest: {
+            /**
+             * Name
+             * @description Worker pool name.
+             */
+            name: string;
+            /** @description Tasks this pool's workers claim. */
+            scope?: components["schemas"]["WorkerScope"];
+        };
+        /**
+         * WorkerPoolResponse
+         * @description Worker pool response.
+         */
+        WorkerPoolResponse: {
+            /**
+             * Created
+             * Format: date-time
+             * @description Creation time.
+             */
+            created: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description Worker pool id.
+             */
+            id: string;
+            /**
+             * Name
+             * @description Worker pool name.
+             */
+            name: string;
+            /**
+             * Owner Id
+             * Format: uuid
+             * @description Id of the owning account.
+             */
+            owner_id: string;
+            /** @description Tasks this pool's workers claim. */
+            scope: components["schemas"]["WorkerScope"];
+            /**
+             * Updated
+             * Format: date-time
+             * @description Last modification time.
+             */
+            updated: string;
+        };
+        /**
+         * WorkerPoolStatsResponse
+         * @description Worker pool stats response.
+         */
+        WorkerPoolStatsResponse: {
+            /**
+             * Capacity
+             * @description Summed concurrency of the live pool workers.
+             */
+            capacity: number;
+            /**
+             * In Flight Tasks
+             * @description Claimed or running tasks the pool's scope matches.
+             */
+            in_flight_tasks: number;
+            /**
+             * Live Workers
+             * @description Pool workers inside the liveness window.
+             */
+            live_workers: number;
+            /**
+             * Oldest Pending Seconds
+             * @description Age of the oldest matching pending task.
+             */
+            oldest_pending_seconds?: number | null;
+            /**
+             * Pending Tasks
+             * @description Pending tasks the pool's scope matches.
+             */
+            pending_tasks: number;
+        };
+        /**
+         * WorkerPoolUpdateRequest
+         * @description Worker pool update request.
+         */
+        WorkerPoolUpdateRequest: {
+            /**
+             * Name
+             * @description New worker pool name.
+             */
+            name?: string | null;
+            /** @description New claim scope. */
+            scope?: components["schemas"]["WorkerScope"] | null;
         };
         /**
          * WorkerRegistrationResponse
@@ -11866,6 +12123,11 @@ export interface components {
          * @description Worker response.
          */
         WorkerResponse: {
+            /**
+             * Concurrency
+             * @description Concurrent task capacity the worker reports.
+             */
+            concurrency: number;
             /**
              * Created
              * Format: date-time
@@ -11907,6 +12169,11 @@ export interface components {
              * @description Id of the owning account.
              */
             owner_id: string;
+            /**
+             * Pool Id
+             * @description Pool the worker joined.
+             */
+            pool_id?: string | null;
             /** @description Runtime the worker reports. */
             runtime: components["schemas"]["WorkerRuntime"];
             /** @description Tasks this worker is willing to claim. */
@@ -23391,6 +23658,365 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_worker_pools_api_v1_worker_pools_get: {
+        parameters: {
+            query?: {
+                /** @description Cursor from the previous page. */
+                cursor?: string | null;
+                /** @description Items per page. */
+                size?: number;
+                /** @description Sort field and direction, as field:asc or field:desc. */
+                sort?: string;
+                /** @description Filter expression, JSON-encoded in the query string. */
+                filter?: components["schemas"]["FilterCondition"] | components["schemas"]["AndFilter"] | components["schemas"]["OrFilter"] | components["schemas"]["NotFilter"] | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_WorkerPoolResponse_"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_worker_pool_api_v1_worker_pools_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkerPoolCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerPoolResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_worker_pool_api_v1_worker_pools__pool_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pool_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerPoolResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_worker_pool_api_v1_worker_pools__pool_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pool_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_worker_pool_api_v1_worker_pools__pool_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pool_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkerPoolUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerPoolResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_worker_pool_stats_api_v1_worker_pools__pool__stats_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pool: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerPoolStatsResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

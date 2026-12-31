@@ -30,10 +30,11 @@ from kitaru.server.domain.task import (
     DuplicateEvaluationTask,
     EvaluationTask,
     ImportTask,
+    QueueStats,
     Task,
     TaskNotFound,
 )
-from kitaru.server.domain.worker import get_effective_selectors
+from kitaru.server.domain.worker import get_effective_selectors, scope_covers
 from kitaru_test_support.common import (
     _evaluate_filter_expression,
     _paginate_fake,
@@ -256,6 +257,43 @@ class FakeJobRepository:
 
 class FakeTaskRepository:
     """In-memory task repository."""
+
+    def get_in_flight_worker_ids(self) -> set[uuid.UUID | None]:
+        return {
+            task.worker_id
+            for task in self._tasks.values()
+            if task.status in (TaskStatus.CLAIMED, TaskStatus.RUNNING)
+        }
+
+    async def get_queue_stats(self, scope: WorkerScope) -> QueueStats:
+        """Count pending and in-flight tasks matching a scope.
+
+        Args:
+            scope: Claim scope narrowing the queue.
+
+        Returns:
+            Queue stats matching the scope.
+        """
+        pending = [
+            task
+            for task in self._tasks.values()
+            if task.status is TaskStatus.PENDING and scope_covers(scope, task)
+        ]
+        in_flight = sum(
+            1
+            for task in self._tasks.values()
+            if task.status in (TaskStatus.CLAIMED, TaskStatus.RUNNING)
+            and scope_covers(scope, task)
+        )
+        oldest_pending_created = min(
+            (task.created for task in pending if task.created is not None),
+            default=None,
+        )
+        return QueueStats(
+            pending=len(pending),
+            in_flight=in_flight,
+            oldest_pending_created=oldest_pending_created,
+        )
 
     def __init__(self, sessions: FakeSessionRepository | None = None) -> None:
         """Initialize the repository.

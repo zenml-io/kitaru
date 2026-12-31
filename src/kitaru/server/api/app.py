@@ -85,6 +85,7 @@ from kitaru.server.adapters.rest.routers import (
     tasks,
     ui,
     users,
+    worker_pools,
     workers,
 )
 from kitaru.server.adapters.rest.routers.auth import TokenGrantError
@@ -608,6 +609,12 @@ def create_app(settings: APISettings) -> FastAPI:
         users.router,
         prefix="/api/v1/users",
         tags=["users"],
+        responses=_COMMON_ERROR_RESPONSES,
+    )
+    app.include_router(
+        worker_pools.router,
+        prefix="/api/v1/worker-pools",
+        tags=["worker-pools"],
         responses=_COMMON_ERROR_RESPONSES,
     )
     app.include_router(

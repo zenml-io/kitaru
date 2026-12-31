@@ -58,6 +58,7 @@ __all__ = [
     "InvalidTaskResult",
     "PackagePluginSpec",
     "PluginSpec",
+    "QueueStats",
     "ScriptPluginSpec",
     "Task",
     "TaskAccessDenied",
@@ -882,3 +883,11 @@ class TaskSpec(FrozenModel):
     unset_env: list[str] = Field(default_factory=list)
     hooks: list[TaskHook] = Field(default_factory=list)
     details: TaskDetails
+
+
+class QueueStats(FrozenModel):
+    """Queue stats."""
+
+    pending: int
+    in_flight: int
+    oldest_pending_created: datetime | None

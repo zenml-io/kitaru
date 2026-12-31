@@ -11,7 +11,7 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
 #  or implied. See the License for the specific language governing
 #  permissions and limitations under the License.
-"""Background stale-task and cancel-propagation sweep loop."""
+"""Background stale-task, cancel-propagation, and dead-worker sweep loop."""
 
 import asyncio
 import contextlib
@@ -32,6 +32,7 @@ from kitaru.server.adapters.rest.dependencies import (
     get_job_service,
     get_server_analytics,
     get_task_service,
+    get_worker_service,
 )
 from kitaru.server.api.config import APISettings
 from kitaru.server.application.services.job_service import JobService
@@ -142,6 +143,30 @@ async def _sweep_idempotency_keys(
             break
 
 
+async def _run_worker_unit(
+    database: DatabaseService,
+    settings: APISettings,
+    analytics: AnalyticsClient,
+    now: datetime,
+) -> None:
+    """Prune dead workers in their own transaction.
+
+    Args:
+        database: Database service the unit opens a session against.
+        settings: API settings for this process.
+        analytics: Analytics client for this process.
+        now: Current time.
+    """
+
+    async def body(session: AsyncSession) -> int:
+        tracker = get_server_analytics(session, analytics)
+        return await get_worker_service(session, settings, tracker).prune_dead_workers(
+            now
+        )
+
+    await _run_transaction(database, body, "dead worker prune")
+
+
 async def _read_candidates(
     database: DatabaseService,
     settings: APISettings,
@@ -187,8 +212,9 @@ async def sweep_once(
 ) -> None:
     """Propagate cancels, expire unclaimed jobs, and rescue stale tasks per item.
 
-    A candidate another replica already holds is skipped and picked up on a
-    later tick. A failing item logs and leaves the remaining items to run.
+    Each unit runs in its own transaction. A candidate another replica
+    already holds is skipped and picked up on a later tick. A failing unit
+    logs and leaves the remaining units to run.
 
     Args:
         database: Database service the sweep opens sessions against.
@@ -240,6 +266,7 @@ async def sweep_once(
             f"stale task {task_id}",
         )
     await _sweep_idempotency_keys(database, settings, now)
+    await _run_worker_unit(database, settings, analytics, now)
 
 
 async def _run_sweep_loop(

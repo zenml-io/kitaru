@@ -89,6 +89,9 @@ from kitaru.server.adapters.db.repositories.session_repository import (
 )
 from kitaru.server.adapters.db.repositories.tag_repository import SQLTagRepository
 from kitaru.server.adapters.db.repositories.task_repository import SQLTaskRepository
+from kitaru.server.adapters.db.repositories.worker_pool_repository import (
+    SQLWorkerPoolRepository,
+)
 from kitaru.server.adapters.db.repositories.worker_repository import (
     SQLWorkerRepository,
 )
@@ -149,6 +152,7 @@ from kitaru.server.application.services.session_node_service import (
 from kitaru.server.application.services.session_service import SessionService
 from kitaru.server.application.services.tag_service import TagService
 from kitaru.server.application.services.user_activity import UserActivityService
+from kitaru.server.application.services.worker_pool_service import WorkerPoolService
 from kitaru.server.application.services.worker_service import WorkerService
 from kitaru.server.database.service import DatabaseService
 from kitaru.server.domain.blob import BlobStorageBackend
@@ -694,6 +698,27 @@ def get_tag_service(
     return TagService(repository=SQLTagRepository(session))
 
 
+def get_worker_pool_service(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    settings: Annotated[APISettings, Depends(get_app_settings)],
+) -> WorkerPoolService:
+    """Bind the worker pool service to the request's SQL repositories.
+
+    Args:
+        session: Request-scoped database session.
+        settings: API settings for this process.
+
+    Returns:
+        Worker pool service bound to the SQL repositories.
+    """
+    return WorkerPoolService(
+        repository=SQLWorkerPoolRepository(session),
+        task_repository=SQLTaskRepository(session),
+        worker_repository=SQLWorkerRepository(session),
+        liveness_timeout_seconds=settings.WORKER_LIVENESS_TIMEOUT_SECONDS,
+    )
+
+
 def get_worker_service(
     session: Annotated[AsyncSession, Depends(get_session)],
     settings: Annotated[APISettings, Depends(get_app_settings)],
@@ -713,6 +738,9 @@ def get_worker_service(
         repository=SQLWorkerRepository(session),
         liveness_timeout_seconds=settings.WORKER_LIVENESS_TIMEOUT_SECONDS,
         analytics=analytics,
+        worker_pool_repository=SQLWorkerPoolRepository(session),
+        retention_seconds=settings.WORKER_RETENTION_SECONDS,
+        sweep_batch_limit=settings.TASK_SWEEP_BATCH_LIMIT,
     )
 
 

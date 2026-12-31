@@ -101,6 +101,7 @@ from kitaru_test_support.secrets_agents import (
 )
 from kitaru_test_support.session_nodes import FakeSessionNodeRepository
 from kitaru_test_support.sessions import FakeSessionRepository, FakeTagRepository
+from kitaru_test_support.worker_pools import FakeWorkerPoolRepository
 
 
 class FakeInsightRepository:
@@ -259,6 +260,7 @@ class TaskSubstrate(NamedTuple):
     plugins: FakePluginRepository
     secrets: FakeSecretRepository
     workers: FakeWorkerRepository
+    worker_pools: FakeWorkerPoolRepository
     tasks: FakeTaskRepository
     jobs: FakeJobRepository
     imports: FakeImportRepository
@@ -278,8 +280,8 @@ def _build_task_substrate() -> TaskSubstrate:
     blobs = FakeBlobRepository()
     plugins = FakePluginRepository(blob_repository=blobs)
     secrets = FakeSecretRepository()
-    workers = FakeWorkerRepository()
     tasks = FakeTaskRepository(sessions=sessions)
+    workers = FakeWorkerRepository(tasks)
     jobs = FakeJobRepository(tasks=tasks)
     tasks.jobs = jobs
     imports = FakeImportRepository()
@@ -293,6 +295,7 @@ def _build_task_substrate() -> TaskSubstrate:
         plugins=plugins,
         secrets=secrets,
         workers=workers,
+        worker_pools=FakeWorkerPoolRepository(workers),
         tasks=tasks,
         jobs=jobs,
         imports=imports,
@@ -316,6 +319,7 @@ class JobAndTaskServices(NamedTuple):
     blobs: FakeBlobRepository
     secrets: FakeSecretRepository
     workers: FakeWorkerRepository
+    worker_pools: FakeWorkerPoolRepository
     imports: FakeImportRepository
     connections: FakeConnectionRepository
 
@@ -358,6 +362,7 @@ def build_job_and_task_services(
     task_service = TaskService(
         repository=substrate.tasks,
         worker_repository=substrate.workers,
+        worker_pool_repository=substrate.worker_pools,
         session_repository=substrate.sessions,
         job_repository=substrate.jobs,
         replay_repository=replays,
@@ -403,6 +408,7 @@ def build_job_and_task_services(
         blobs=substrate.blobs,
         secrets=substrate.secrets,
         workers=substrate.workers,
+        worker_pools=substrate.worker_pools,
         imports=substrate.imports,
         connections=substrate.connections,
     )
@@ -520,6 +526,7 @@ def build_replay_services(policy: TaskPolicy | None = None) -> ReplayServices:
     task_service = TaskService(
         repository=tasks,
         worker_repository=workers,
+        worker_pool_repository=substrate.worker_pools,
         session_repository=sessions,
         job_repository=jobs,
         replay_repository=replays,

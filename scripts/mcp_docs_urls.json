@@ -55,6 +55,7 @@
   "adapters/importer-backed.md": "https://docs.zenml.io/kitaru/adapters/importer-backed",
   "adapters/custom.md": "https://docs.zenml.io/kitaru/adapters/custom",
   "deploy/workers.md": "https://docs.zenml.io/kitaru/running-in-production/workers",
+  "deploy/worker-autoscaling.md": "https://docs.zenml.io/kitaru/running-in-production/worker-autoscaling",
   "deploy/authentication.md": "https://docs.zenml.io/kitaru/running-in-production/authentication",
   "deploy/secrets.md": "https://docs.zenml.io/kitaru/running-in-production/secrets",
   "guides/push-workspace.md": "https://docs.zenml.io/kitaru/running-in-production/push-workspace",

@@ -42,6 +42,7 @@ class WorkerConfig(BaseSettings):
 
     id: uuid.UUID | None = None
     name: str | None = None
+    pool: str | None = None
     scope: WorkerScope = WorkerScope(claims=list(DEFAULT_WORKER_CLAIMS))
     concurrency: int = Field(default=DEFAULT_CONCURRENCY, ge=1)
     claim_batch_size: int | None = Field(default=None, ge=1)

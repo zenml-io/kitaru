@@ -301,14 +301,14 @@ def _get_import(import_id: uuid.UUID | None = None) -> ImportResponse:
 
 
 def _get_worker() -> WorkerResponse:
-    now = datetime.now(UTC)
     return WorkerResponse(
         id=uuid.uuid4(),
         owner_id=uuid.uuid4(),
         name="worker-a",
         scope=WorkerScope(claims=[WorkerClaim(kind=TaskKind.AGENT)]),
         runtime=WorkerRuntime(platform="docker", hostname="worker-a.local"),
-        last_seen_at=now,
+        concurrency=1,
+        last_seen_at=(now := datetime.now(UTC)),
         live=True,
         metadata={"region": "eu"},
         created=now,

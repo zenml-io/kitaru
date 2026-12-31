@@ -35,7 +35,7 @@ from kitaru.server.domain.cohort_version import (
     CohortVersionInUse,
     CohortVersionNotFound,
 )
-from kitaru.server.domain.worker import Worker, WorkerNotFound
+from kitaru.server.domain.worker import LiveWorkerStats, Worker, WorkerNotFound
 from kitaru.server.filtering import FilterCondition
 from kitaru_test_support.common import (
     UNSCOPED_WORKER_SCOPE,
@@ -48,6 +48,7 @@ from kitaru_test_support.sessions import FakeSessionRepository, FakeTagRepositor
 # Named only in string annotations; a runtime import could be circular.
 if TYPE_CHECKING:
     from kitaru_test_support.evaluations import FakeExperimentRunRepository
+    from kitaru_test_support.jobs_tasks import FakeTaskRepository
 
 
 class FakeCohortRepository:
@@ -568,9 +569,38 @@ async def create_cohort_version(
 class FakeWorkerRepository:
     """In-memory worker repository."""
 
-    def __init__(self) -> None:
+    def __init__(self, tasks: "FakeTaskRepository | None" = None) -> None:
         """Initialize the repository."""
         self._workers: dict[uuid.UUID, Worker] = {}
+        self._tasks = tasks
+
+    def has_pool_members(self, pool_id: uuid.UUID) -> bool:
+        return any(worker.pool_id == pool_id for worker in self._workers.values())
+
+    async def count_live_by_pool(
+        self, pool_id: uuid.UUID, cutoff: datetime
+    ) -> LiveWorkerStats:
+        live = [
+            worker
+            for worker in self._workers.values()
+            if worker.pool_id == pool_id and worker.last_seen_at >= cutoff
+        ]
+        return LiveWorkerStats(
+            count=len(live), capacity=sum(worker.concurrency for worker in live)
+        )
+
+    async def delete_stale(self, cutoff: datetime, limit: int) -> int:
+        referenced = (
+            self._tasks.get_in_flight_worker_ids() if self._tasks is not None else set()
+        )
+        stale = sorted(
+            worker.id
+            for worker in self._workers.values()
+            if worker.last_seen_at < cutoff and worker.id not in referenced
+        )[:limit]
+        for worker_id in stale:
+            del self._workers[worker_id]
+        return len(stale)
 
     async def register(self, worker: Worker) -> Worker:
         """Persist a new worker.
@@ -687,6 +717,9 @@ async def create_worker(
     runtime: WorkerRuntime | None = None,
     metadata: dict[str, str] | None = None,
     last_seen_at: datetime | None = None,
+    *,
+    pool_id: uuid.UUID | None = None,
+    concurrency: int = 1,
 ) -> Worker:
     """Store a worker in the fake repository.
 
@@ -698,6 +731,8 @@ async def create_worker(
         runtime: Runtime the worker reports.
         metadata: Arbitrary metadata.
         last_seen_at: Time of the worker's last heartbeat.
+        pool_id: Pool the worker joined.
+        concurrency: Concurrent task capacity the worker reports.
 
     Returns:
         Stored worker.
@@ -706,6 +741,8 @@ async def create_worker(
         Worker(
             owner_id=owner_id,
             name=name,
+            pool_id=pool_id,
+            concurrency=concurrency,
             scope=scope if scope is not None else UNSCOPED_WORKER_SCOPE,
             runtime=runtime if runtime is not None else WorkerRuntime(platform="bare"),
             metadata=metadata if metadata is not None else {},

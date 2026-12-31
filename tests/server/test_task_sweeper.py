@@ -29,6 +29,7 @@ from kitaru.server.api import task_sweeper
 from kitaru.server.api.config import APISettings
 from kitaru.server.application.services.job_service import JobService
 from kitaru.server.application.services.task_service import TaskService
+from kitaru.server.application.services.worker_service import WorkerService
 from kitaru.server.database.service import DatabaseService
 from kitaru_test_support import (
     FakeIdempotencyKeyRepository,
@@ -97,6 +98,11 @@ def _stub_sweeper_wiring(
     )
     monkeypatch.setattr(
         task_sweeper, "get_job_service", lambda *args: services.job_service
+    )
+    monkeypatch.setattr(
+        task_sweeper,
+        "get_worker_service",
+        lambda *args: WorkerService(services.workers, 60),
     )
     monkeypatch.setattr(
         task_sweeper,
@@ -191,8 +197,8 @@ async def test_sweep_once_continues_after_a_failing_item(
     )
 
     assert swept == [first, second]
-    assert [session.rollbacks for session in database.sessions] == [1, 0, 0]
-    assert [session.commits for session in database.sessions] == [0, 1, 1]
+    assert [session.rollbacks for session in database.sessions] == [1, 0, 0, 0]
+    assert [session.commits for session in database.sessions] == [0, 1, 1, 1]
 
 
 async def test_sweep_once_skips_a_job_whose_task_rows_are_held(
@@ -225,8 +231,8 @@ async def test_sweep_once_skips_a_job_whose_task_rows_are_held(
     )
 
     assert propagated == [held, free]
-    assert [session.rollbacks for session in database.sessions] == [1, 0, 0]
-    assert [session.commits for session in database.sessions] == [0, 1, 1]
+    assert [session.rollbacks for session in database.sessions] == [1, 0, 0, 0]
+    assert [session.commits for session in database.sessions] == [0, 1, 1, 1]
 
 
 async def test_start_task_sweeper_returns_none_when_interval_is_zero() -> None:

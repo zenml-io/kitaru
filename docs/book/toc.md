@@ -73,6 +73,7 @@
 ## Running in production
 
 - [Workers in production](deploy/workers.md)
+- [Worker autoscaling](deploy/worker-autoscaling.md)
 - [Authentication & API keys](deploy/authentication.md)
 - [Secrets](deploy/secrets.md)
 - [Move a workspace to another server](guides/push-workspace.md)

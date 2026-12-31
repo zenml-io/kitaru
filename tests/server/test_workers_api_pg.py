@@ -134,3 +134,35 @@ async def test_delete_persists_across_requests(client: httpx.AsyncClient) -> Non
 
     response = await client.get(f"/api/v1/workers/{created['id']}")
     assert response.status_code == 404
+
+
+async def test_register_with_pool_persists_across_requests(
+    client: httpx.AsyncClient,
+) -> None:
+    """Persist a pool-joined registration, resolving the pool's id."""
+    pool = (
+        await client.post(
+            "/api/v1/worker-pools",
+            json={"name": "pool-1", "scope": {"claims": [{"kind": "agent"}]}},
+        )
+    ).json()
+
+    registrations = []
+    for concurrency in (2, 4):
+        response = await client.post(
+            "/api/v1/workers",
+            json={
+                "name": "worker-1",
+                "runtime": RUNTIME,
+                "pool": "pool-1",
+                "concurrency": concurrency,
+            },
+        )
+        assert response.status_code == 200
+        registrations.append(response.json()["worker"]["id"])
+    assert registrations[0] != registrations[1]
+    for worker_id, concurrency in zip(registrations, (2, 4), strict=True):
+        response = await client.get(f"/api/v1/workers/{worker_id}")
+        assert response.status_code == 200
+        assert response.json()["pool_id"] == pool["id"]
+        assert response.json()["concurrency"] == concurrency

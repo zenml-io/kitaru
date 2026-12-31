@@ -2149,6 +2149,10 @@
         "WorkerResponse": {
           "description": "Worker response.",
           "properties": {
+            "concurrency": {
+              "description": "Concurrent task capacity the worker reports.",
+              "type": "integer"
+            },
             "created": {
               "description": "Creation time.",
               "format": "date-time",
@@ -2184,6 +2188,19 @@
               "format": "uuid",
               "type": "string"
             },
+            "pool_id": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Pool the worker joined."
+            },
             "runtime": {
               "$ref": "#/$defs/WorkerRuntime",
               "description": "Runtime the worker reports."
@@ -2206,6 +2223,7 @@
             "name",
             "scope",
             "runtime",
+            "concurrency",
             "last_seen_at",
             "live",
             "metadata"

@@ -67,6 +67,7 @@ from kitaru.client.resources.sessions import SessionsResource
 from kitaru.client.resources.tags import TagsResource
 from kitaru.client.resources.tasks import TasksResource
 from kitaru.client.resources.users import UsersResource
+from kitaru.client.resources.worker_pools import WorkerPoolsResource
 from kitaru.client.resources.workers import WorkersResource
 from kitaru.headers import CLIENT_HEADER, SKILL_HEADER, format_client_header
 from kitaru.transport import IDEMPOTENCY_KEY_HEADER, build_async_client
@@ -215,6 +216,7 @@ class KitaruAPIClient:
         self.sessions = SessionsResource(self)
         self.tags = TagsResource(self)
         self.tasks = TasksResource(self)
+        self.worker_pools = WorkerPoolsResource(self)
         self.users = UsersResource(self)
         self.workers = WorkersResource(self)
 

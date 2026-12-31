@@ -25,6 +25,9 @@ from kitaru.api_models.v1.worker import (
     WorkerRuntime,
     WorkerScope,
 )
+from kitaru.server.application.interfaces.worker_pool_repository import (
+    WorkerPoolRepository,
+)
 from kitaru.server.application.interfaces.worker_repository import WorkerRepository
 from kitaru.server.application.models.auth import AuthContext, WorkerPrincipal
 from kitaru.server.application.models.worker import WorkerFilter
@@ -35,9 +38,10 @@ from kitaru.server.application.services.plugin_resolution import (
     PLUGIN_NAMESPACE_LABEL,
 )
 from kitaru.server.application.services.server_analytics import ServerAnalytics
+from kitaru.server.domain.base import ValidationError
 from kitaru.server.domain.names import RESERVED_NAMESPACE
 from kitaru.server.domain.task import Task
-from kitaru.server.domain.worker import Worker, WorkerAccessDenied
+from kitaru.server.domain.worker import Worker, WorkerAccessDenied, scope_covers
 
 
 def get_ephemeral_scope(
@@ -81,17 +85,28 @@ class WorkerService:
         repository: WorkerRepository,
         liveness_timeout_seconds: int,
         analytics: ServerAnalytics | None = None,
+        *,
+        worker_pool_repository: WorkerPoolRepository | None = None,
+        retention_seconds: int = 86400,
+        sweep_batch_limit: int = 100,
     ) -> None:
         """Initialize the service.
 
         Args:
             repository: Worker repository.
+            worker_pool_repository: Worker pool repository.
+            retention_seconds: Retention window in seconds before a dead
+                worker is pruned.
+            sweep_batch_limit: Maximum workers pruned per sweep tick.
             liveness_timeout_seconds: Liveness window in seconds.
             analytics: Analytics tracker, None skips tracking.
         """
         self._repository = repository
         self._liveness_timeout_seconds = liveness_timeout_seconds
         self._analytics = analytics
+        self._worker_pools = worker_pool_repository
+        self._retention_seconds = retention_seconds
+        self._sweep_batch_limit = sweep_batch_limit
 
     def _get_live_cutoff(self) -> datetime:
         """Compute the earliest last heartbeat of a live worker.
@@ -104,10 +119,13 @@ class WorkerService:
     async def register_worker(
         self,
         name: str,
-        scope: WorkerScope,
+        scope: WorkerScope | None,
         runtime: WorkerRuntime,
         metadata: dict[str, str],
         actor: AuthContext,
+        *,
+        concurrency: int = 1,
+        pool: str | None = None,
     ) -> Worker:
         """Register a worker.
 
@@ -115,17 +133,32 @@ class WorkerService:
             name: Worker name.
             scope: Claim scope the worker reports.
             runtime: Runtime the worker reports.
+            concurrency: Concurrent task capacity the worker reports.
             metadata: Arbitrary metadata.
+            pool: Pool the worker joins by name, None for an ad-hoc scope.
             actor: Caller context.
+
+        Raises:
+            WorkerPoolNotFound: No worker pool has this name.
+            ValidationError: The worker does not have a claim scope.
 
         Returns:
             Stored worker.
         """
+        pool_id = None
+        if pool is not None and self._worker_pools is not None:
+            worker_pool = await self._worker_pools.get_by_name(pool)
+            pool_id = worker_pool.id
+            scope = worker_pool.scope
+        if scope is None:
+            raise ValidationError("A worker requires a claim scope or pool")
         worker = Worker(
             owner_id=actor.account.id,
             name=name,
+            pool_id=pool_id,
             scope=scope,
             runtime=runtime,
+            concurrency=concurrency,
             metadata=metadata,
             last_seen_at=datetime.now(UTC),
         )
@@ -149,7 +182,20 @@ class WorkerService:
             window.
         """
         workers = await self._repository.list_live(self._get_live_cutoff())
-        return all(any(worker.covers(task) for worker in workers) for task in tasks)
+        worker_scopes = []
+        pools: dict[uuid.UUID, WorkerScope] = {}
+        for worker in workers:
+            if worker.pool_id is None or self._worker_pools is None:
+                worker_scopes.append(worker.scope)
+                continue
+            if worker.pool_id not in pools:
+                pools[worker.pool_id] = (
+                    await self._worker_pools.get(worker.pool_id)
+                ).scope
+            worker_scopes.append(pools[worker.pool_id])
+        return all(
+            any(scope_covers(scope, task) for scope in worker_scopes) for task in tasks
+        )
 
     async def register_ephemeral_worker(
         self,
@@ -250,3 +296,15 @@ class WorkerService:
         """
         _ = actor
         await self._repository.delete(worker_id)
+
+    async def prune_dead_workers(self, now: datetime) -> int:
+        """Delete workers past the retention window with no in-flight task.
+
+        Args:
+            now: Current time.
+
+        Returns:
+            Number of deleted workers.
+        """
+        cutoff = now - timedelta(seconds=self._retention_seconds)
+        return await self._repository.delete_stale(cutoff, self._sweep_batch_limit)

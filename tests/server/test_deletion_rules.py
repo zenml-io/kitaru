@@ -34,6 +34,8 @@ EXPECTED_ONDELETE: dict[tuple[str, str], str | None] = {
     ("replay_config", "owner_id"): None,
     ("tag", "owner_id"): None,
     ("worker", "owner_id"): None,
+    ("worker", "pool_id"): None,
+    ("worker_pool", "owner_id"): None,
     ("agent_version", "agent_id"): "CASCADE",
     ("agent_version", "owner_id"): None,
     ("cohort", "agent_id"): "CASCADE",

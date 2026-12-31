@@ -43,6 +43,8 @@ from kitaru_test_support import (
 )
 
 RUNTIME = WorkerRuntime(platform="bare")
+RETENTION_SECONDS = 86400
+SWEEP_BATCH_LIMIT = 100
 
 
 class _CountingWorkerRepository(FakeWorkerRepository):

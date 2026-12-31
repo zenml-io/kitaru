@@ -104,7 +104,7 @@ async def register_worker(
 
     Every registration creates a new worker, names are labels and need not
     be unique. Clients observe HTTP 200 on success, 426 from an SDK that
-    renews by re-registering, and 422 on invalid input.
+    renews by re-registering, 404 for an unknown pool, and 422 on invalid input.
 
     Args:
         body: Worker create request.
@@ -122,7 +122,9 @@ async def register_worker(
         name=body.name,
         scope=body.scope,
         runtime=body.runtime,
+        concurrency=body.concurrency,
         metadata=body.metadata,
+        pool=body.pool,
         actor=actor,
     )
     issued = auth_service.issue_worker_token(

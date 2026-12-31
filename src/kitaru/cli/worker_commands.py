@@ -20,9 +20,11 @@ from typing import Annotated
 from cyclopts import Parameter
 
 from kitaru.api_models.v1.job import JobKind, JobStatus
+from kitaru.api_models.v1.task import TaskKind
 from kitaru.cli import invocation_context, jobs, workers
 from kitaru.cli.command_registry import (
     ASSET_READ_ERRORS,
+    ASSET_WRITE_ERRORS,
     COLLECTION_READ_ERRORS,
     LIST_PARAMETERS,
     UUID_READ_ERRORS,
@@ -30,6 +32,7 @@ from kitaru.cli.command_registry import (
     job_app,
     register_command,
     worker_app,
+    worker_pool_app,
 )
 from kitaru.cli.invocation_context import get_invocation
 from kitaru.cli.output import CommandResult
@@ -37,6 +40,7 @@ from kitaru.cli.schema import ParameterSpec
 
 _WORKER_START_PARAMETERS = (
     ParameterSpec("--name", "string", "option", False, "Ephemeral worker name."),
+    ParameterSpec("--pool", "string", "option", False, "Worker pool to join by name."),
     ParameterSpec(
         "--claim",
         "agent|evaluator|importer|analyzer|agent=UUID[]",
@@ -126,6 +130,7 @@ _WORKER_START_PARAMETERS = (
 async def worker_start(
     *,
     name: str | None = None,
+    pool: str | None = None,
     claims: Annotated[
         list[str] | None,
         Parameter(
@@ -169,6 +174,7 @@ async def worker_start(
         target,
         log_level=log_level,
         name=name,
+        pool=pool,
         claims=claims,
         selectors=selectors,
         job_id=job_id,
@@ -248,6 +254,186 @@ _JOB_ERRORS = (
     "network_error",
     "internal_error",
 )
+
+
+@register_command(
+    worker_pool_app,
+    build_spec(
+        ("worker", "pool", "create"),
+        "Create a worker pool.",
+        parameters=(
+            ParameterSpec("--name", "string", "option", True, "Worker pool name."),
+            ParameterSpec(
+                "--kinds",
+                "agent|evaluator|importer[]",
+                "option",
+                False,
+                "Task kinds this pool's workers claim.",
+            ),
+            ParameterSpec(
+                "--selector",
+                "KEY=VALUE[,VALUE][]|JSON[]",
+                "option",
+                False,
+                "Task label selectors, combined by conjunction.",
+            ),
+        ),
+        read_only=False,
+        side_effects=("creates_remote_state",),
+        idempotency="non_idempotent_remote_create",
+        errors=ASSET_WRITE_ERRORS,
+    ),
+)
+async def worker_pool_create(
+    *,
+    name: str,
+    kinds: list[TaskKind] | None = None,
+    selectors: Annotated[
+        list[str] | None,
+        Parameter(name="--selector", help="KEY=VALUE[,VALUE] or selector JSON."),
+    ] = None,
+) -> CommandResult:
+    """Create a worker pool."""
+    async with invocation_context.open_asset_client() as client:
+        return await workers.create_worker_pool(
+            client, name=name, kinds=kinds, selectors=selectors
+        )
+
+
+@register_command(
+    worker_pool_app,
+    build_spec(
+        ("worker", "pool", "list"),
+        "List worker pools.",
+        parameters=LIST_PARAMETERS,
+        errors=ASSET_READ_ERRORS,
+    ),
+)
+async def worker_pool_list(
+    *,
+    size: int = 20,
+    cursor: str | None = None,
+    sort: str = "created:desc",
+    filter: str | None = None,
+) -> CommandResult:
+    """List one server page of worker pools."""
+    async with invocation_context.open_asset_client() as client:
+        return await workers.list_worker_pools(
+            client, size=size, cursor=cursor, sort=sort, filter=filter
+        )
+
+
+@register_command(
+    worker_pool_app,
+    build_spec(
+        ("worker", "pool", "get"),
+        "Get a worker pool by exact UUID or case-sensitive name.",
+        parameters=(
+            ParameterSpec(
+                "POOL", "reference", "argument", True, "Worker pool UUID or name."
+            ),
+        ),
+        errors=ASSET_READ_ERRORS,
+    ),
+)
+async def worker_pool_get(pool: str, /) -> CommandResult:
+    """Get one exact worker pool."""
+    async with invocation_context.open_asset_client() as client:
+        return await workers.get_worker_pool(client, pool)
+
+
+@register_command(
+    worker_pool_app,
+    build_spec(
+        ("worker", "pool", "stats"),
+        "Get a worker pool's queue depth and live worker count.",
+        parameters=(
+            ParameterSpec(
+                "POOL", "reference", "argument", True, "Worker pool UUID or name."
+            ),
+        ),
+        errors=ASSET_READ_ERRORS,
+    ),
+)
+async def worker_pool_stats(pool: str, /) -> CommandResult:
+    """Get one worker pool's queue depth and live worker count."""
+    async with invocation_context.open_asset_client() as client:
+        return await workers.get_worker_pool_stats(client, pool)
+
+
+@register_command(
+    worker_pool_app,
+    build_spec(
+        ("worker", "pool", "update"),
+        "Update selected fields on an exact worker pool.",
+        parameters=(
+            ParameterSpec(
+                "POOL", "reference", "argument", True, "Worker pool UUID or name."
+            ),
+            ParameterSpec("--name", "string", "option", False, "New worker pool name."),
+            ParameterSpec(
+                "--kinds",
+                "agent|evaluator|importer[]",
+                "option",
+                False,
+                "New task kinds this pool's workers claim. Replaces the scope.",
+            ),
+            ParameterSpec(
+                "--selector",
+                "KEY=VALUE[,VALUE][]|JSON[]",
+                "option",
+                False,
+                "New task label selectors, combined by conjunction. Replaces the "
+                "scope.",
+            ),
+        ),
+        read_only=False,
+        side_effects=("mutates_remote_state",),
+        idempotency="idempotent replacement",
+        errors=ASSET_WRITE_ERRORS,
+    ),
+)
+async def worker_pool_update(
+    pool: str,
+    /,
+    *,
+    name: str | None = None,
+    kinds: list[TaskKind] | None = None,
+    selectors: Annotated[
+        list[str] | None,
+        Parameter(name="--selector", help="KEY=VALUE[,VALUE] or selector JSON."),
+    ] = None,
+) -> CommandResult:
+    """Update selected fields on one exact worker pool."""
+    async with invocation_context.open_asset_client() as client:
+        return await workers.update_worker_pool(
+            client, pool, name=name, kinds=kinds, selectors=selectors
+        )
+
+
+@register_command(
+    worker_pool_app,
+    build_spec(
+        ("worker", "pool", "delete"),
+        "Delete a worker pool.",
+        parameters=(
+            ParameterSpec(
+                "POOL", "reference", "argument", True, "Worker pool UUID or name."
+            ),
+            ParameterSpec(
+                "--force", "boolean", "option", False, "Confirm remote deletion."
+            ),
+        ),
+        read_only=False,
+        side_effects=("mutates_remote_state", "deletes_remote_state"),
+        idempotency="not_found after first removal",
+        errors=ASSET_WRITE_ERRORS,
+    ),
+)
+async def worker_pool_delete(pool: str, /, *, force: bool = False) -> CommandResult:
+    """Delete one exact worker pool."""
+    async with invocation_context.open_asset_client() as client:
+        return await workers.delete_worker_pool(client, pool, force=force)
 
 
 @register_command(

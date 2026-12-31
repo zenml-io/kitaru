@@ -124,6 +124,7 @@ PUBLIC_API: dict[str, ModuleSpec] = {
                 "ExperimentRunsResource",
                 "InvestigationsResource",
                 "InsightsResource",
+                "WorkerPoolsResource",
                 "iterate_pages",
             }
         ),

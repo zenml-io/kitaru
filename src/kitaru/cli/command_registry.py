@@ -149,6 +149,11 @@ worker_app = App(
     help=GROUP_DESCRIPTIONS["worker"],
     default_parameter=Parameter(negative=False),
 )
+worker_pool_app = App(
+    name="pool",
+    help="Manage worker pools.",
+    default_parameter=Parameter(negative=False),
+)
 job_app = App(
     name="job",
     help=GROUP_DESCRIPTIONS["job"],
@@ -191,6 +196,7 @@ app.command(evaluator_app, name="evaluator")
 app.command(session_app, name="session")
 app.command(evaluation_app, name="evaluation")
 app.command(worker_app, name="worker")
+worker_app.command(worker_pool_app, name="pool")
 app.command(job_app, name="job")
 app.command(replay_app, name="replay")
 app.command(local_app, name="local")
