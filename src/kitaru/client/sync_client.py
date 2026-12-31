@@ -366,7 +366,8 @@ class KitaruSyncClient:
             timeout: Seconds to wait before giving up.
 
         Raises:
-            ValueError: An agent version reference is blank or malformed.
+            ValueError: An agent version reference is blank or malformed, or
+                the wait timeout is NaN.
             APIError: The request failed, including 404 for a missing session
                 or agent version.
             TimeoutError: The replay did not finish within the timeout.
@@ -411,11 +412,14 @@ class KitaruSyncClient:
 
         Args:
             replay_id: Id of the replay.
-            timeout: Seconds to wait before giving up.
+            timeout: Seconds to wait before the final status check. Zero
+                checks the status once.
             poll_interval: Fixed seconds between checks. By default, the delay
                 doubles from 0.25 seconds up to 2 seconds.
 
         Raises:
+            ValueError: The timeout is NaN or the poll interval is negative
+                or nonfinite.
             APIError: The request failed.
             TimeoutError: The replay did not finish within the timeout.
 
@@ -479,7 +483,8 @@ class KitaruSyncClient:
             timeout: Seconds to wait before giving up.
 
         Raises:
-            ValueError: A reference is blank or malformed.
+            ValueError: A reference is blank or malformed, or the wait
+                timeout is NaN.
             APIError: The request failed, including 404 for a missing
                 experiment, cohort version, or agent version.
             TimeoutError: The run did not finish within the timeout.
@@ -522,11 +527,14 @@ class KitaruSyncClient:
 
         Args:
             run_id: Id of the experiment run.
-            timeout: Seconds to wait before giving up.
+            timeout: Seconds to wait before the final status check. Zero
+                checks the status once.
             poll_interval: Fixed seconds between checks. By default, the delay
                 doubles from 0.25 seconds up to 2 seconds.
 
         Raises:
+            ValueError: The timeout is NaN or the poll interval is negative
+                or nonfinite.
             APIError: The request failed.
             TimeoutError: The run did not finish within the timeout.
 

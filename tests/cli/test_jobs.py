@@ -378,6 +378,29 @@ async def test_watch_timeout_bounds_an_in_flight_poll() -> None:
     assert error.value.details["last_status"] is None
 
 
+@pytest.mark.parametrize("source", ["load", "sleep"])
+async def test_poll_propagates_timeout_before_local_deadline(source: str) -> None:
+    job = _job(uuid.uuid4(), JobStatus.RUNNING)
+
+    async def get(_: uuid.UUID) -> JobResponse:
+        if source == "load":
+            raise TimeoutError("load")
+        return job
+
+    async def sleep(_: float) -> None:
+        raise TimeoutError("sleep")
+
+    with pytest.raises(TimeoutError, match=source):
+        await jobs.poll_job(
+            SimpleNamespace(jobs=SimpleNamespace(get=get)),
+            job.id,
+            interval=1,
+            timeout=30,
+            sleep=sleep,
+            initial_job=job,
+        )
+
+
 async def test_cancel_calls_endpoint_once_and_does_not_wait() -> None:
     """Cancellation reports a request rather than claiming terminal settlement."""
     job_id = uuid.uuid4()

@@ -831,30 +831,77 @@ async def test_wait_ramps_only_omitted_intervals(
     assert [call.args[0] for call in sleep.await_args_list] == expected
 
 
-async def test_replay_timeout_does_not_poll_again_after_deadline() -> None:
+async def test_replay_wait_returns_result_finished_during_last_sleep() -> None:
     api, client = _mock_client()
     pending = _replay_response()
     completed = pending.model_copy(update={"status": ReplayStatus.COMPLETED})
     api.replays.get = AsyncMock(side_effect=[pending, completed])
-    with pytest.raises(TimeoutError, match=str(pending.id)):
-        await client.wait_for_replay(pending.id, timeout=0.01, poll_interval=0.05)
-    api.replays.get.assert_awaited_once_with(pending.id)
+
+    result = await client.wait_for_replay(pending.id, timeout=0.01, poll_interval=0.05)
+
+    assert result is completed
+    assert api.replays.get.await_count == 2
 
 
-async def test_replay_timeout_includes_the_in_flight_status_request() -> None:
+@pytest.mark.parametrize("status", [ReplayStatus.PENDING, ReplayStatus.COMPLETED])
+async def test_zero_timeout_checks_replay_status_once(status: ReplayStatus) -> None:
     api, client = _mock_client()
-    replay_id = uuid.uuid4()
-    finished = False
+    replay = _replay_response(status=status)
 
-    async def get(_: uuid.UUID) -> None:
-        nonlocal finished
-        try:
-            await asyncio.Event().wait()
-        finally:
-            finished = True
+    async def get(_: uuid.UUID) -> ReplayResponse:
+        await asyncio.sleep(0)
+        return replay
 
     api.replays.get = AsyncMock(side_effect=get)
-    async with asyncio.timeout(1):
-        with pytest.raises(TimeoutError, match=str(replay_id)):
-            await client.wait_for_replay(replay_id, timeout=0.01)
-    assert finished
+    if status is ReplayStatus.COMPLETED:
+        assert await client.wait_for_replay(replay.id, timeout=0) is replay
+    else:
+        with pytest.raises(TimeoutError, match=str(replay.id)):
+            await client.wait_for_replay(replay.id, timeout=0)
+    api.replays.get.assert_awaited_once_with(replay.id)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("poll_interval", -1),
+        ("poll_interval", float("nan")),
+        ("poll_interval", float("inf")),
+        ("timeout", float("nan")),
+    ],
+)
+async def test_wait_rejects_invalid_timing_before_loading(
+    name: str, value: float
+) -> None:
+    api, client = _mock_client()
+    run = _experiment_run_response(status=ExperimentRunStatus.COMPLETED)
+    api.experiment_runs.get = AsyncMock(return_value=run)
+
+    with pytest.raises(ValueError, match=name):
+        await client.wait_for_experiment_run(run.id, **{name: value})
+    api.experiment_runs.get.assert_not_awaited()
+
+
+async def test_replay_rejects_nan_timeout_before_creation() -> None:
+    api, client = _mock_client()
+    api.replays.create = AsyncMock(side_effect=AssertionError("unexpected create"))
+
+    with pytest.raises(ValueError, match="timeout"):
+        await client.replay(
+            uuid.uuid4(), [EvaluatorConfig(evaluator="accuracy")], timeout=float("nan")
+        )
+    api.replays.create.assert_not_awaited()
+
+
+async def test_experiment_rejects_nan_timeout_before_start() -> None:
+    api, client = _mock_client()
+    api.experiments.resolve = AsyncMock(return_value=_experiment_response())
+    api.experiments.start_run = AsyncMock(
+        side_effect=AssertionError("unexpected start")
+    )
+
+    with pytest.raises(ValueError, match="timeout"):
+        await client.run_experiment(
+            "regression", uuid.uuid4(), uuid.uuid4(), timeout=float("nan")
+        )
+    api.experiments.start_run.assert_not_awaited()

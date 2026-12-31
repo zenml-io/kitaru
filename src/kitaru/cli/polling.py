@@ -47,7 +47,7 @@ async def poll_until_terminal(
         else initial.model_dump(mode="json", exclude={"updated"})
     )
     latest: dict[str, Any] | None = None
-    reported = False
+    reported: dict[str, Any] | None = None
     was_pending = False
     next_check = clock() + _STALL_SECONDS
     delays = iter_poll_intervals(interval)
@@ -61,11 +61,12 @@ async def poll_until_terminal(
         return remaining
 
     while True:
+        timer = asyncio.timeout(remaining_time())
         try:
-            async with asyncio.timeout(remaining_time()):
+            async with timer:
                 resource = await load(resource_id)
         except TimeoutError as error:
-            if deadline is None:
+            if not timer.expired():
                 raise
             raise timeout_error(resource_id, previous, latest) from error
 
@@ -109,18 +110,21 @@ async def poll_until_terminal(
                 else None,
                 "warnings": warnings,
             }
-            if current != latest and (warnings or reported):
+            if current != reported and (warnings or reported is not None):
                 emit_event("diagnostics", {**selector, **current})
-                reported = True
-            latest = current
+                reported = current
+            # A failed refresh cannot tell us whether the worker issue cleared.
+            if diagnostics is not None or latest is None:
+                latest = current
             next_check = clock() + _STALL_SECONDS
         was_pending = pending
 
         remaining = remaining_time()
+        timer = asyncio.timeout(remaining)
         try:
-            async with asyncio.timeout(remaining):
+            async with timer:
                 await sleep(delay if remaining is None else min(delay, remaining))
         except TimeoutError as error:
-            if deadline is None:
+            if not timer.expired():
                 raise
             raise timeout_error(resource_id, previous, latest) from error
