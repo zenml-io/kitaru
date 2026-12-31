@@ -83,6 +83,7 @@ _FIRST_PARTY_KITARU_PACKAGES = frozenset(
         "kitaru-claude-agent-sdk",
         "kitaru-elevenlabs-importer",
         "kitaru-evaluator",
+        "kitaru-harbor-exporter",
         "kitaru-jsonl-importer",
         "kitaru-langfuse-importer",
         "kitaru-langgraph",
@@ -95,6 +96,7 @@ _FIRST_PARTY_KITARU_PACKAGES = frozenset(
         "kitaru-post-import-insights",
         "kitaru-pydantic-ai",
         "kitaru-typesafe-evaluator",
+        "kitaru-verifiers-exporter",
     }
 )
 

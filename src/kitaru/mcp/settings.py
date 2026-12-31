@@ -51,6 +51,7 @@ class MCPSettings(BaseModel):
     # viewers folder, and no answer names it.
     custom_viewers: bool = True
     debug: bool = False
+    workspace_roots: tuple[Path, ...] = ()
     # Turn on for a server that runs as several copies behind one address: a
     # follow-up call can reach another copy, so no state is kept in memory
     # between calls. The failure matrix then returns no snapshot_id and each
@@ -73,6 +74,20 @@ class MCPSettings(BaseModel):
         if value is not None and not value.strip():
             raise ValueError("explicit server target must not be blank")
         return value
+
+    @field_validator("workspace_roots")
+    @classmethod
+    def _validate_workspace_roots(cls, value: tuple[Path, ...]) -> tuple[Path, ...]:
+        roots: list[Path] = []
+        for path in value:
+            if not path.is_absolute():
+                raise ValueError("workspace roots must be absolute")
+            resolved = path.resolve(strict=True)
+            if not resolved.is_dir():
+                raise ValueError("workspace roots must be existing directories")
+            if resolved not in roots:
+                roots.append(resolved)
+        return tuple(roots)
 
     @field_validator("previous_label_keys", mode="before")
     @classmethod
@@ -130,6 +145,11 @@ class MCPSettings(BaseModel):
                 values[field] = value
         if "server_url" not in values and env.get("KITARU_API_URL") is not None:
             values["server_url"] = env["KITARU_API_URL"]
+        workspace_roots = env.get("KITARU_MCP_WORKSPACE_ROOTS")
+        if workspace_roots is not None:
+            values["workspace_roots"] = tuple(
+                Path(value) for value in workspace_roots.split(os.pathsep) if value
+            )
         values.update(
             {key: value for key, value in overrides.items() if value is not None}
         )

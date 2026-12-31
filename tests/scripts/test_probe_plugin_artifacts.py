@@ -41,7 +41,7 @@ async def test_probe_checks_both_analyzers_for_one_distribution(
         probe, "load_source_ref", lambda entrypoint, kind: loaded.append(entrypoint)
     )
 
-    await probe._probe({f"kitaru-post-import-insights{extra}==0.1.0"}, set())
+    await probe._probe({f"kitaru-post-import-insights{extra}==0.1.0"}, set(), set())
 
     assert distributions == ["kitaru-post-import-insights"]
     assert len(loaded) == 2

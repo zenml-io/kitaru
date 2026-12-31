@@ -34,6 +34,7 @@
 - [Replay a failure and fork it](guides/replay-and-overrides.md)
 - [Build a regression suite from production](guides/regression-suite.md)
 - [Write an evaluator](guides/write-an-evaluator.md)
+- [Export an experiment for Harbor or Verifiers](guides/exporting-experiments.md)
 - [TypeScript and Mastra evaluators](guides/typescript-evaluators.md)
 - [Write an analyzer](guides/write-an-analyzer.md)
 - [Review sessions in a custom trace viewer](guides/custom-trace-viewers.md)
