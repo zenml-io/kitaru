@@ -786,14 +786,14 @@ async def test_importer_flow_ingests_nodes_and_reuses_a_repeated_external_id(
     monkeypatch.setenv("KITARU_TASK_RESULT_PATH", str(result_path))
 
     call_count = 0
-    original_ingest = task_app.client.sessions.ingest
+    original_ingest = task_app.client.sessions.ingest_batch
 
     async def counting_ingest(request: Any) -> Any:
         nonlocal call_count
         call_count += 1
         return await original_ingest(request)
 
-    monkeypatch.setattr(task_app.client.sessions, "ingest", counting_ingest)
+    monkeypatch.setattr(task_app.client.sessions, "ingest_batch", counting_ingest)
 
     await run(task_app.client, str(task_id))
 

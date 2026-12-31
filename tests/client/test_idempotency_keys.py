@@ -47,6 +47,7 @@ ACCOUNT = Account(id=uuid.uuid4(), name="ann")
 MAPPING = {
     ("POST", "/api/v1/sessions"): ("sessions", "create"),
     ("POST", "/api/v1/sessions/ingest"): ("sessions", "ingest"),
+    ("POST", "/api/v1/sessions/ingest/batch"): ("sessions", "ingest_batch"),
     ("POST", "/api/v1/replays"): ("replays", "create"),
     ("POST", "/api/v1/evaluations"): ("evaluations", "create"),
     ("POST", "/api/v1/analyses"): ("analyses", "create"),

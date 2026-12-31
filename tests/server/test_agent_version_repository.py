@@ -165,7 +165,7 @@ async def setup(request: pytest.FixtureRequest) -> AsyncGenerator[Setup, None]:
         return
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         accounts = SQLAccountRepository(session)
         owner = await accounts.create(Account(name="owner"))
         agent_repository = SQLAgentRepository(session)
@@ -237,7 +237,7 @@ async def setup(request: pytest.FixtureRequest) -> AsyncGenerator[Setup, None]:
             make_agent_id,
             make_secret_id,
             SQLTagRepository(session),
-            SQLSessionRepository(session, engine),
+            SQLSessionRepository(session),
             attach_experiment_run,
         )
 

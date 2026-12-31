@@ -16,12 +16,22 @@
 import uuid
 
 from kitaru.api_models.v1.session_node import (
+    SessionIngestOutcome,
+    SessionIngestRequest,
     SessionNodeBatchRequest,
     SessionNodeCreateRequest,
     SessionNodeListParams,
     SessionNodeResponse,
 )
+from kitaru.api_models.v1.session_node import (
+    SessionIngestResult as SessionIngestResultResponse,
+)
 from kitaru.server.adapters.rest.mapping.filtering import filter_to_expression
+from kitaru.server.adapters.rest.mapping.sessions import session_create_to_command
+from kitaru.server.application.models.session_ingest import (
+    SessionIngest,
+    SessionIngestResult,
+)
 from kitaru.server.application.models.session_node import (
     SessionNodeFilter,
     SessionNodeUpsert,
@@ -80,6 +90,43 @@ def session_node_batch_to_upserts(
         Upsert commands in batch order.
     """
     return [session_node_create_to_upsert(node) for node in batch.nodes]
+
+
+def session_ingest_to_command(body: SessionIngestRequest) -> SessionIngest:
+    """Convert a session ingest request to its application command.
+
+    Args:
+        body: Session ingest request.
+
+    Returns:
+        Ingest command.
+    """
+    return SessionIngest(
+        session=session_create_to_command(body.session),
+        nodes=session_node_batch_to_upserts(body),
+    )
+
+
+def session_ingest_result_to_response(
+    result: SessionIngestResult,
+) -> SessionIngestResultResponse:
+    """Convert a session ingest result to its response model.
+
+    Args:
+        result: Session ingest result.
+
+    Returns:
+        Session ingest result response.
+    """
+    if result.duplicate:
+        outcome = SessionIngestOutcome.DUPLICATE
+    elif result.error is not None:
+        outcome = SessionIngestOutcome.FAILED
+    else:
+        outcome = SessionIngestOutcome.CREATED
+    return SessionIngestResultResponse(
+        outcome=outcome, session_id=result.session_id, error=result.error
+    )
 
 
 def session_node_to_response(

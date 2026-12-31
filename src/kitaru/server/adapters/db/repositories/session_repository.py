@@ -17,9 +17,17 @@ import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 
-from sqlalchemy import ColumnElement, CursorResult, exists, select, update
+from sqlalchemy import (
+    ColumnElement,
+    bindparam,
+    exists,
+    inspect,
+    select,
+    update,
+)
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
 from kitaru.api_models.v1.filter import FilterOp
@@ -188,16 +196,13 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
 
     orm_class = SessionORM
 
-    def __init__(self, session: AsyncSession, engine: AsyncEngine) -> None:
+    def __init__(self, session: AsyncSession) -> None:
         """Initialize the repository.
 
         Args:
             session: Database session for all operations.
-            engine: Engine used for the session number allocations that
-                commit outside the request transaction.
         """
         super().__init__(session)
-        self._engine = engine
 
     def _not_found(self, entity_id: uuid.UUID) -> NotFoundError:
         """Build the not-found error for an id.
@@ -224,8 +229,8 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
     async def allocate_session_number(self, agent_id: uuid.UUID) -> int:
         """Bump the agent's session counter and return the new value.
 
-        The bump commits in its own transaction, so the agent row lock is
-        held for the bump alone and a rolled back create leaves a gap.
+        The bump runs in the request transaction, so the agent row lock is
+        held until the request commits and a rolled back create leaves no gap.
 
         Args:
             agent_id: Id of the agent to bump.
@@ -242,9 +247,10 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
             .values(latest_session_number=AgentORM.latest_session_number + 1)
             .returning(AgentORM.latest_session_number)
         )
-        async with self._engine.begin() as connection:
-            result = await connection.execute(statement)
-            row = result.one_or_none()
+        result = await self._session.execute(
+            statement, execution_options={"synchronize_session": False}
+        )
+        row = result.one_or_none()
         if row is None:
             raise AgentNotFound(agent_id)
         return row[0]
@@ -282,6 +288,127 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
                 [row.to_domain(exclude={column.key for column in PAYLOAD_COLUMNS})]
             )
         )[0]
+
+    async def allocate_session_numbers(self, agent_id: uuid.UUID, count: int) -> int:
+        """Bump the agent's session counter by a count and return the new value.
+
+        The bump runs in the request transaction, so the agent row lock is
+        held until the request commits and a rolled back create leaves no gap.
+
+        Args:
+            agent_id: Id of the agent to bump.
+            count: Number of session numbers to reserve.
+
+        Raises:
+            AgentNotFound: No agent has this id.
+
+        Returns:
+            Last reserved session number.
+        """
+        statement = (
+            update(AgentORM)
+            .where(AgentORM.id == agent_id, AgentORM.deleted_at.is_(None))
+            .values(latest_session_number=AgentORM.latest_session_number + count)
+            .returning(AgentORM.latest_session_number)
+        )
+        result = await self._session.execute(
+            statement, execution_options={"synchronize_session": False}
+        )
+        row = result.one_or_none()
+        if row is None:
+            raise AgentNotFound(agent_id)
+        return row[0]
+
+    async def create_many(self, sessions: list[Session]) -> set[uuid.UUID]:
+        """Persist new sessions in one statement, skipping duplicates.
+
+        Args:
+            sessions: Sessions to store.
+
+        Raises:
+            AgentNotFound: No agent has a session's agent id.
+            AgentVersionNotFound: No agent version has a session's agent
+                version id.
+
+        Returns:
+            Ids of the stored sessions, a session whose imported_from and
+            external id pair is already registered is left out.
+        """
+        if not sessions:
+            return set()
+        values = []
+        for session in sessions:
+            row = SessionORM.from_domain(session)
+            state = inspect(row)
+            values.append(
+                {
+                    key: value
+                    for key, value in state.dict.items()
+                    if key in state.mapper.column_attrs
+                }
+            )
+        # Passing the rows as parameters lets SQLAlchemy page the multi-row
+        # insert below the driver's bind parameter limit.
+        statement = (
+            pg_insert(SessionORM)
+            .on_conflict_do_nothing(
+                constraint=SESSION_IMPORTED_FROM_EXTERNAL_ID_AGENT_ID_UNIQUE_CONSTRAINT
+            )
+            .returning(SessionORM.id)
+        )
+        constraints: dict[str, Callable[[], DomainError]] = {
+            SESSION_AGENT_ID_FOREIGN_KEY: lambda: AgentNotFound(sessions[0].agent_id),
+        }
+        try:
+            async with self._session.begin_nested():
+                result = await self._session.execute(statement, values)
+        except IntegrityError as exc:
+            self._raise_translated(exc, constraints)
+        return set(result.scalars().all())
+
+    async def apply_rollups_many(
+        self, entries: list[tuple[uuid.UUID, SessionRollups, SessionUsage]]
+    ) -> None:
+        """Set measured totals and apply call-count deltas for many sessions.
+
+        Args:
+            entries: Session id, rollup deltas, and measured totals per session.
+        """
+        if not entries:
+            return
+        statement = (
+            update(SessionORM)
+            .where(SessionORM.id == bindparam("b_id"))
+            .values(
+                cost=bindparam("b_cost"),
+                input_tokens=bindparam("b_input_tokens"),
+                output_tokens=bindparam("b_output_tokens"),
+                cached_input_tokens=bindparam("b_cached_input_tokens"),
+                cache_write_input_tokens=bindparam("b_cache_write_input_tokens"),
+                reasoning_tokens=bindparam("b_reasoning_tokens"),
+                llm_call_count=SessionORM.llm_call_count + bindparam("b_llm"),
+                tool_call_count=SessionORM.tool_call_count + bindparam("b_tool"),
+                updated=datetime.now(UTC),
+            )
+        )
+        connection = await self._session.connection()
+        await connection.execute(
+            statement,
+            [
+                {
+                    "b_id": session_id,
+                    "b_cost": usage.cost,
+                    "b_input_tokens": usage.tokens.input_tokens,
+                    "b_output_tokens": usage.tokens.output_tokens,
+                    "b_cached_input_tokens": usage.tokens.cached_input_tokens,
+                    "b_cache_write_input_tokens": usage.tokens.cache_write_input_tokens,
+                    "b_reasoning_tokens": usage.tokens.reasoning_tokens,
+                    "b_llm": deltas.llm_call_count,
+                    "b_tool": deltas.tool_call_count,
+                }
+                for session_id, deltas, usage in entries
+            ],
+        )
 
     async def get(
         self, session_id: uuid.UUID, include_payloads: bool, exclusive: bool = False
@@ -567,7 +694,7 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
 
     async def apply_rollups(
         self, session_id: uuid.UUID, deltas: SessionRollups, usage: SessionUsage
-    ) -> None:
+    ) -> Session:
         """Set measured session totals and apply call-count deltas.
 
         This is a Core-level bulk statement rather than an ORM attribute
@@ -581,6 +708,9 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
 
         Raises:
             SessionNotFound: No session has this id.
+
+        Returns:
+            Updated session without payloads.
         """
         statement = (
             update(SessionORM)
@@ -596,9 +726,11 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
                 tool_call_count=SessionORM.tool_call_count + deltas.tool_call_count,
                 updated=datetime.now(UTC),
             )
+            .returning(SessionORM)
+            .options(*(defer(column) for column in PAYLOAD_COLUMNS))
+            .execution_options(populate_existing=True)
         )
-        result = await self._session.execute(statement)
-        rowcount = result.rowcount if isinstance(result, CursorResult) else 0
-        if rowcount == 0:
+        row = (await self._session.scalars(statement)).one_or_none()
+        if row is None:
             raise SessionNotFound(session_id)
-        await self._session.flush()
+        return row.to_domain(exclude={column.key for column in PAYLOAD_COLUMNS})

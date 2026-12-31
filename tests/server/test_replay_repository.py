@@ -115,11 +115,11 @@ async def setup(request: pytest.FixtureRequest) -> AsyncGenerator[Setup, None]:
         return
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         owner = await SQLAccountRepository(session).create(Account(name="owner"))
         jobs_repository = SQLJobRepository(session)
         experiments_repository = SQLExperimentRepository(session)
-        sessions_repository = SQLSessionRepository(session, engine)
+        sessions_repository = SQLSessionRepository(session)
 
         async def make_job_id() -> uuid.UUID:
             job = await jobs_repository.create(

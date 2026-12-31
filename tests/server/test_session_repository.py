@@ -160,13 +160,13 @@ async def setup(request: pytest.FixtureRequest) -> AsyncGenerator[Setup, None]:
         return
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         accounts = SQLAccountRepository(session)
         owner = await accounts.create(Account(name="owner"))
         agents = SQLAgentRepository(session)
         agent = await agents.create(Agent(owner_id=owner.id, name="assistant"))
         yield (
-            SQLSessionRepository(session, engine),
+            SQLSessionRepository(session),
             owner.id,
             agent.id,
             SQLTagRepository(session),
@@ -193,13 +193,13 @@ async def cohort_setup(
         return
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         accounts = SQLAccountRepository(session)
         owner = await accounts.create(Account(name="owner"))
         agents = SQLAgentRepository(session)
         agent = await agents.create(Agent(owner_id=owner.id, name="assistant"))
         yield (
-            SQLSessionRepository(session, engine),
+            SQLSessionRepository(session),
             SQLCohortRepository(session),
             SQLCohortVersionRepository(session),
             owner.id,
@@ -228,13 +228,13 @@ async def investigation_setup(
         return
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         accounts = SQLAccountRepository(session)
         owner = await accounts.create(Account(name="owner"))
         agents = SQLAgentRepository(session)
         agent = await agents.create(Agent(owner_id=owner.id, name="assistant"))
         yield (
-            SQLSessionRepository(session, engine),
+            SQLSessionRepository(session),
             SQLInvestigationRepository(session),
             owner.id,
             agent.id,
@@ -263,7 +263,7 @@ async def replay_setup(
         return
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         accounts = SQLAccountRepository(session)
         owner = await accounts.create(Account(name="owner"))
         agents = SQLAgentRepository(session)
@@ -277,7 +277,7 @@ async def replay_setup(
             )
         )
         yield (
-            SQLSessionRepository(session, engine),
+            SQLSessionRepository(session),
             SQLReplayRepository(session),
             SQLJobRepository(session),
             owner.id,
@@ -306,7 +306,7 @@ async def task_setup(request: pytest.FixtureRequest) -> AsyncGenerator[TaskSetup
         return
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         accounts = SQLAccountRepository(session)
         owner = await accounts.create(Account(name="owner"))
         agents = SQLAgentRepository(session)
@@ -315,7 +315,7 @@ async def task_setup(request: pytest.FixtureRequest) -> AsyncGenerator[TaskSetup
             AgentVersion(owner_id=owner.id, agent_id=agent.id)
         )
         yield (
-            SQLSessionRepository(session, engine),
+            SQLSessionRepository(session),
             SQLTaskRepository(session),
             SQLJobRepository(session),
             owner.id,
@@ -1210,7 +1210,7 @@ async def test_query_filters_by_experiment_run() -> None:
     """
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         owner = await SQLAccountRepository(session).create(Account(name="owner"))
         agent = await SQLAgentRepository(session).create(
             Agent(owner_id=owner.id, name="assistant")
@@ -1251,7 +1251,7 @@ async def test_query_filters_by_experiment_run() -> None:
             )
         )
 
-        repository = SQLSessionRepository(session, engine)
+        repository = SQLSessionRepository(session)
         jobs = SQLJobRepository(session)
         replays = SQLReplayRepository(session)
 
@@ -1701,9 +1701,9 @@ async def test_query_applies_list_query_timeout() -> None:
     """Set the statement timeout for the transaction when the session carries one."""
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         session.info[LIST_QUERY_TIMEOUT_INFO_KEY] = 3
-        repository = SQLSessionRepository(session, engine)
+        repository = SQLSessionRepository(session)
         await repository.query(SessionFilter(), include_payloads=True)
         timeout = (await session.execute(text("SHOW statement_timeout"))).scalar_one()
         assert timeout == "3s"
@@ -1713,8 +1713,8 @@ async def test_query_without_list_query_timeout() -> None:
     """Leave the statement timeout untouched when the session carries none."""
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
-        repository = SQLSessionRepository(session, engine)
+    async with pg_session_with_engine() as (session, _engine):
+        repository = SQLSessionRepository(session)
         await repository.query(SessionFilter(), include_payloads=True)
         timeout = (await session.execute(text("SHOW statement_timeout"))).scalar_one()
         assert timeout == "0"
@@ -1724,13 +1724,13 @@ async def test_query_translates_statement_timeout() -> None:
     """Raise the timeout domain error when the statement is canceled."""
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         session.info[LIST_QUERY_TIMEOUT_INFO_KEY] = 1
         accounts = SQLAccountRepository(session)
         owner = await accounts.create(Account(name="owner"))
         agents = SQLAgentRepository(session)
         agent = await agents.create(Agent(owner_id=owner.id, name="assistant"))
-        repository = SQLSessionRepository(session, engine)
+        repository = SQLSessionRepository(session)
         await repository.create(
             Session(
                 owner_id=owner.id,
@@ -1767,7 +1767,7 @@ async def test_allocate_session_number_pg() -> None:
     """Bump session numbers per agent, and raise for an unknown or deleted agent."""
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         accounts = SQLAccountRepository(session)
         owner = await accounts.create(Account(name="owner"))
         agents = SQLAgentRepository(session)
@@ -1775,7 +1775,7 @@ async def test_allocate_session_number_pg() -> None:
         other_agent = await agents.create(Agent(owner_id=owner.id, name="reviewer"))
         await session.commit()
 
-        repository = SQLSessionRepository(session, engine)
+        repository = SQLSessionRepository(session)
         assert await repository.allocate_session_number(agent.id) == 1
         assert await repository.allocate_session_number(agent.id) == 2
         assert await repository.allocate_session_number(agent.id) == 3

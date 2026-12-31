@@ -202,13 +202,18 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
         await self._add_all(rows, constraints)
         return [row.to_domain() for row in rows]
 
-    async def get(self, task_id: uuid.UUID, exclusive: bool = False) -> Task:
+    async def get(
+        self, task_id: uuid.UUID, exclusive: bool = False, shared: bool = False
+    ) -> Task:
         """Load a task by id.
 
         Args:
             task_id: Id of the task.
             exclusive: Whether to lock the row for the duration of the
                 transaction.
+            shared: Whether to lock the row against concurrent writes for the
+                duration of the transaction while other shared locks stay
+                allowed.
 
         Raises:
             TaskNotFound: No task has this id.
@@ -216,7 +221,7 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
         Returns:
             Stored task.
         """
-        row = await self._get_row(task_id, exclusive=exclusive)
+        row = await self._get_row(task_id, exclusive=exclusive, shared=shared)
         return row.to_domain()
 
     async def get_many(self, task_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, Task]:

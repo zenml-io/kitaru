@@ -51,6 +51,7 @@ from kitaru_test_support.common import (
     FakeControlPlaneClient,
     FakePasswordHasher,
     ListItemT,
+    NullTransactionScope,
 )
 from kitaru_test_support.evaluations import (
     FakeEvaluationRepository,
@@ -151,6 +152,7 @@ __all__ = [
     "FakeWorkerRepository",
     "JobAndTaskServices",
     "ListItemT",
+    "NullTransactionScope",
     "PayloadStoreFakes",
     "ReplayServices",
     "TaskSubstrate",

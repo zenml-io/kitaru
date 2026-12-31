@@ -60,14 +60,14 @@ async def plugin_setup(
 
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         account = await SQLAccountRepository(session).create(
             Account(name=f"owner-{uuid.uuid4().hex[:8]}")
         )
         agent = await SQLAgentRepository(session).create(
             Agent(owner_id=account.id, name=f"agent-{uuid.uuid4().hex[:8]}")
         )
-        sessions = SQLSessionRepository(session, engine)
+        sessions = SQLSessionRepository(session)
         first = await sessions.create(
             Session(
                 owner_id=account.id,

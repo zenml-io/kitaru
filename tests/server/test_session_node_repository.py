@@ -104,12 +104,12 @@ async def setup(request: pytest.FixtureRequest) -> AsyncGenerator[Setup, None]:
         return
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         accounts = SQLAccountRepository(session)
         owner = await accounts.create(Account(name="owner"))
         agents = SQLAgentRepository(session)
         agent = await agents.create(Agent(owner_id=owner.id, name="assistant"))
-        sessions_repository = SQLSessionRepository(session, engine)
+        sessions_repository = SQLSessionRepository(session)
         session_numbers = itertools.count(1)
 
         async def make_session_id() -> uuid.UUID:
@@ -166,11 +166,11 @@ async def scoped_setup(
         return
     if not await postgres_available():
         pytest.skip("PostgreSQL is not reachable")
-    async with pg_session_with_engine() as (session, engine):
+    async with pg_session_with_engine() as (session, _engine):
         accounts = SQLAccountRepository(session)
         owner = await accounts.create(Account(name="owner"))
         agents = SQLAgentRepository(session)
-        sessions_repository = SQLSessionRepository(session, engine)
+        sessions_repository = SQLSessionRepository(session)
         session_numbers: dict[uuid.UUID, Iterator[int]] = {}
 
         async def make_agent_id() -> uuid.UUID:

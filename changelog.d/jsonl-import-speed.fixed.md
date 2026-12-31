@@ -1,0 +1,1 @@
+- Fixed concurrent session creation stalling the server and returning `503 Database connection pool exhausted` once in-flight requests reached the database connection pool size.

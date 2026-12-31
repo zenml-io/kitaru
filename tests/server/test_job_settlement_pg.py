@@ -96,7 +96,7 @@ async def test_advance_job_serializes_concurrent_task_completions() -> None:
                     attempt=1,
                 )
             )
-            await SQLSessionRepository(seed_session, engine).create(
+            await SQLSessionRepository(seed_session).create(
                 Session(
                     owner_id=owner.id,
                     agent_id=agent.id,

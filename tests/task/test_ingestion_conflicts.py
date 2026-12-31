@@ -26,6 +26,7 @@ from conftest import imported_node, imported_session
 from kitaru.api_models.v1.imports import ImportFailure, ImportStats
 from kitaru.api_models.v1.session import SessionOrigin, SessionStatus
 from kitaru.api_models.v1.session_node import (
+    SessionIngestBatchRequest,
     SessionIngestRequest,
     SessionNodeListParams,
 )
@@ -293,8 +294,12 @@ async def test_importer_flow_records_nonduplicate_ingestion_error(
     async def reject(request: SessionIngestRequest) -> None:
         raise APIError(status, "backend unavailable")
 
+    async def reject_batch(request: SessionIngestBatchRequest) -> None:
+        raise APIError(status, "backend unavailable")
+
     monkeypatch.setattr(task_app.client.tasks, "get_spec", get_spec)
     monkeypatch.setattr(task_app.client.sessions, "ingest", reject)
+    monkeypatch.setattr(task_app.client.sessions, "ingest_batch", reject_batch)
 
     await run(task_app.client, str(task_id))
 
@@ -305,3 +310,51 @@ async def test_importer_flow_records_nonduplicate_ingestion_error(
             line=1, external_id="session-1", error=f"{status}: backend unavailable"
         )
     ]
+
+
+async def test_importer_flow_falls_back_when_the_server_has_no_batch_endpoint(
+    task_app: TaskAppFixture,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ingest one session at a time when the batch route is missing."""
+    task_id = uuid.uuid4()
+    spec = TaskSpecResponse(
+        task_id=task_id,
+        kind=TaskKind.IMPORTER,
+        timeout_seconds=30,
+        env={},
+        secret_env={},
+        details=ImportTaskDetails(
+            plugin=ScriptPluginSpec(
+                entrypoint="parse", blob_id=uuid.uuid4(), sha256="x"
+            ),
+            source=BlobImportSourceSpec(blob_id=uuid.uuid4(), sha256="x"),
+            agent_id=task_app.agent.id,
+            provider="acme",
+            params={},
+        ),
+    )
+    plugin_path = tmp_path / "importer.py"
+    plugin_path.write_text(_SINGLE_SESSION_PARSER_SCRIPT)
+    payload_path = tmp_path / "payload.json"
+    payload_path.write_text("{}")
+    result_path = tmp_path / "result.json"
+    monkeypatch.setenv("KITARU_TASK_PLUGIN_PATH", str(plugin_path))
+    monkeypatch.setenv("KITARU_TASK_PAYLOAD_PATH", str(payload_path))
+    monkeypatch.setenv("KITARU_TASK_RESULT_PATH", str(result_path))
+
+    async def get_spec(requested_task_id: uuid.UUID) -> TaskSpecResponse:
+        assert requested_task_id == task_id
+        return spec
+
+    async def missing(request: SessionIngestBatchRequest) -> None:
+        raise APIError(httpx.codes.NOT_FOUND, "Not Found")
+
+    monkeypatch.setattr(task_app.client.tasks, "get_spec", get_spec)
+    monkeypatch.setattr(task_app.client.sessions, "ingest_batch", missing)
+
+    await run(task_app.client, str(task_id))
+
+    written = ImportStats.model_validate(json.loads(result_path.read_text()))
+    assert (written.created, written.skipped, written.failed) == (1, 0, 0)

@@ -147,7 +147,7 @@ async def test_finalize_runs_if_drained_serializes_concurrent_settlements() -> N
                     status=JobStatus.RUNNING,
                 )
             )
-            baseline = await SQLSessionRepository(seed_session, engine).create(
+            baseline = await SQLSessionRepository(seed_session).create(
                 Session(
                     owner_id=owner.id,
                     agent_id=agent.id,

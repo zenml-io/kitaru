@@ -75,7 +75,7 @@ async def setup() -> AsyncGenerator[Setup, None]:
         version = await SQLAgentVersionRepository(session).create(
             AgentVersion(owner_id=owner.id, agent_id=agent.id, version=0)
         )
-        stored = await SQLSessionRepository(session, engine).create(
+        stored = await SQLSessionRepository(session).create(
             Session(
                 owner_id=owner.id,
                 agent_id=agent.id,
@@ -195,7 +195,7 @@ async def test_deleting_an_input_leaves_the_task_in_place(setup: Setup) -> None:
             input_session_id=setup.session_id,
         )
     )
-    await SQLSessionRepository(setup.session, setup.engine).delete(setup.session_id)
+    await SQLSessionRepository(setup.session).delete(setup.session_id)
     await setup.session.flush()
 
     reloaded = await tasks.get(stored.id)

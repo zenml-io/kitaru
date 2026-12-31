@@ -60,6 +60,7 @@ class BaseSQLRepository(Generic[RowT]):
         entity_id: uuid.UUID,
         exclusive: bool = False,
         deferred_columns: Sequence[InstrumentedAttribute[Any]] = (),
+        shared: bool = False,
     ) -> RowT:
         """Load a row by id.
 
@@ -72,6 +73,9 @@ class BaseSQLRepository(Generic[RowT]):
             exclusive: Whether to lock the row for the duration of the
                 transaction.
             deferred_columns: Columns to leave out of the select.
+            shared: Whether to lock the row against concurrent writes for the
+                duration of the transaction while other shared locks stay
+                allowed.
 
         Raises:
             NotFoundError: No row has this id.
@@ -82,7 +86,7 @@ class BaseSQLRepository(Generic[RowT]):
         row = await self._session.get(
             self.orm_class,
             entity_id,
-            with_for_update=exclusive,
+            with_for_update={"read": True} if shared and not exclusive else exclusive,
             options=[defer(column) for column in deferred_columns],
         )
         if row is None:

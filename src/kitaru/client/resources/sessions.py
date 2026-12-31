@@ -28,6 +28,8 @@ from kitaru.api_models.v1.session import (
     SessionUpdateRequest,
 )
 from kitaru.api_models.v1.session_node import (
+    SessionIngestBatchRequest,
+    SessionIngestBatchResponse,
     SessionIngestRequest,
     SessionNodeBatchRequest,
     SessionNodeListParams,
@@ -100,6 +102,30 @@ class SessionsResource:
             idempotency_key=idempotency_key,
         )
         return SessionResponse.model_validate(response.json())
+
+    async def ingest_batch(
+        self, request: SessionIngestBatchRequest, idempotency_key: str | None = None
+    ) -> SessionIngestBatchResponse:
+        """Create several sessions with their initial nodes in one request.
+
+        Args:
+            request: Sessions and their initial nodes.
+            idempotency_key: Idempotency key overriding the transport's
+                random default.
+
+        Raises:
+            APIError: The request failed.
+
+        Returns:
+            Per-session results in request order.
+        """
+        response = await self._client.request(
+            "POST",
+            "/api/v1/sessions/ingest/batch",
+            json=request.model_dump(mode="json", exclude_unset=True),
+            idempotency_key=idempotency_key,
+        )
+        return SessionIngestBatchResponse.model_validate(response.json())
 
     async def get(self, session_id: uuid.UUID) -> SessionDetailResponse:
         """Get a session by id.

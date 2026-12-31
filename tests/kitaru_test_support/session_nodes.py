@@ -214,6 +214,32 @@ class FakeSessionNodeRepository:
             tokens=TokenUsage(**totals),
         )
 
+    async def get_usage_many(
+        self, session_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, SessionUsage]:
+        """Sum recorded usage of many sessions.
+
+        Args:
+            session_ids: Ids of the owning sessions.
+
+        Returns:
+            Usage keyed by session id, a session without nodes is omitted.
+        """
+        return {
+            session_id: await self.get_usage(session_id)
+            for session_id in session_ids
+            if any(node.session_id == session_id for node in self._nodes.values())
+        }
+
+    async def insert_many(self, nodes: list[SessionNode]) -> None:
+        """Insert nodes of new sessions.
+
+        Args:
+            nodes: Fully resolved nodes, none of them stored yet.
+        """
+        for node in nodes:
+            await self.upsert_batch(node.session_id, [node])
+
     async def get_by_external_ids(
         self,
         session_id: uuid.UUID,
