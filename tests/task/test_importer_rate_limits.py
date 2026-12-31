@@ -14,8 +14,9 @@
 """Tests for rate-limit retries against the importer task deadline."""
 
 import asyncio
+import math
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncGenerator, Iterator
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -192,6 +193,59 @@ async def test_capped_rate_limit_wait_is_reported_only_if_it_fits_deadline(
     assert waits == sleeps == [300.0]
 
 
+_INVALID_RETRY_AFTER = [math.nan, math.inf, -math.inf, -5]
+
+
+@pytest.fixture
+def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Record asyncio.sleep durations instead of sleeping."""
+    recorded: list[float] = []
+
+    async def _sleep(seconds: float) -> None:
+        recorded.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", _sleep)
+    return recorded
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "expected"),
+    [*((value, 60) for value in _INVALID_RETRY_AFTER), (0, 0)],
+)
+async def test_invalid_retry_after_falls_back_to_60_seconds(
+    sleeps: list[float], retry_after: float, expected: float
+) -> None:
+    """An invalid retry_after waits 60 seconds, while zero stays valid."""
+    calls = 0
+
+    async def _call() -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise _rate_limit_error(retry_after=retry_after)
+        return "done"
+
+    assert await retry_rate_limited(_call, _retry_after) == "done"
+    assert sleeps == [expected]
+
+
+@pytest.mark.parametrize("retry_after", _INVALID_RETRY_AFTER)
+async def test_invalid_retry_after_past_the_deadline_raises_without_sleeping(
+    sleeps: list[float], retry_after: float
+) -> None:
+    """The 60 second fallback is checked against the deadline."""
+    original = _rate_limit_error(retry_after=retry_after)
+
+    async def _call() -> None:
+        raise original
+
+    _set_deadline_in(30)
+    with pytest.raises(RateLimitError) as raised:
+        await retry_rate_limited(_call, _retry_after)
+    assert raised.value is original
+    assert sleeps == []
+
+
 async def test_timeout_error_from_the_call_propagates_unchanged() -> None:
     """A TimeoutError raised by the retry itself is not rewritten."""
     calls = 0
@@ -253,6 +307,220 @@ async def test_deadline_applies_to_calls_started_through_stream_bounded() -> Non
             pass
     assert raised.value is original
     assert asyncio.get_running_loop().time() - started < 0.25
+
+
+_GUARD_SECONDS = 5.0
+
+
+class _Batch:
+    """Batch that runs until a test finishes or fails it."""
+
+    def __init__(self, value: str) -> None:
+        """Prepare a batch that returns value once released."""
+        self.value = value
+        self.started = asyncio.Event()
+        self.outcome: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        self.canceled = False
+
+    async def run(self) -> str:
+        """Wait for the outcome and record a cancellation."""
+        self.started.set()
+        try:
+            return await self.outcome
+        except asyncio.CancelledError:
+            self.canceled = True
+            raise
+
+    async def finish(self) -> None:
+        """Let the batch succeed and give the stream time to notice."""
+        self.outcome.set_result(self.value)
+        await _settle()
+
+    async def fail(self, error: Exception) -> None:
+        """Fail the batch and give the stream time to notice."""
+        self.outcome.set_exception(error)
+        await _settle()
+
+
+async def _settle() -> None:
+    """Run every callback that is ready on the event loop."""
+    for _ in range(10):
+        await asyncio.sleep(0)
+
+
+async def _drain(stream: AsyncGenerator[str, None], results: list[str]) -> None:
+    """Append every result of a stream to results."""
+    async for result in stream:
+        results.append(result)
+
+
+def _start_consumer(
+    batches: list[_Batch], results: list[str] | None = None
+) -> asyncio.Task[None]:
+    """Consume the batches concurrently in a background task."""
+    stream = stream_bounded([batch.run() for batch in batches], concurrency=3)
+    return asyncio.create_task(_drain(stream, [] if results is None else results))
+
+
+async def test_later_rate_limit_is_raised_at_the_deadline() -> None:
+    """A later 429 surfaces at the deadline and cancels the running head."""
+    head = _Batch("head")
+    original = _rate_limit_error(retry_after=60)
+
+    async def _limited() -> str:
+        raise original
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 0.1
+    importer._RATE_LIMIT_DEADLINE.set(deadline)
+    stream = stream_bounded(
+        [head.run(), retry_rate_limited(_limited, _retry_after)], concurrency=2
+    )
+    with pytest.raises(RateLimitError) as raised:
+        async with asyncio.timeout(_GUARD_SECONDS):
+            await anext(stream)
+    assert raised.value is original
+    # Event loop timers may fire up to one clock tick early.
+    assert loop.time() >= deadline - 0.02
+    assert head.canceled
+
+
+async def test_later_failure_after_the_deadline_is_raised_immediately() -> None:
+    """A later batch failing after the deadline surfaces without waiting."""
+    head, later = _Batch("head"), _Batch("later")
+    error = ValueError("late failure")
+    _set_deadline_in(-1)
+    async with asyncio.timeout(_GUARD_SECONDS):
+        consumer = _start_consumer([head, later])
+        await later.started.wait()
+        await _settle()
+        assert not consumer.done()
+
+        await later.fail(error)
+        with pytest.raises(ValueError) as raised:
+            await consumer
+    assert raised.value is error
+    assert head.canceled
+
+
+@pytest.mark.parametrize(
+    "deadline_in", [60.0, None], ids=["before-deadline", "no-deadline"]
+)
+async def test_head_is_yielded_before_a_later_error(
+    deadline_in: float | None,
+) -> None:
+    """Without a passed deadline, the head's result precedes a later error."""
+    head, later = _Batch("head"), _Batch("later")
+    error = _rate_limit_error()
+    if deadline_in is not None:
+        _set_deadline_in(deadline_in)
+    results: list[str] = []
+    async with asyncio.timeout(_GUARD_SECONDS):
+        consumer = _start_consumer([head, later], results)
+        await later.started.wait()
+
+        await later.fail(error)
+        assert not consumer.done()
+        await head.finish()
+        with pytest.raises(RateLimitError) as raised:
+            await consumer
+    assert raised.value is error
+    assert results == ["head"]
+
+
+@pytest.mark.parametrize("deadline_in", [-1.0, 0.02], ids=["passed", "passing"])
+async def test_results_stay_in_order_after_the_deadline(deadline_in: float) -> None:
+    """After the deadline, successful results still arrive in input order."""
+    batches = [_Batch(str(index)) for index in range(4)]
+    _set_deadline_in(deadline_in)
+    results: list[str] = []
+    async with asyncio.timeout(_GUARD_SECONDS):
+        consumer = _start_consumer(batches, results)
+        await batches[2].started.wait()
+        await asyncio.sleep(0.05)
+
+        await batches[2].finish()
+        await batches[1].finish()
+        assert results == []
+        assert not consumer.done()
+        await batches[0].finish()
+        await batches[3].finish()
+        await consumer
+    assert results == ["0", "1", "2", "3"]
+
+
+@pytest.mark.parametrize(
+    "deadline_in", [None, 60.0, -1.0], ids=["no-deadline", "before", "after"]
+)
+async def test_canceling_a_waiting_consumer_cancels_every_batch(
+    deadline_in: float | None,
+) -> None:
+    """Canceling a consumer blocked on the head cancels every running batch."""
+    batches = [_Batch(str(index)) for index in range(3)]
+    if deadline_in is not None:
+        _set_deadline_in(deadline_in)
+    async with asyncio.timeout(_GUARD_SECONDS):
+        consumer = _start_consumer(batches)
+        await batches[2].started.wait()
+        await _settle()
+
+        consumer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await consumer
+    assert all(batch.canceled for batch in batches)
+
+
+@pytest.mark.parametrize(
+    "deadline_in", [None, 60.0, -1.0], ids=["no-deadline", "before", "after"]
+)
+async def test_closing_the_stream_cancels_every_batch(
+    deadline_in: float | None,
+) -> None:
+    """Closing a paused stream cancels every running batch."""
+    batches = [_Batch(str(index)) for index in range(3)]
+    if deadline_in is not None:
+        _set_deadline_in(deadline_in)
+    stream = stream_bounded([batch.run() for batch in batches], concurrency=3)
+    async with asyncio.timeout(_GUARD_SECONDS):
+        await batches[0].finish()
+        assert await anext(stream) == "0"
+        await batches[2].started.wait()
+
+        await stream.aclose()
+    assert all(batch.canceled for batch in batches[1:])
+
+
+async def test_failed_head_does_not_start_a_new_batch() -> None:
+    """An already failed head raises before a newly queued batch starts."""
+    a, b, c = _Batch("a"), _Batch("b"), _Batch("c")
+    error = ValueError("b failed")
+    stream = stream_bounded([a.run(), b.run(), c.run()], concurrency=2)
+    async with asyncio.timeout(_GUARD_SECONDS):
+        await a.finish()
+        assert await anext(stream) == "a"
+        await b.fail(error)
+        with pytest.raises(ValueError) as raised:
+            await anext(stream)
+    assert raised.value is error
+    assert not c.started.is_set()
+
+
+async def test_later_failure_past_the_deadline_does_not_start_a_new_batch() -> None:
+    """Past the deadline, a known later failure starts no new batch."""
+    a, b, c, d = _Batch("a"), _Batch("b"), _Batch("c"), _Batch("d")
+    error = ValueError("c failed")
+    _set_deadline_in(60)
+    stream = stream_bounded([a.run(), b.run(), c.run(), d.run()], concurrency=3)
+    async with asyncio.timeout(_GUARD_SECONDS):
+        await a.finish()
+        assert await anext(stream) == "a"
+        await c.fail(error)
+        _set_deadline_in(-1)
+        with pytest.raises(ValueError) as raised:
+            await anext(stream)
+    assert raised.value is error
+    assert not d.started.is_set()
+    assert b.canceled
 
 
 _TIMEOUT_SECONDS = 200

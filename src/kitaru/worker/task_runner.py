@@ -22,9 +22,11 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from pydantic import ValidationError
 
 from kitaru.api_models.v1.filter import FilterCondition, FilterOp
 from kitaru.api_models.v1.hook import TaskHook
+from kitaru.api_models.v1.imports import ImportStats
 from kitaru.api_models.v1.session import SessionListParams, SessionStatus
 from kitaru.api_models.v1.task import (
     TaskKind,
@@ -161,9 +163,14 @@ class TaskRunner:
             logger.info(
                 "Task %s timed out after %s seconds.", task.id, spec.timeout_seconds
             )
-            error = _with_tail(
-                f"Task timed out after {spec.timeout_seconds} seconds.", result.tail
-            )
+            message = f"Task timed out after {spec.timeout_seconds} seconds."
+            if spec.kind is TaskKind.IMPORTER:
+                # Put the fatal error in the message, since the server drops
+                # the result of a timed-out task.
+                fatal_error = _read_import_fatal_error(result_path)
+                if fatal_error:
+                    message += f" The import failed before the timeout: {fatal_error}"
+            error = _with_tail(message, result.tail)
             updated = await self._update(
                 client,
                 task.id,
@@ -520,7 +527,7 @@ async def _run_hook_teardowns(
 
 
 def _read_diagnostic_result(result_path: Path) -> Any:
-    """Read a result file for a nonzero exit, ignoring an unreadable file.
+    """Read a result file for diagnostics, ignoring an unreadable file.
 
     Args:
         result_path: Path the process was told to write its result to.
@@ -536,6 +543,25 @@ def _read_diagnostic_result(result_path: Path) -> Any:
             return None
         return json.loads(result_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
+        return None
+
+
+def _read_import_fatal_error(result_path: Path) -> str | None:
+    """Read the fatal error saved in an import result file.
+
+    Args:
+        result_path: Path the process was told to write its result to.
+
+    Returns:
+        Fatal error, or None when the result is missing, invalid, or records
+        none.
+    """
+    result_value = _read_diagnostic_result(result_path)
+    if result_value is None:
+        return None
+    try:
+        return ImportStats.model_validate(result_value).fatal_error
+    except ValidationError:
         return None
 
 

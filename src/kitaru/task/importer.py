@@ -121,6 +121,7 @@ _TRANSIENT_BACKOFF_SECONDS = 1.0
 # Time kept free before the worker kills the process, for canceling running
 # requests and writing the result.
 RATE_LIMIT_TIMEOUT_MARGIN_SECONDS = 15
+_FALLBACK_RETRY_AFTER_SECONDS = 60.0
 
 T = TypeVar("T")
 
@@ -262,6 +263,12 @@ async def stream_bounded(
 ) -> AsyncGenerator[T, None]:
     """Yield each result in input order, starting at most concurrency ahead.
 
+    An error is raised when its turn comes. After the rate-limit deadline has
+    passed, the error of any later awaitable that failed is raised while the
+    next one in order is still running. Results stay in input order, and when
+    nothing has failed the next result is still awaited. With no deadline set,
+    every error waits for its turn.
+
     Args:
         awaitables: Awaitables to run, consumed lazily.
         concurrency: Maximum number started ahead of the one being yielded.
@@ -281,10 +288,34 @@ async def stream_bounded(
                 pending.append(asyncio.ensure_future(awaitable))
             if not pending:
                 return
-            yield await pending.popleft()
+            head = pending[0]
+            # Skip asyncio.wait when there is nothing to wait for. It yields
+            # to the event loop, which would start a newly queued task before
+            # an already known error is raised.
+            if not head.done():
+                deadline = _RATE_LIMIT_DEADLINE.get()
+                timeout = (
+                    None
+                    if deadline is None
+                    else max(deadline - asyncio.get_running_loop().time(), 0)
+                )
+                # Hold later errors until the deadline, since the head can
+                # still finish and its result can be saved before then.
+                if timeout is None or timeout > 0:
+                    await asyncio.wait({head}, timeout=timeout)
+                while not head.done():
+                    for task in pending:
+                        if task.done():
+                            task.result()
+                    await asyncio.wait(
+                        [task for task in pending if not task.done()],
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+            pending.popleft()
+            yield head.result()
     finally:
-        # Cancel whatever was started ahead when the consumer stops early or
-        # an earlier awaitable fails, and wait for the cancellations to land.
+        # Cancel whatever is still pending when the consumer stops early or
+        # an awaitable fails, and wait for the cancellations to land.
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
@@ -320,7 +351,8 @@ async def retry_rate_limited(
     Args:
         call: Factory of the awaitable to run.
         get_retry_after: Seconds to wait when the exception is a rate limit,
-            None when it is not.
+            None when it is not. A NaN, infinite, or negative wait is replaced
+            by 60 seconds.
         max_retries: Retries before the rate limit error propagates.
             Each wait is capped at `MAX_RATE_LIMIT_WAIT_SECONDS`.
         on_rate_limited: Awaited with the wait in seconds before each sleep,
@@ -369,6 +401,8 @@ async def retry_rate_limited(
                 raise
             retries += 1
             transient_retries = 0
+            if not math.isfinite(retry_after) or retry_after < 0:
+                retry_after = _FALLBACK_RETRY_AFTER_SECONDS
             retry_after = min(retry_after, MAX_RATE_LIMIT_WAIT_SECONDS)
             deadline = _RATE_LIMIT_DEADLINE.get()
             if deadline is not None and (
