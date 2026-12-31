@@ -1,0 +1,1 @@
+- Support `arize-phoenix-client` 4.x and 5.0–5.1 in `kitaru-phoenix-importer`.
