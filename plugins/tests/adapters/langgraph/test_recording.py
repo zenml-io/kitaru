@@ -212,6 +212,49 @@ async def test_chain_retries_after_flushing_a_full_buffer(
     assert recorder.budget.buffered_bytes == 0
 
 
+@pytest.mark.parametrize("kind", [NodeType.LLM_CALL, NodeType.TOOL_CALL])
+async def test_call_finish_flushes_buffered_chain_to_make_room(
+    fake_client: Any, kind: NodeType
+) -> None:
+    recorder = await _start_recorder(policy=CapturePolicy(max_buffer_bytes=4_000))
+    callback = AsyncKitaruCallback(recorder)
+    root_id, chain_id, call_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    await callback.on_chain_start({}, {}, run_id=root_id)
+    await callback.on_chain_start(
+        {"name": "chain"}, {"data": "x" * 2_000}, run_id=chain_id, parent_run_id=root_id
+    )
+    if kind is NodeType.LLM_CALL:
+        await callback.on_llm_start(
+            {}, ["x" * 2_000], run_id=call_id, parent_run_id=chain_id
+        )
+        response = LLMResult(
+            generations=[[ChatGeneration(message=_openai_message("ok"))]]
+        )
+        await callback.on_llm_end(response, run_id=call_id)
+    else:
+        await callback.on_tool_start(
+            {}, "x" * 2_000, run_id=call_id, parent_run_id=chain_id
+        )
+        await callback.on_tool_end(ToolMessage("ok", tool_call_id="t"), run_id=call_id)
+    await callback.on_chain_end({}, run_id=chain_id)
+    await recorder.finalize(result={})
+
+    sessions = fake_client.instances[0].sessions
+    [call] = [
+        node
+        for _, batch in sessions.node_batches
+        for node in batch.nodes
+        if node.node_type is kind
+    ]
+    assert call.parent_external_id == str(chain_id)
+    assert call.status is NodeStatus.COMPLETED
+    if kind is NodeType.LLM_CALL:
+        assert call.tokens.output_tokens == 500
+    else:
+        assert call.outputs["replayable"]
+    assert sessions.updated[-1][1].metadata["dropped_bytes"] == 0
+
+
 async def test_parallel_chains_share_a_flush_when_in_flight_bytes_are_released(
     fake_client: Any,
 ) -> None:
@@ -364,8 +407,10 @@ async def test_children_link_to_a_recorded_parent_when_a_chain_exceeds_budget(
     assert client.sessions.updated[-1][1].metadata["recording_truncated"]
 
 
-async def test_cancelled_pressure_flush_keeps_the_waiting_chain_finish(
+@pytest.mark.parametrize("finish", ["chain", "tool", "short_circuited_tool"])
+async def test_cancelled_pressure_flush_accounts_for_the_waiting_finish(
     fake_client: Any,
+    finish: str,
 ) -> None:
     recorder = await _start_recorder(policy=CapturePolicy(max_buffer_bytes=4_000))
     callback = AsyncKitaruCallback(recorder)
@@ -375,9 +420,19 @@ async def test_cancelled_pressure_flush_keeps_the_waiting_chain_finish(
         {"name": "prior"}, {"data": "x" * 2_000}, run_id=prior_id, parent_run_id=root_id
     )
     await callback.on_chain_end({}, run_id=prior_id)
-    await callback.on_chain_start(
-        {"name": "child"}, {}, run_id=child_id, parent_run_id=root_id
-    )
+    if finish == "tool":
+        await callback.on_tool_start({}, "{}", run_id=child_id, parent_run_id=root_id)
+    elif finish == "short_circuited_tool":
+        await recorder.start_chain(
+            name="child",
+            inputs=[{"type": "tool_call", "name": "lookup", "id": "t", "args": {}}],
+            run_id=child_id,
+            parent_run_id=root_id,
+        )
+    else:
+        await callback.on_chain_start(
+            {"name": "child"}, {}, run_id=child_id, parent_run_id=root_id
+        )
     sessions = fake_client.instances[0].sessions
     ingest = sessions.ingest_nodes
     cancellation = asyncio.CancelledError()
@@ -387,7 +442,13 @@ async def test_cancelled_pressure_flush_keeps_the_waiting_chain_finish(
 
     sessions.ingest_nodes = cancel
     with pytest.raises(asyncio.CancelledError) as caught:
-        await callback.on_chain_end({"data": "x" * 2_000}, run_id=child_id)
+        if finish == "tool":
+            await callback.on_tool_end({"data": "x" * 2_000}, run_id=child_id)
+        elif finish == "short_circuited_tool":
+            result = ToolMessage("x" * 2_000, tool_call_id="t")
+            await callback.on_chain_end({"messages": [result]}, run_id=child_id)
+        else:
+            await callback.on_chain_end({"data": "x" * 2_000}, run_id=child_id)
     assert caught.value is cancellation
     sessions.ingest_nodes = ingest
     await recorder.finalize(error=cancellation)
@@ -395,10 +456,13 @@ async def test_cancelled_pressure_flush_keeps_the_waiting_chain_finish(
     latest = {
         node.name: node for _, batch in sessions.node_batches for node in batch.nodes
     }
-    assert latest["prior"].status is latest["child"].status is NodeStatus.COMPLETED
-    assert latest["child"].ended_at is not None
+    assert latest["prior"].status is NodeStatus.COMPLETED
+    if finish != "tool":
+        assert latest["child"].status is NodeStatus.COMPLETED
+        assert latest["child"].ended_at is not None
     assert latest["invoke"].status is NodeStatus.FAILED
     assert sessions.updated[-1][1].metadata["recording_truncated"]
+    assert sessions.updated[-1][1].metadata["dropped_bytes"] > 0
     assert recorder.budget.buffered_bytes == 0
 
 

@@ -298,15 +298,16 @@ class InvocationRecorder:
                         self.buffer[node.external_id] = (node, size)
                         should_flush = len(self.buffer) >= self.batch_size
                         break
-                    if node.node_type is not NodeType.SPAN or size > limit:
+                    if size > limit:
                         self.budget.dropped_bytes += extra
                         return False
                 # Another callback can refill the buffer during the upload.
                 try:
                     await self._flush_buffer(required_bytes=extra)
                 except asyncio.CancelledError:
-                    # This finish hasn't entered the buffer yet. Retain its
-                    # status for finalization without keeping another payload.
+                    # The waiting node hasn't entered the buffer yet. Preserve
+                    # chain status without retaining another payload.
+                    self.budget.dropped_bytes += size
                     if finishing is not None and node.ended_at is not None:
                         run_id, pending = finishing
                         self.pending_runs[run_id] = replace(
@@ -314,7 +315,6 @@ class InvocationRecorder:
                             inputs=None,
                             interrupted_end=(node.status, node.ended_at),
                         )
-                        self.budget.dropped_bytes += size
                     raise
             if should_flush:
                 await self._flush_buffer()
@@ -459,7 +459,17 @@ class InvocationRecorder:
     ) -> None:
         """Update one nested public ancestor when it completes."""
         if error is None and not self.writes_disabled:
-            await self._record_unexecuted_tools(run_id, outputs)
+            try:
+                await self._record_unexecuted_tools(run_id, outputs)
+            except asyncio.CancelledError:
+                # The chain completed before its short-circuited tools uploaded.
+                if pending := self.pending_runs.get(run_id):
+                    self.pending_runs[run_id] = replace(
+                        pending,
+                        inputs=None,
+                        interrupted_end=(NodeStatus.COMPLETED, datetime.now(UTC)),
+                    )
+                raise
         else:
             self.tool_attempts.pop(run_id, None)
         self.run_parents.pop(run_id, None)

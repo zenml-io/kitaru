@@ -286,6 +286,9 @@ class InvocationRecorder:
     _buffer: dict[str, SessionNodeCreateRequest] = field(
         default_factory=dict, repr=False
     )
+    _uploaded_open: dict[str, SessionNodeCreateRequest] = field(
+        default_factory=dict, repr=False
+    )
     _assistant_turns: dict[str, _AssistantTurn] = field(
         default_factory=dict, repr=False
     )
@@ -546,22 +549,25 @@ class InvocationRecorder:
             tokens = None
             first_failure: BaseException | None = None
             try:
-                pending = len(self._buffer)
                 if error_text is not None:
                     self._fail_unfinished_nodes(ended_at, error_text)
                 try:
-                    await self._flush(pending)
-                    if terminal is not None:
-                        tokens = self._get_unrecorded_tokens(terminal)
+                    await self._flush(self.batch_size)
                 except Exception as persistence_error:
                     first_failure = persistence_error
                     if error_text is None:
                         error_text = "Kitaru could not upload recorded nodes."
-                        # Only send new failure updates after the rejected batch.
-                        self._buffer.clear()
-                        self._fail_unfinished_nodes(ended_at, error_text)
-                        with contextlib.suppress(Exception):
-                            await self._flush(pending=0)
+                if terminal is not None:
+                    tokens = self._get_unrecorded_tokens(terminal)
+                if error_text is not None and self._uploaded_open:
+                    # A rejected batch may contain both new calls and updates.
+                    # Close only the snapshots the server acknowledged.
+                    self._buffer = self._uploaded_open.copy()
+                    self._fail_unfinished_nodes(ended_at, error_text)
+                    try:
+                        await self._flush(MAX_BATCH_SIZE)
+                    except Exception as persistence_error:
+                        first_failure = first_failure or persistence_error
                 failed = error_text is not None
                 session_outputs = (
                     terminal.result if terminal is not None and not failed else None
@@ -624,13 +630,11 @@ class InvocationRecorder:
         )
 
     def _get_unrecorded_tokens(self, terminal: ResultMessage) -> TokenUsage | None:
-        """Return the terminal usage left after all turns have been uploaded.
-
-        Assistant usage is a partial snapshot from ``message_start``. Only the
-        nonnegative difference belongs on the root to avoid double counting.
-        """
+        """Return the terminal usage left after subtracting partial turn counts."""
         totals = get_token_usage(terminal.usage)
-        if totals is None:
+        # A failed request may have reached the server. Subtract turn counts
+        # only when every assistant snapshot was acknowledged.
+        if totals is None or not self._assistant_turns.keys().isdisjoint(self._buffer):
             return None
         turns = self._assistant_turns.values()
         recorded = [turn.usage for turn in turns if turn.usage is not None]
@@ -639,11 +643,9 @@ class InvocationRecorder:
     def _fail_unfinished_nodes(self, ended_at: datetime, error: str) -> None:
         """Mark unfinished tool and subagent calls as failed."""
         failure = {"status": NodeStatus.FAILED, "error": error, "ended_at": ended_at}
-        for calls in (self._tool_nodes, self._task_nodes):
-            for key, node in calls.items():
-                if node.status is NodeStatus.IN_PROGRESS:
-                    calls[key] = node.model_copy(update=failure)
-                    self._buffer[key] = calls[key]
+        for key, node in self._buffer.items():
+            if node.status is NodeStatus.IN_PROGRESS:
+                self._buffer[key] = node.model_copy(update=failure)
 
     async def _record_assistant(self, message: AssistantMessage) -> None:
         identity = message.message_id or message.uuid or _mint_external_id()
@@ -923,30 +925,28 @@ class InvocationRecorder:
             return
         self._buffer[node.external_id] = node
         if len(self._buffer) >= self.batch_size:
-            await self._flush(len(self._buffer))
+            await self._flush(self.batch_size)
 
-    async def _flush(self, pending: int) -> None:
-        """Drain pending children, then close previously uploaded calls separately."""
+    async def _flush(self, size: int) -> None:
+        """Drain the buffer and track calls still open on the server."""
         nodes = list(self._buffer.values())
         first_failure = None
-        # A rejected live batch must not block unrelated failure updates.
-        # Group those updates up to the API limit within the cleanup timeout.
-        for group, size in (
-            (nodes[:pending], self.batch_size),
-            (nodes[pending:], MAX_BATCH_SIZE),
-        ):
-            for offset in range(0, len(group), size):
-                chunk = group[offset : offset + size]
-                try:
-                    batch = SessionNodeBatchRequest(nodes=chunk)
-                    await self.client.sessions.ingest_nodes(self.session_id, batch)
-                except Exception as error:
-                    if not self.finalized:
-                        raise
-                    first_failure = first_failure or error
-                else:
-                    for node in chunk:
-                        del self._buffer[node.external_id]
+        for offset in range(0, len(nodes), size):
+            chunk = nodes[offset : offset + size]
+            try:
+                batch = SessionNodeBatchRequest(nodes=chunk)
+                await self.client.sessions.ingest_nodes(self.session_id, batch)
+            except Exception as error:
+                if not self.finalized:
+                    raise
+                first_failure = first_failure or error
+            else:
+                for node in chunk:
+                    del self._buffer[node.external_id]
+                    if node.status is NodeStatus.IN_PROGRESS:
+                        self._uploaded_open[node.external_id] = node
+                    else:
+                        self._uploaded_open.pop(node.external_id, None)
         if first_failure is not None:
             raise first_failure
 
