@@ -57,6 +57,20 @@ class SessionNodeRepository(Protocol):
         """
         ...
 
+    async def create_batch(
+        self, session_id: uuid.UUID, nodes: list[SessionNode]
+    ) -> None:
+        """Insert a batch of initial nodes with fresh ids.
+
+        Args:
+            session_id: Id of the new session.
+            nodes: Nodes with distinct external ids.
+
+        Raises:
+            SessionNotFound: No session has this id.
+        """
+        ...
+
     async def upsert_batch(
         self, session_id: uuid.UUID, nodes: list[SessionNode]
     ) -> list[SessionNode]:

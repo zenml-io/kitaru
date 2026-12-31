@@ -246,6 +246,12 @@ class FakeSessionNodeRepository:
             for node in matches
         }
 
+    async def create_batch(
+        self, session_id: uuid.UUID, nodes: list[SessionNode]
+    ) -> None:
+        """Store a batch of initial nodes with fresh ids."""
+        await self.upsert_batch(session_id, nodes)
+
     async def upsert_batch(
         self, session_id: uuid.UUID, nodes: list[SessionNode]
     ) -> list[SessionNode]:

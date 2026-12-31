@@ -277,11 +277,8 @@ class SQLSessionRepository(BaseSQLRepository[SessionORM]):
                 AgentVersionNotFound(agent_version_id)
             )
         await self._add(row, constraints)
-        return (
-            await self._hydrate_tags(
-                [row.to_domain(exclude={column.key for column in PAYLOAD_COLUMNS})]
-            )
-        )[0]
+        # A tag link requires an existing session, so none can predate this insert.
+        return row.to_domain(exclude={column.key for column in PAYLOAD_COLUMNS})
 
     async def get(
         self, session_id: uuid.UUID, include_payloads: bool, exclusive: bool = False
