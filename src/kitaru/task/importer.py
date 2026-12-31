@@ -46,6 +46,7 @@ from kitaru.api_models.v1.session import (
     TokenUsage,
 )
 from kitaru.api_models.v1.session_node import (
+    MAX_INITIAL_NODES,
     NodeLink,
     NodeStatus,
     NodeType,
@@ -606,9 +607,14 @@ async def ingest_session(
         Created session, None only when the same agent already has a session
         with the requested source provider and external id.
     """
+    nodes = flatten_nodes(parsed.nodes)
+    if len(nodes) > MAX_INITIAL_NODES:
+        raise SessionImportError(
+            f"An imported session can have at most {MAX_INITIAL_NODES} initial nodes"
+        )
     request = SessionIngestRequest(
         session=session_request(parsed, agent_id, provider, origin),
-        nodes=flatten_nodes(parsed.nodes),
+        nodes=nodes,
     )
     try:
         return await client.sessions.ingest(request)

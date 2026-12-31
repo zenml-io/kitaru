@@ -13,15 +13,19 @@
 #  permissions and limitations under the License.
 """Blob use cases."""
 
+import asyncio
 import hashlib
 import uuid
 from collections.abc import AsyncIterator
+from io import BytesIO
 
 from kitaru.server.application.interfaces.blob_data_store import BlobDataStores
 from kitaru.server.application.interfaces.blob_repository import BlobRepository
 from kitaru.server.application.models.auth import AuthContext
 from kitaru.server.application.services.resource_access import check_task_blob_read
 from kitaru.server.domain.blob import Blob, BlobTooLarge
+
+_HASH_OFFLOAD_BYTES = 1024 * 1024
 
 
 class BlobService:
@@ -52,10 +56,9 @@ class BlobService:
     ) -> tuple[Blob, bool]:
         """Upload a blob, deduping identical content and media type.
 
-        The content is hashed and buffered chunk by chunk, so the cap holds
-        the whole way through and the buffer is used directly for the store
-        put without a second read. The put runs before the registry write,
-        so a failed request orphans content instead of dangling a ref.
+        Enforce the size cap while buffering and hash large uploads off the
+        event loop. Store new content before the registry write so a failed
+        request orphans content instead of dangling a reference.
 
         Args:
             content: Upload content, read in chunks.
@@ -68,15 +71,19 @@ class BlobService:
         Returns:
             Stored blob and whether this call created it.
         """
-        hasher = hashlib.sha256()
-        buffer = bytearray()
+        buffer = BytesIO()
         size = 0
         async for chunk in content:
             size += len(chunk)
             if size > self._max_size_bytes:
                 raise BlobTooLarge(self._max_size_bytes)
-            hasher.update(chunk)
-            buffer.extend(chunk)
+            buffer.write(chunk)
+        data = buffer.getvalue()
+        hasher = (
+            await asyncio.to_thread(hashlib.sha256, data)
+            if size >= _HASH_OFFLOAD_BYTES
+            else hashlib.sha256(data)
+        )
         sha256 = hasher.hexdigest()
         backend = self._data_stores.backend
         store = self._data_stores.get_write_store()
@@ -87,7 +94,7 @@ class BlobService:
 
         # Media types share content, but a different backend may lack the bytes.
         if not any(row.stored_in == backend for row in registry.values()):
-            await store.put(sha256, bytes(buffer))
+            await store.put(sha256, data)
         blob = Blob(
             owner_id=actor.account.id,
             sha256=sha256,

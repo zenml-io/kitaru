@@ -32,3 +32,15 @@ async def test_invalid_node_tree_does_not_store_session() -> None:
             await ingest_session(app.client, parsed, app.agent.id, "langfuse")
         sessions = await app.client.sessions.list(SessionListParams())
         assert sessions.items == []
+
+
+async def test_oversized_initial_tree_reports_a_bounded_import_error() -> None:
+    """Reject the entire trace without echoing any source content into diagnostics."""
+    async for app in build_task_app():
+        parsed = imported_session(
+            "oversized",
+            [imported_node("root", [imported_node(f"n{i}") for i in range(10_000)])],
+        )
+        with pytest.raises(SessionImportError, match="10000 initial nodes"):
+            await ingest_session(app.client, parsed, app.agent.id, "langfuse")
+        assert (await app.client.sessions.list(SessionListParams())).items == []

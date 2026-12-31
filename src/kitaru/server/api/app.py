@@ -396,7 +396,7 @@ def create_app(settings: APISettings) -> FastAPI:
         lifespan=lifespan,
         root_path=settings.ROOT_URL_PATH,
     )
-    app.add_middleware(GZipMiddleware, minimum_size=1024)
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_allow_origins,

@@ -27,6 +27,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    column,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -70,6 +71,9 @@ SESSION_INPUTS_BLOB_ID_FOREIGN_KEY = foreign_key_name("session", ["inputs_blob_i
 SESSION_OUTPUTS_BLOB_ID_FOREIGN_KEY = foreign_key_name("session", ["outputs_blob_id"])
 SESSION_AGENT_ID_ID_INDEX = index_name("session", ["agent_id", "id"])
 SESSION_AGENT_VERSION_ID_ID_INDEX = index_name("session", ["agent_version_id", "id"])
+SESSION_AGENT_ID_STARTED_AT_ID_INDEX = index_name(
+    "session", ["agent_id", "started_at", "id"]
+)
 SESSION_STARTED_AT_ID_INDEX = index_name("session", ["started_at", "id"])
 SESSION_NUMBER_ID_INDEX = index_name("session", ["number", "id"])
 SESSION_STATUS_INDEX = index_name("session", ["status"])
@@ -135,6 +139,12 @@ class SessionORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         Index(SESSION_AGENT_ID_ID_INDEX, "agent_id", "id"),
         Index(SESSION_AGENT_VERSION_ID_ID_INDEX, "agent_version_id", "id"),
+        Index(
+            SESSION_AGENT_ID_STARTED_AT_ID_INDEX,
+            "agent_id",
+            column("started_at").desc().nulls_last(),
+            column("id").desc(),
+        ),
         Index(SESSION_STARTED_AT_ID_INDEX, "started_at", "id"),
         Index(SESSION_NUMBER_ID_INDEX, "number", "id"),
         Index(SESSION_STATUS_INDEX, "status"),

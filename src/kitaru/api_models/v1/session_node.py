@@ -34,6 +34,9 @@ from kitaru.api_models.v1.session import (
 )
 from kitaru.json_pointer import resolve_json_pointer
 
+# Atomic creation carries the whole trace, unlike incremental recording batches.
+MAX_INITIAL_NODES = 10_000
+
 
 class NodeType(StrEnum):
     """Kind of work a session node records."""
@@ -180,6 +183,7 @@ class SessionIngestRequest(SessionNodeBatchRequest):
 
     session: SessionCreateRequest = Field(description="Session to create.")
     nodes: list[SessionNodeCreateRequest] = Field(
+        max_length=MAX_INITIAL_NODES,
         description="Complete initial nodes, in any order.",
     )
 

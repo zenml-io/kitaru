@@ -16,7 +16,7 @@
 import uuid
 from typing import Any
 
-from sqlalchemy import ForeignKeyConstraint, Index, String
+from sqlalchemy import ForeignKeyConstraint, Index, String, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -32,6 +32,9 @@ from kitaru.server.domain.annotation import Annotation
 ANNOTATION_OWNER_ID_FOREIGN_KEY = foreign_key_name("annotation", ["owner_id"])
 ANNOTATION_SESSION_ID_FOREIGN_KEY = foreign_key_name("annotation", ["session_id"])
 ANNOTATION_INVESTIGATION_SESSION_ID_FOREIGN_KEY = foreign_key_name(
+    "annotation", ["investigation_session_id"]
+)
+ANNOTATION_INVESTIGATION_SESSION_ID_INDEX = index_name(
     "annotation", ["investigation_session_id"]
 )
 ANNOTATION_OWNER_ID_INDEX = index_name("annotation", ["owner_id"])
@@ -59,6 +62,11 @@ class AnnotationORM(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             ["investigation_session.id"],
             name=ANNOTATION_INVESTIGATION_SESSION_ID_FOREIGN_KEY,
             ondelete="CASCADE",
+        ),
+        Index(
+            ANNOTATION_INVESTIGATION_SESSION_ID_INDEX,
+            "investigation_session_id",
+            postgresql_where=text("investigation_session_id IS NOT NULL"),
         ),
         Index(ANNOTATION_OWNER_ID_INDEX, "owner_id"),
         Index(ANNOTATION_SESSION_ID_INDEX, "session_id"),
