@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 from task_fixtures import TaskAppFixture, build_task_app
-from test_importer import _create_importer_task
+from test_importer import _PARSER_SCRIPT, _create_importer_task
 
 from kitaru.api_models.v1.imports import MAX_IMPORT_FAILURES, ImportStats
 from kitaru.task.importer import SessionImportError, run
@@ -64,6 +64,31 @@ async def _run_failing_import(
     with pytest.raises(SessionImportError, match="parser exploded"):
         await run(task_app.client, str(task_id))
     return ImportStats.model_validate(json.loads(result_path.read_text()))
+
+
+async def test_run_continues_after_an_oversized_session(
+    task_app: TaskAppFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A later valid item can still use the rejected session's identity."""
+    task_id, plugin_path = await _create_importer_task(
+        task_app, _PARSER_SCRIPT, tmp_path
+    )
+    payload_path = tmp_path / "payload.json"
+    payload_path.write_text(json.dumps({"node_count": 2}))
+    result_path = tmp_path / "result.json"
+    monkeypatch.setattr("kitaru.task.importer.MAX_INITIAL_NODES", 1)
+    monkeypatch.setenv("KITARU_TASK_PLUGIN_PATH", str(plugin_path))
+    monkeypatch.setenv("KITARU_TASK_PAYLOAD_PATH", str(payload_path))
+    monkeypatch.setenv("KITARU_TASK_RESULT_PATH", str(result_path))
+
+    await run(task_app.client, str(task_id))
+
+    stats = ImportStats.model_validate_json(result_path.read_text())
+    assert stats.fatal_error is None
+    assert (stats.failed, stats.created, stats.skipped) == (2, 1, 0)
+    assert stats.failures[1].line == 2
+    assert stats.failures[1].external_id == "session-1"
+    assert "initial nodes" in stats.failures[1].error
 
 
 async def test_run_records_fatal_error_after_item_failures(

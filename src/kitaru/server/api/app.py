@@ -202,7 +202,15 @@ def _register_request_validation_exception_handler(app: FastAPI) -> None:
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
         _ = request
-        errors = replace_non_finite_floats(jsonable_encoder(exc.errors()))
+        details = [dict(error) for error in exc.errors()]
+        # Node-count and whole-request errors can carry the entire trace.
+        # Keep the location and message without encoding all the nodes again.
+        if isinstance(exc.body, dict) and isinstance(exc.body.get("nodes"), list):
+            for error in details:
+                value = error.get("input")
+                if value is exc.body or value is exc.body["nodes"]:
+                    error.pop("input", None)
+        errors = replace_non_finite_floats(jsonable_encoder(details))
         return JSONResponse(status_code=422, content={"detail": errors})
 
 
@@ -396,7 +404,7 @@ def create_app(settings: APISettings) -> FastAPI:
         lifespan=lifespan,
         root_path=settings.ROOT_URL_PATH,
     )
-    app.add_middleware(GZipMiddleware, minimum_size=1024)
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_allow_origins,

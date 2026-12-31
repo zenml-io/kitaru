@@ -78,6 +78,20 @@ async def test_ingest_stores_all_nodes_and_rollups(client: httpx.AsyncClient) ->
     assert full["nodes"][-1]["outputs"] == body["nodes"][-1]["outputs"]
 
 
+async def test_ingest_rejects_oversized_trace_without_echoing_nodes(
+    client: httpx.AsyncClient,
+) -> None:
+    """A request over the limit must not produce another multi-MB payload."""
+    body = _body(str(uuid.uuid4()), node_count=10_002)
+    response = await client.post("/api/v1/sessions/ingest", json=body)
+    assert response.status_code == 422
+    assert len(response.content) < 1024
+    [error] = response.json()["detail"]
+    assert error["loc"] == ["body", "nodes"]
+    assert error["type"] == "too_long"
+    assert "input" not in error
+
+
 async def test_ingest_retry_preserves_successful_duplicate(
     client: httpx.AsyncClient,
 ) -> None:
@@ -155,4 +169,5 @@ async def test_ingest_rejects_duplicate_nodes_across_batches(
     body["nodes"][-1]["external_id"] = body["nodes"][0]["external_id"]
     response = await client.post("/api/v1/sessions/ingest", json=body)
     assert response.status_code == 422
+    assert len(response.content) < 1024
     assert (await client.get("/api/v1/sessions")).json()["items"] == []

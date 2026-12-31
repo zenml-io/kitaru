@@ -14,8 +14,10 @@
 """Tests for blob use cases."""
 
 import hashlib
+import threading
 import uuid
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -152,6 +154,38 @@ async def test_upload_blob_streams_in_chunks(
     )
     assert await data_store.get(blob.sha256) == b"abcdef"
     assert blob.sha256 == hashlib.sha256(b"abcdef").hexdigest()
+
+
+async def test_large_upload_hashes_off_the_event_loop(
+    repository: FakeBlobRepository,
+    data_store: FakeBlobDataStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = b"a" * 100 + b"b" * (2 * 1024 * 1024)
+    service = BlobService(
+        repository,
+        BlobDataStores(
+            {BlobStorageBackend.DATABASE: data_store}, BlobStorageBackend.DATABASE
+        ),
+        len(data),
+    )
+    loop_thread = threading.get_ident()
+    threads: list[int] = []
+
+    def sha256(content: bytes = b"") -> object:
+        threads.append(threading.get_ident())
+        return hashlib.sha256(content)
+
+    monkeypatch.setattr(
+        "kitaru.server.application.services.blob_service.hashlib",
+        SimpleNamespace(sha256=sha256),
+    )
+    blob, _ = await service.upload_blob(
+        _chunks(data[:100], data[100:]), "application/octet-stream", ACTOR
+    )
+    assert threads and loop_thread not in threads
+    assert blob.sha256 == hashlib.sha256(data).hexdigest()
+    assert await data_store.get(blob.sha256) == data
 
 
 async def test_upload_blob_too_large(service: BlobService) -> None:

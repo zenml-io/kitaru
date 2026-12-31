@@ -19,10 +19,12 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from kitaru.api_models.v1.session import SessionCreateRequest, SessionOrigin
 from kitaru.api_models.v1.session_node import (
     NodeLink,
     NodeStatus,
     NodeType,
+    SessionIngestRequest,
     SessionNodeBatchRequest,
     SessionNodeCreateRequest,
     SessionNodeResponse,
@@ -142,6 +144,17 @@ def test_batch_over_cap_rejected() -> None:
     """Reject a batch larger than the maximum node count."""
     with pytest.raises(ValidationError):
         SessionNodeBatchRequest(nodes=[_node(f"n{i}") for i in range(501)])
+
+
+def test_atomic_ingest_accepts_large_traces_but_bounds_node_count() -> None:
+    session = SessionCreateRequest(
+        origin=SessionOrigin.IMPORTED, inputs=None, outputs=None
+    )
+    # A default LangGraph recording can have a root plus 10,000 children.
+    nodes = [_node(f"n{i}") for i in range(10_001)]
+    assert len(SessionIngestRequest(session=session, nodes=nodes).nodes) == 10_001
+    with pytest.raises(ValidationError, match="at most 10001"):
+        SessionIngestRequest(session=session, nodes=[*nodes, _node("extra")])
 
 
 def test_reasoning_joins_selected_strings() -> None:
