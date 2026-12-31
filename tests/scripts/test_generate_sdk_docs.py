@@ -260,6 +260,7 @@ API_MODELS_DOC_EXCLUSIONS: dict[str, frozenset[str]] = {
         }
     ),
     # Batch and report size caps.
+    "kitaru.api_models.v1.session_node": frozenset({"MAX_INITIAL_NODES"}),
     "kitaru.api_models.v1.insight": frozenset(
         {
             "MAX_INSIGHT_BATCH_SIZE",
