@@ -34,8 +34,8 @@ from kitaru.api_models.v1.session import (
 )
 from kitaru.json_pointer import resolve_json_pointer
 
-# Atomic creation carries the whole trace, unlike incremental recording batches.
-MAX_INITIAL_NODES = 10_000
+# Atomic copies must fit a root plus the 10,000 children recorded by default.
+MAX_INITIAL_NODES = 10_001
 
 
 class NodeType(StrEnum):

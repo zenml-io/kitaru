@@ -10628,7 +10628,7 @@
             "items": {
               "$ref": "#/components/schemas/SessionNodeCreateRequest"
             },
-            "maxItems": 10000,
+            "maxItems": 10001,
             "title": "Nodes",
             "type": "array"
           },

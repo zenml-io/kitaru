@@ -39,8 +39,8 @@ async def test_oversized_initial_tree_reports_a_bounded_import_error() -> None:
     async for app in build_task_app():
         parsed = imported_session(
             "oversized",
-            [imported_node("root", [imported_node(f"n{i}") for i in range(10_000)])],
+            [imported_node("root", [imported_node(f"n{i}") for i in range(10_001)])],
         )
-        with pytest.raises(SessionImportError, match="10000 initial nodes"):
+        with pytest.raises(SessionImportError, match="10001 initial nodes"):
             await ingest_session(app.client, parsed, app.agent.id, "langfuse")
         assert (await app.client.sessions.list(SessionListParams())).items == []

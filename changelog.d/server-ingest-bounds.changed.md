@@ -1,2 +1,2 @@
-- Reduced server stalls during large blob uploads and response compression. Atomic session ingestion now accepts up to 10,000 initial nodes per request. The 500-node limit for incremental updates is unchanged.
+- Reduced server stalls during large blob uploads and response compression. Atomic session ingestion, including workspace push, now accepts up to 10,001 initial nodes per request. The 500-node limit for incremental updates is unchanged.
 - Added PostgreSQL indexes for recent sessions by agent, replay evaluations, replay configurations, and investigation annotations.

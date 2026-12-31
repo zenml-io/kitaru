@@ -109,6 +109,10 @@ class SessionImportError(Exception):
     """Raised when a parser fails while starting or advancing."""
 
 
+class _SessionTooLarge(SessionImportError):
+    """A single trace exceeds the atomic ingest limit."""
+
+
 class ImportedNode(BaseModel):
     """Provider data normalized for node ingestion."""
 
@@ -609,7 +613,7 @@ async def ingest_session(
     """
     nodes = flatten_nodes(parsed.nodes)
     if len(nodes) > MAX_INITIAL_NODES:
-        raise SessionImportError(
+        raise _SessionTooLarge(
             f"An imported session can have at most {MAX_INITIAL_NODES} initial nodes"
         )
     request = SessionIngestRequest(
@@ -809,7 +813,7 @@ async def run(client: KitaruAPIClient, task_id: str) -> None:
                             session = await ingest_session(
                                 client, item, details.agent_id, details.provider
                             )
-                        except APIError as exc:
+                        except (APIError, _SessionTooLarge) as exc:
                             _record_failure(
                                 ImportFailure(
                                     line=line,

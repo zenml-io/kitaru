@@ -150,9 +150,10 @@ def test_atomic_ingest_accepts_large_traces_but_bounds_node_count() -> None:
     session = SessionCreateRequest(
         origin=SessionOrigin.IMPORTED, inputs=None, outputs=None
     )
-    nodes = [_node(f"n{i}") for i in range(10_000)]
-    assert len(SessionIngestRequest(session=session, nodes=nodes).nodes) == 10_000
-    with pytest.raises(ValidationError, match="at most 10000"):
+    # A default LangGraph recording can have a root plus 10,000 children.
+    nodes = [_node(f"n{i}") for i in range(10_001)]
+    assert len(SessionIngestRequest(session=session, nodes=nodes).nodes) == 10_001
+    with pytest.raises(ValidationError, match="at most 10001"):
         SessionIngestRequest(session=session, nodes=[*nodes, _node("extra")])
 
 

@@ -202,7 +202,15 @@ def _register_request_validation_exception_handler(app: FastAPI) -> None:
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
         _ = request
-        errors = replace_non_finite_floats(jsonable_encoder(exc.errors()))
+        details = exc.errors()
+        for error in details:
+            # Do not encode and compress the entire rejected trace again.
+            if error.get("type") == "too_long" and error.get("loc") == (
+                "body",
+                "nodes",
+            ):
+                error.pop("input", None)
+        errors = replace_non_finite_floats(jsonable_encoder(details))
         return JSONResponse(status_code=422, content={"detail": errors})
 
 

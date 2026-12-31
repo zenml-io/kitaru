@@ -161,7 +161,7 @@ async def test_large_upload_hashes_off_the_event_loop(
     data_store: FakeBlobDataStore,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    data = b"x" * (2 * 1024 * 1024)
+    data = b"a" * 100 + b"b" * (2 * 1024 * 1024)
     service = BlobService(
         repository,
         BlobDataStores(
