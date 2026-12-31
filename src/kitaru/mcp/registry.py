@@ -19,7 +19,9 @@ from mcp.types import CallToolResult, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, ValidationError, create_model
 
 from kitaru.mcp.apps import (
+    CALIBRATION_VIEW_URI,
     CALIBRATION_WINDOW_URI,
+    EXPERIMENT_VIEW_URI,
     FAILURE_MATRIX_URI,
     SESSION_VIEWER_URI,
     ui_meta,
@@ -40,6 +42,14 @@ from kitaru.mcp.models.calibration import (
     CalibrationPageWrite,
     CalibrationWindowRequest,
     CalibrationWindowResult,
+)
+from kitaru.mcp.models.calibration_view import (
+    CalibrationDataRequest,
+    CalibrationDataResult,
+    CalibrationViewRequest,
+    CalibrationViewResult,
+    CalibrationWriteRequest,
+    CalibrationWriteResult,
 )
 from kitaru.mcp.models.common import (
     ActivityReadResult,
@@ -65,6 +75,12 @@ from kitaru.mcp.models.connections import (
 )
 from kitaru.mcp.models.docs import DocsSearchRequest, DocsSearchResult
 from kitaru.mcp.models.evaluators import EvaluatorsManageRequest
+from kitaru.mcp.models.experiment_view import (
+    ExperimentDataRequest,
+    ExperimentDataResult,
+    ExperimentViewRequest,
+    ExperimentViewResult,
+)
 from kitaru.mcp.models.failure_matrix import (
     FailureCellRequest,
     FailureCellResult,
@@ -99,6 +115,13 @@ from kitaru.mcp.tools.calibration import (
     handle_calibration_window,
     handle_calibration_write,
 )
+from kitaru.mcp.tools.calibration_view import (
+    handle_calibration_data,
+    handle_calibration_view,
+)
+from kitaru.mcp.tools.calibration_view import (
+    handle_calibration_write as handle_calibration_view_write,
+)
 from kitaru.mcp.tools.cohorts import handle_cohorts_manage
 from kitaru.mcp.tools.connections import (
     handle_connection_read,
@@ -107,6 +130,10 @@ from kitaru.mcp.tools.connections import (
 from kitaru.mcp.tools.destructive import handle_delete, handle_workflow_cancel
 from kitaru.mcp.tools.docs import handle_docs_search
 from kitaru.mcp.tools.evaluators import handle_evaluators_manage
+from kitaru.mcp.tools.experiment_view import (
+    handle_experiment_data,
+    handle_experiment_view,
+)
 from kitaru.mcp.tools.experiments import handle_experiments_manage
 from kitaru.mcp.tools.failure_matrix import handle_failure_cell, handle_failure_matrix
 from kitaru.mcp.tools.feedback import handle_feedback_draft
@@ -272,10 +299,35 @@ def _annotations(
     )
 
 
+_APP_ONLY_CALIBRATION_TOOLS = frozenset(
+    {"kitaru_calibration_data", "kitaru_calibration_view_write"}
+)
+
+
 def _get_tool_function(spec: ToolSpec) -> Callable[..., Awaitable[CallToolResult]]:
     """Build the MCP tool function that runs `spec` with the server's state."""
 
     async def call_tool(request: object, context: Context) -> CallToolResult:
+        # Enforce the app-only boundary server-side for calibration tools: hosts
+        # that did not negotiate MCP Apps must never let the model read held-out
+        # Test results or self-confirm agent proposals.
+        if (
+            spec.name in _APP_ONLY_CALIBRATION_TOOLS
+            and context.request_context.session is not None
+            and not client_supports_apps(context)
+        ):
+            return protocol_result(
+                error_result(
+                    spec.result_type,
+                    MCPToolError(
+                        "permission_denied",
+                        f"{spec.name} is only available inside the interactive "
+                        "Kitaru MCP App view.",
+                        recovery="Open kitaru_calibration_view in an MCP "
+                        "Apps-enabled host.",
+                    ),
+                )
+            )
         # A stateless request can leave the client's capabilities out.
         if (
             spec.needs_apps
@@ -490,6 +542,78 @@ TOOL_SPECS = (
         meta=ui_meta(SESSION_VIEWER_URI, visibility=["app"]),
     ),
     ToolSpec(
+        name="kitaru_experiment_view",
+        minimum_mode=CapabilityMode.READ_ONLY,
+        description=_describe(
+            """
+        Show an experiment run's evaluation results as an interactive view.
+
+        For each evaluation the run pinned, the result compares the recorded
+        baseline sessions with the result sessions the replays produced: mean or
+        pass rate on each side and the change. Pass `experiment_id` (id or name)
+        for an experiment's newest run, `experiment_run_id` for one run, or
+        nothing for the newest run anywhere. Pass `compare_run_id`, another run
+        of the same experiment, to measure the opened run against it over the
+        recordings both replayed.
+        """
+        ),
+        annotations=_annotations(read_only=True, destructive=False, idempotent=True),
+        request_type=ExperimentViewRequest,
+        result_type=ExperimentViewResult,
+        run=handle_experiment_view,
+        meta=ui_meta(EXPERIMENT_VIEW_URI),
+    ),
+    ToolSpec(
+        name="kitaru_experiment_data",
+        minimum_mode=CapabilityMode.READ_ONLY,
+        description=(
+            "Read experiments, a run, or one replay's sessions and evaluations "
+            "for the experiment view."
+        ),
+        annotations=_annotations(read_only=True, destructive=False, idempotent=True),
+        request_type=ExperimentDataRequest,
+        result_type=ExperimentDataResult,
+        run=handle_experiment_data,
+        # Only the experiment view calls this; hosts keep it out of the model's
+        # tools.
+        meta=ui_meta(EXPERIMENT_VIEW_URI, visibility=["app"]),
+    ),
+    ToolSpec(
+        name="kitaru_calibration_view",
+        minimum_mode=CapabilityMode.READ_ONLY,
+        description=_describe(
+            """
+        Open an evaluator's interactive calibration workbench.
+
+        Shows version history, agreement with Wilson confidence intervals,
+        what calibration needs next, disagreements grouped by root cause,
+        session transcripts, and human review/labeling controls. Pass
+        `evaluator_id` (id or name), optional `version`, and optional `tab`.
+        Held-out Test-set agreement and labels stay inside the interactive view.
+        """
+        ),
+        annotations=_annotations(read_only=True, destructive=False, idempotent=True),
+        request_type=CalibrationViewRequest,
+        result_type=CalibrationViewResult,
+        run=handle_calibration_view,
+        meta=ui_meta(CALIBRATION_VIEW_URI),
+    ),
+    ToolSpec(
+        name="kitaru_calibration_data",
+        minimum_mode=CapabilityMode.READ_ONLY,
+        description=(
+            "Read evaluators, calibration metrics, session transcripts, and "
+            "version code diffs for the calibration workbench."
+        ),
+        annotations=_annotations(read_only=True, destructive=False, idempotent=True),
+        request_type=CalibrationDataRequest,
+        result_type=CalibrationDataResult,
+        run=handle_calibration_data,
+        # Only the calibration workbench calls this; hosts keep it out of the
+        # model's tools so held-out Test-set data never enters model context.
+        meta=ui_meta(CALIBRATION_VIEW_URI, visibility=["app"]),
+    ),
+    ToolSpec(
         name="kitaru_calibration_window",
         minimum_mode=CapabilityMode.READ_ONLY,
         description=_describe(
@@ -621,6 +745,22 @@ TOOL_SPECS = (
         result_type=ViewerWriteResult,
         run=handle_viewer_write,
         meta=ui_meta(SESSION_VIEWER_URI, visibility=["app"]),
+    ),
+    ToolSpec(
+        name="kitaru_calibration_view_write",
+        minimum_mode=CapabilityMode.STANDARD,
+        description=(
+            "Save a reviewer's calibration confirmation, human label, label "
+            "deletion, version decision, calibration run, or auto-calibrate "
+            "control from the calibration workbench."
+        ),
+        annotations=_annotations(read_only=False, destructive=False, idempotent=False),
+        request_type=CalibrationWriteRequest,
+        result_type=CalibrationWriteResult,
+        run=handle_calibration_view_write,
+        # Human-driven mutations triggered only by explicit UI clicks in the
+        # calibration workbench; hosts keep this out of the model's tools.
+        meta=ui_meta(CALIBRATION_VIEW_URI, visibility=["app"]),
     ),
     ToolSpec(
         name="kitaru_calibration_write",
