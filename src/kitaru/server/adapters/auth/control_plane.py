@@ -22,6 +22,7 @@ from functools import cached_property, partial
 from importlib.metadata import version
 from time import monotonic
 from typing import Any, NamedTuple
+from weakref import WeakValueDictionary
 
 import httpx
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -143,19 +144,30 @@ class _AuthorizedAccount(NamedTuple):
     expires_at: float
 
 
+class _PendingApproval:
+    """Mark checks of the same key that began before its next invalidation."""
+
+
 class _AuthorizationCache:
     """Short-lived API key approvals for one server and workspace."""
 
     def __init__(self) -> None:
         self._workspace: tuple[uuid.UUID, WorkspaceIdentity] | None = None
         self._workspace_expires_at = 0.0
-        self.generation = 0
+        # Only in-flight requests keep a marker alive, including across commit.
+        # Canceled requests and rollbacks leave no record of arbitrary keys.
+        self._pending: WeakValueDictionary[bytes, _PendingApproval] = (
+            WeakValueDictionary()
+        )
         self.accounts: OrderedDict[bytes, _AuthorizedAccount] = OrderedDict()
+
+    def begin(self, digest: bytes) -> _PendingApproval:
+        """Track an authorization until it commits or the key is rejected."""
+        return self._pending.setdefault(digest, _PendingApproval())
 
     def invalidate(self, digest: bytes) -> None:
         """Supersede committed and pending approvals for a rejected or rechecked key."""
-        # One generation avoids keeping a record of every rejected credential.
-        self.generation += 1
+        self._pending.pop(digest, None)
         self.accounts.pop(digest, None)
 
     def lookup(self, server_id: uuid.UUID, digest: bytes) -> _AuthorizedAccount | None:
@@ -182,21 +194,21 @@ class _AuthorizationCache:
 
     def remember(
         self,
-        generation: int,
+        pending: _PendingApproval | None,
         workspace: tuple[uuid.UUID, WorkspaceIdentity],
         digest: bytes | None,
         account: _AuthorizedAccount,
     ) -> None:
         """Publish a committed approval without extending older approvals."""
         now = monotonic()
-        current = generation == self.generation and account.expires_at > now
-        if self._workspace != workspace:
+        current = digest is None or self._pending.get(digest) is pending
+        if self._workspace is not None and self._workspace != workspace:
             # Even a late commit can change the stored workspace. Drop stale
             # approvals without trusting that commit to authorize a key.
-            self.generation += 1
+            self._pending.clear()
             self.accounts.clear()
             self._workspace = None
-        if not current:
+        if not current or account.expires_at <= now:
             return
         if self._workspace is None or self._workspace_expires_at <= now:
             self._workspace = workspace
@@ -419,9 +431,13 @@ class ControlPlaneAuthenticator:
             if for_login:
                 cache.invalidate(digest)
             elif (cached := cache.lookup(self._server_id, digest)) is not None:
-                return await self._resolve_cached_account(cached)
+                try:
+                    return await self._resolve_cached_account(cached)
+                except ControlPlaneError:
+                    cache.invalidate(digest)
+                    raise
 
-        generation = cache.generation
+        pending = cache.begin(digest) if digest is not None else None
         expires_at = monotonic() + _AUTH_CACHE_SECONDS
         try:
             authorization = await self._client.authorize_user(
@@ -468,7 +484,7 @@ class ControlPlaneAuthenticator:
             )
             publish = partial(
                 cache.remember,
-                generation,
+                pending,
                 (self._server_id, identity),
                 digest,
                 approval,

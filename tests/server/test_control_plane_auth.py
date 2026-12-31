@@ -319,13 +319,43 @@ async def test_changed_account_link_cannot_use_an_old_approval(
     account_repository: FakeAccountRepository,
 ) -> None:
     """A cached key cannot claim an account reassigned to another identity."""
-    auth, _ = build_authenticator(account_repository, control_plane_user())
+    auth, client = build_authenticator(account_repository, control_plane_user())
     account = (await auth.authenticate(KEY)).account
     await account_repository.update(
         account.model_copy(update={"external_id": uuid.uuid4()})
     )
     with pytest.raises(ControlPlaneError):
         await auth.authenticate(KEY)
+    await account_repository.update(account)
+    client.error = ControlPlaneError("Revoked.")
+    with pytest.raises(ControlPlaneError, match="Revoked"):
+        await auth.authenticate(KEY)
+
+
+async def test_unrelated_logins_do_not_discard_concurrent_key_approvals(
+    account_repository: FakeAccountRepository,
+) -> None:
+    """Keep both cold fills when a different credential fails before commit."""
+    client = FakeControlPlaneClient(user=control_plane_user())
+    pending: list[Callable[[], None]] = []
+    auth = ControlPlaneAuthenticator(
+        client=client,
+        account_repository=account_repository,
+        server_settings_repository=FakeServerSettingsRepository(),
+        server_id=SERVER_ID,
+        after_commit=pending.append,
+    )
+    await auth.authenticate(KEY)
+    await auth.authenticate(KEY + "2")
+    client.error = ControlPlaneError("Revoked.")
+    with pytest.raises(ControlPlaneError, match="Revoked"):
+        await auth.authenticate(KEY + "3", for_login=True)
+    for publish in pending:
+        publish()
+
+    await auth.authenticate(KEY)
+    await auth.authenticate(KEY + "2")
+    assert client.received_credentials == [KEY, KEY + "2", KEY + "3"]
 
 
 async def test_a_workspace_move_invalidates_pending_and_committed_key_approvals(

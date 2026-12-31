@@ -157,8 +157,11 @@ def get_auth_service(
         def after_commit(publish: Callable[[], None]) -> None:
             session = auth_session.sync_session
             transaction = session.get_transaction()
+            if transaction is None or session.in_nested_transaction():
+                return
 
-            @event.listens_for(session, "after_commit", once=True)
+            # A request can release savepoints before its outer commit.
+            @event.listens_for(session, "after_commit")
             def publish_approval(committed: Session) -> None:
                 # Ignore savepoints and commits after a failed auth transaction.
                 if (

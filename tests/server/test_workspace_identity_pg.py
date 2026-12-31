@@ -321,7 +321,11 @@ async def test_a_sign_in_whose_commit_fails_leaves_the_workspace_alone(
         assert await repository.get_workspace_identity() is None
         assert contexts == []
         await service.resolve(key)
+        async with session.begin_nested():
+            await session.execute(text("SELECT 1"))
+        assert not control_plane.auth_cache.accounts
         await session.commit()
+        await service.resolve(key)
         assert control_plane.received_credentials == [key, key]
         assert await repository.get_workspace_identity() == WORKSPACE
         assert contexts[-1].items() >= WORKSPACE.model_dump().items()
