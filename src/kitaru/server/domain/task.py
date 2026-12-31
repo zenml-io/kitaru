@@ -64,6 +64,8 @@ __all__ = [
     "TaskAttemptMismatch",
     "TaskDetails",
     "TaskNotFound",
+    "TaskNotInFlight",
+    "TaskNotRunning",
     "TaskResultSessionAlreadyLinked",
     "TaskResultSessionMissing",
     "TaskRunSpec",
@@ -237,6 +239,18 @@ class TaskNotRunning(ConflictError):
             task_id: Id of the task.
         """
         super().__init__(f"Task {task_id} is not running")
+
+
+class TaskNotInFlight(ConflictError):
+    """Raised when an operation requires a claimed or running task."""
+
+    def __init__(self, task_id: uuid.UUID) -> None:
+        """Initialize the error.
+
+        Args:
+            task_id: Id of the task.
+        """
+        super().__init__(f"Task {task_id} is not in flight")
 
 
 class TaskResultTooLarge(PayloadTooLargeError):
@@ -535,6 +549,15 @@ class Task(DomainModel):
         """
         if self.status is not TaskStatus.RUNNING:
             raise TaskNotRunning(self.id)
+
+    def check_in_flight(self) -> None:
+        """Require the task to be claimed or running.
+
+        Raises:
+            TaskNotInFlight: The task is neither claimed nor running.
+        """
+        if self.status not in (TaskStatus.CLAIMED, TaskStatus.RUNNING):
+            raise TaskNotInFlight(self.id)
 
     def is_stale(self, now: datetime, timeout_seconds: int) -> bool:
         """Report whether an in-flight task missed the heartbeat window.

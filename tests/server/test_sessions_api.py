@@ -1289,9 +1289,9 @@ async def test_update_session_denies_a_task_token_for_another_tasks_session(
     auth_service: AuthService,
 ) -> None:
     """Observe HTTP 403 when a task token updates a session it does not own."""
-    owner_task = await create_agent_task(task_repository, uuid.uuid4())
+    caller_task = await create_agent_task(task_repository, uuid.uuid4(), running=True)
     session = await create_session(
-        session_repository, uuid.uuid4(), agent_id=uuid.uuid4(), task_id=owner_task.id
+        session_repository, uuid.uuid4(), agent_id=uuid.uuid4(), task_id=uuid.uuid4()
     )
     client = _build_task_scoped_app(
         session_repository,
@@ -1301,7 +1301,7 @@ async def test_update_session_denies_a_task_token_for_another_tasks_session(
         auth_service,
     )
     async with client:
-        token = _task_token(auth_service, account)
+        token = _task_token(auth_service, account, task_id=caller_task.id)
         response = await client.patch(
             f"/api/v1/sessions/{session.id}",
             json={"name": "renamed"},
@@ -1319,12 +1319,12 @@ async def test_ingest_session_nodes_denies_a_task_token_for_another_tasks_sessio
     auth_service: AuthService,
 ) -> None:
     """Observe HTTP 403 for a task token ingesting nodes into an unowned session."""
-    owner_task = await create_agent_task(task_repository, uuid.uuid4())
+    caller_task = await create_agent_task(task_repository, uuid.uuid4(), running=True)
     session = await create_session(
         session_repository,
         uuid.uuid4(),
         agent_id=uuid.uuid4(),
-        task_id=owner_task.id,
+        task_id=uuid.uuid4(),
         status=SessionStatus.IN_PROGRESS,
     )
     client = _build_task_scoped_app(
@@ -1335,7 +1335,7 @@ async def test_ingest_session_nodes_denies_a_task_token_for_another_tasks_sessio
         auth_service,
     )
     async with client:
-        token = _task_token(auth_service, account)
+        token = _task_token(auth_service, account, task_id=caller_task.id)
         response = await client.post(
             f"/api/v1/sessions/{session.id}/nodes",
             json={

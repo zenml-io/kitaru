@@ -387,6 +387,10 @@ class SessionService:
             actor: Caller context.
 
         Raises:
+            TaskNotFound: A task principal names a task that no longer exists.
+            TaskNotRunning: A task principal's task is not running.
+            TaskAttemptMismatch: A task principal's token is fenced by an
+                attempt the task has moved past.
             SessionNotFound: No session has this id.
             SessionAccessDenied: A task principal does not own the session.
             SessionNotUpdatable: The session is not in progress.
@@ -399,11 +403,11 @@ class SessionService:
         Returns:
             Updated session.
         """
+        await check_task_attempt(actor, self._tasks)
         session = await self._repository.get(
             session_id, include_payloads=False, exclusive=True
         )
         check_task_session_write(session_id, session.task_id, actor)
-        await check_task_attempt(actor, self._tasks)
         session.check_update()
         fields = command.model_fields_set
         target_status = session.status

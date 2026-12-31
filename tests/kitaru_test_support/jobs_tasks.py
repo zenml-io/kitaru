@@ -358,6 +358,20 @@ class FakeTaskRepository:
             raise TaskNotFound(task_id)
         return task.model_copy()
 
+    async def lock_shared(self, task_id: uuid.UUID) -> Task:
+        """Load a task by id under a shared lock, a no-op in memory.
+
+        Args:
+            task_id: Id of the task.
+
+        Raises:
+            TaskNotFound: No task has this id.
+
+        Returns:
+            Stored task.
+        """
+        return await self.get(task_id)
+
     async def get_many(self, task_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, Task]:
         """Bulk-load tasks by id, keyed by id, missing ids omitted.
 
@@ -749,6 +763,7 @@ async def create_agent_task(
     labels: dict[str, str] | None = None,
     env: dict[str, str] | None = None,
     on_failure: TaskOnFailure = TaskOnFailure.ABORT,
+    running: bool = False,
 ) -> AgentTask:
     """Store an agent task in the fake repository.
 
@@ -760,6 +775,7 @@ async def create_agent_task(
         labels: Labels matched by worker scope selectors.
         env: Creator-set process environment extras.
         on_failure: Effect of a hard failure on the job.
+        running: Whether to claim and start the task before storing.
 
     Returns:
         Stored agent task.
@@ -774,6 +790,10 @@ async def create_agent_task(
         env=env if env is not None else {},
         on_failure=on_failure,
     )
+    if running:
+        now = datetime.now(UTC)
+        task.claim(uuid.uuid4(), now)
+        task.start(now)
     stored = await repository.create(task)
     assert isinstance(stored, AgentTask)
     return stored

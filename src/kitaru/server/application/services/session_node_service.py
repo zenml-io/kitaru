@@ -108,6 +108,10 @@ class SessionNodeService:
             actor: Caller context.
 
         Raises:
+            TaskNotFound: A task principal names a task that no longer exists.
+            TaskNotRunning: A task principal's task is not running.
+            TaskAttemptMismatch: A task principal's token is fenced by an
+                attempt the task has moved past.
             SessionNotFound: No session has this id.
             SessionAccessDenied: A task principal does not own the session.
             SessionNotIngestable: The session is not in progress, its origin
@@ -116,6 +120,7 @@ class SessionNodeService:
         Returns:
             Stored nodes in batch order, without payloads.
         """
+        await check_task_attempt(actor, self._tasks)
         # Node ids are minted for external ids this read does not find, so
         # two concurrent batches for one external id would both insert and
         # collide on the (session, external id) key. The lock also
@@ -124,7 +129,6 @@ class SessionNodeService:
             session_id, include_payloads=False, exclusive=True
         )
         check_task_session_write(session_id, session.task_id, actor)
-        await check_task_attempt(actor, self._tasks)
         session.check_node_ingest()
         if not batch:
             return []

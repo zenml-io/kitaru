@@ -33,6 +33,7 @@ from kitaru.server.domain.task import (
     InvalidTaskResult,
     Task,
     TaskAttemptMismatch,
+    TaskNotInFlight,
     TaskNotRunning,
 )
 
@@ -372,6 +373,23 @@ def test_check_running() -> None:
     _task(TaskStatus.RUNNING).check_running()
     with pytest.raises(TaskNotRunning):
         _task(TaskStatus.CLAIMED).check_running()
+
+
+def test_check_in_flight() -> None:
+    """In-flight checks accept claimed and running tasks and reject all others."""
+    _task(TaskStatus.CLAIMED).check_in_flight()
+    _task(TaskStatus.RUNNING).check_in_flight()
+    for status in (
+        TaskStatus.PENDING,
+        TaskStatus.COMPLETED,
+        TaskStatus.SKIPPED,
+        TaskStatus.FAILED,
+        TaskStatus.TIMED_OUT,
+        TaskStatus.CANCELED,
+        TaskStatus.ABANDONED,
+    ):
+        with pytest.raises(TaskNotInFlight):
+            _task(status).check_in_flight()
 
 
 def test_counted_hard_failure_skips_ignore_tasks() -> None:

@@ -219,6 +219,32 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
         row = await self._get_row(task_id, exclusive=exclusive)
         return row.to_domain()
 
+    async def lock_shared(self, task_id: uuid.UUID) -> Task:
+        """Load a task by id under a shared row lock, refreshing stored state.
+
+        Acquires ``FOR KEY SHARE`` with ``populate_existing=True`` so any
+        previously loaded copy in the session identity map is overwritten with
+        the locked row's committed columns.
+
+        Args:
+            task_id: Id of the task.
+
+        Raises:
+            TaskNotFound: No task has this id.
+
+        Returns:
+            Fresh stored task.
+        """
+        row = await self._session.get(
+            TaskORM,
+            task_id,
+            with_for_update={"read": True, "key_share": True},
+            populate_existing=True,
+        )
+        if row is None:
+            raise self._not_found(task_id)
+        return row.to_domain()
+
     async def get_many(self, task_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, Task]:
         """Bulk-load tasks by id, keyed by id, missing ids omitted.
 
@@ -446,16 +472,21 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
     ) -> tuple[dict[uuid.UUID, datetime | None], set[uuid.UUID]]:
         """Stamp heartbeat_at on the worker's in-flight tasks among the ids.
 
-        Writes only the heartbeat column, so a stamp cannot overwrite fields
-        concurrent writers committed since the caller last read the tasks.
-        Candidates are read unlocked first, then locked in id order with
-        ``SKIP LOCKED``, so a row a settlement transaction is mid-mutation on
-        is left unstamped for this tick rather than waited on. The candidate
-        filter is re-applied on the locked row, so a row that turns terminal
-        in the gap between the two reads lands in neither set rather than
-        being wrongly stamped. The owning job row is joined for its own
-        cancel request, which reaches a task before the sweep stamps it, and
-        joining leaves that row unlocked.
+        Writes only the heartbeat columns, locking matching rows in id order
+        with ``FOR NO KEY UPDATE SKIP LOCKED``. Because ``FOR NO KEY UPDATE``
+        conflicts with ``FOR UPDATE`` (used by status transitions) but not
+        ``FOR KEY SHARE`` (used by task-fenced writes), settlement transactions
+        leave a row unstamped without blocking the heartbeat while concurrent
+        session writes do not interfere.
+
+        Only ids the update did not stamp are re-checked unlocked afterward.
+        Rows that are still owned, in flight, and have no committed cancel
+        request on the task or its job were held by an uncommitted lock and
+        land in ``skipped``; rows that moved to a terminal status, were
+        requeued, or already carry a committed cancel request land in neither
+        set so the caller can stop them on the same tick. The owning job row is
+        joined for its own cancel request, which reaches a task before the
+        sweep stamps it, and joining leaves that row unlocked.
 
         Args:
             task_ids: Candidate task ids.
@@ -464,31 +495,22 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
 
         Returns:
             Cancel request time of the task, falling back to its job's, by id
-            for every stamped task, and the owned in-flight candidates whose
-            lock was held elsewhere and so were left unstamped.
+            for every stamped task, and the owned in-flight uncanceled
+            candidates whose lock was held elsewhere and so were left
+            unstamped.
         """
         if not task_ids:
             return {}, set()
+        requested_ids = list(dict.fromkeys(task_ids))
         candidate_filter = (
             TaskORM.worker_id == worker_id,
             TaskORM.status.in_(IN_FLIGHT_STATUS_VALUES),
         )
-        candidate_ids = set(
-            (
-                await self._session.scalars(
-                    select(TaskORM.id).where(
-                        TaskORM.id.in_(list(task_ids)), *candidate_filter
-                    )
-                )
-            ).all()
-        )
-        if not candidate_ids:
-            return {}, set()
         locked = (
             select(TaskORM.id)
-            .where(TaskORM.id.in_(candidate_ids), *candidate_filter)
+            .where(TaskORM.id.in_(requested_ids), *candidate_filter)
             .order_by(TaskORM.id.asc())
-            .with_for_update(skip_locked=True)
+            .with_for_update(key_share=True, skip_locked=True)
         )
         statement = (
             update(TaskORM)
@@ -503,7 +525,24 @@ class SQLTaskRepository(BaseSQLRepository[TaskORM]):
         rows = (await self._session.execute(statement)).all()
         await self._session.flush()
         stamped: dict[uuid.UUID, datetime | None] = {row[0]: row[1] for row in rows}
-        return stamped, candidate_ids - stamped.keys()
+        remaining = [task_id for task_id in requested_ids if task_id not in stamped]
+        if not remaining:
+            return stamped, set()
+        skipped = set(
+            (
+                await self._session.scalars(
+                    select(TaskORM.id)
+                    .join(JobORM, JobORM.id == TaskORM.job_id)
+                    .where(
+                        TaskORM.id.in_(remaining),
+                        *candidate_filter,
+                        TaskORM.cancel_requested_at.is_(None),
+                        JobORM.cancel_requested_at.is_(None),
+                    )
+                )
+            ).all()
+        )
+        return stamped, skipped
 
     async def lock_by_jobs(
         self, job_ids: Sequence[uuid.UUID], nowait: bool = False
