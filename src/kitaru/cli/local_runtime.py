@@ -27,6 +27,7 @@ import webbrowser
 from collections.abc import AsyncIterator, Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Literal, Protocol
 from urllib.parse import urlsplit
@@ -273,12 +274,9 @@ async def start_local_runtime(
         if running and not upgrade and not port_changed:
             action = "reused"
         else:
-
-            async def ensure_postgres() -> None:
-                await _ensure_image(
-                    runner, POSTGRES_IMAGE, pull_if_missing=True, progress=progress
-                )
-
+            ensure_postgres = partial(
+                _ensure_image, runner, POSTGRES_IMAGE, progress=progress
+            )
             if overridden:
                 # Fail on a missing local build before contacting a registry.
                 await _ensure_image(runner, image, pull_if_missing=False)
@@ -288,7 +286,6 @@ async def start_local_runtime(
                     _ensure_image(
                         runner,
                         image,
-                        pull_if_missing=True,
                         refresh=upgrade,
                         platform="linux/amd64",
                         progress=progress,
@@ -303,13 +300,7 @@ async def start_local_runtime(
                 action = "created"
             else:
                 action = "started"
-            compose_arguments = (
-                "up",
-                "-d",
-                "--pull",
-                "never",
-                "--remove-orphans",
-            )
+            compose_arguments = ("up", "-d", "--pull", "never", "--remove-orphans")
             try:
                 if state is not None and (state.server_image != image or port_changed):
                     _write_runtime_files(
@@ -718,7 +709,7 @@ async def _ensure_image(
     runner: ContainerCommandRunner,
     image: str,
     *,
-    pull_if_missing: bool,
+    pull_if_missing: bool = True,
     refresh: bool = False,
     platform: str | None = None,
     progress: Callable[[str], None] | None = None,

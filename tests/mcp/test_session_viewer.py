@@ -207,6 +207,8 @@ class _Info:
 
 
 class _Client:
+    base_url = "https://kitaru.example"
+
     def __init__(
         self, sessions: int = 2, annotations: list[AnnotationResponse] | None = None
     ) -> None:
@@ -332,6 +334,10 @@ async def test_the_viewer_page_reads_the_whole_session() -> None:
 
     data = envelope["data"]
     assert data["session"]["id"] == str(client.session_id)
+    assert data["links"] == {}
+    assert envelope["warnings"] == [
+        "The Kitaru UI link for this session could not be resolved."
+    ]
     assert (
         data["investigation"]["investigation_session"]["questions"][0]["key"]
         == "observation"
