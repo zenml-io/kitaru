@@ -31,6 +31,7 @@ from kitaru.api_models.v1.evaluation import (
     EvaluationResponse,
     EvaluationResult,
 )
+from kitaru.api_models.v1.experiment_run import EvaluationValue
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.replay import (
     BaselineEvaluationMode,
@@ -114,6 +115,20 @@ _TOKEN_USAGE = st.fixed_dictionaries(
         "reasoning_tokens": st.one_of(st.none(), st.integers(0, 100000)),
     }
 )
+
+
+def _assert_same_json_types(actual: Any, expected: Any) -> None:
+    """Reject bool-vs-number confusion that Python's == treats as equal."""
+    assert isinstance(actual, bool) is isinstance(expected, bool), (
+        f"Expected {expected!r} ({type(expected).__name__}), "
+        f"got {actual!r} ({type(actual).__name__})"
+    )
+    if isinstance(actual, dict) and isinstance(expected, dict):
+        for key in expected:
+            _assert_same_json_types(actual[key], expected[key])
+    elif isinstance(actual, list) and isinstance(expected, list):
+        for actual_item, expected_item in zip(actual, expected, strict=True):
+            _assert_same_json_types(actual_item, expected_item)
 
 
 def _wire_value(value: Any) -> Any:
@@ -482,12 +497,30 @@ def _list_params_inputs(
     return kwargs, expected
 
 
+@st.composite
+def _evaluation_value_inputs(
+    draw: st.DrawFn,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    result_kwargs, _ = draw(_evaluation_result_inputs())
+    result = EvaluationResult(**result_kwargs)
+    kwargs: dict[str, Any] = {
+        "score": result.score,
+        "value": result.value,
+        "passed": draw(st.one_of(st.none(), st.booleans())),
+        "min_score": result.min_score,
+        "max_score": result.max_score,
+        "target_score": result.target_score,
+    }
+    return kwargs, _wire_value(kwargs)
+
+
 # This is intentionally a bounded registry, not a claim about every API model.
 SELECTED_DTO_REGISTRY = (
     WireCase(ReplayCreateRequest, _replay_inputs(), True),
     WireCase(ToolLookupRequest, _tool_lookup_inputs(), True),
     WireCase(EvaluationResult, _evaluation_result_inputs(), True),
     WireCase(EvaluationResponse, _evaluation_response_inputs(), False),
+    WireCase(EvaluationValue, _evaluation_value_inputs(), False),
     WireCase(SessionCreateRequest, _session_create_inputs(), True),
     WireCase(SessionUpdateRequest, _session_update_inputs(), True),
     WireCase(SessionResponse, _session_response_inputs(), False),
@@ -509,6 +542,7 @@ def test_selected_dto_wire_projection(wire_case: WireCase, data: st.DataObject) 
     wire = model.model_dump(mode="json", exclude_unset=wire_case.exclude_unset)
 
     assert wire == expected
+    _assert_same_json_types(wire, expected)
     assert wire_case.model_type.model_validate(wire) == model
 
 

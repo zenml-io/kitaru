@@ -13,10 +13,19 @@
 #  permissions and limitations under the License.
 """Tests for evaluation API models."""
 
+import json
+import uuid
+from datetime import UTC, datetime
+
 import pytest
 from pydantic import ValidationError
 
-from kitaru.api_models.v1.evaluation import EvaluationDataType, EvaluationResult
+from kitaru.api_models.v1.evaluation import (
+    EvaluationDataType,
+    EvaluationResponse,
+    EvaluationResult,
+)
+from kitaru.api_models.v1.experiment_run import EvaluationValue
 
 
 def test_positional_bool_routes_to_score() -> None:
@@ -173,3 +182,55 @@ def test_score_bounds_reject_non_finite(field: str) -> None:
     """Reject a non-finite value on any of the three score bound fields."""
     with pytest.raises(ValidationError):
         EvaluationResult(name="accuracy", score=0.5, **{field: float("inf")})
+
+
+@pytest.mark.parametrize("score", [True, False, 1.0, 0.0, 0.5])
+def test_score_json_serialization_preserves_bool_and_float(score: float | bool) -> None:
+    """Preserve bool vs float score types across JSON dumps and wire round-trips."""
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    data_type = (
+        EvaluationDataType.BOOL if isinstance(score, bool) else EvaluationDataType.FLOAT
+    )
+    models = (
+        EvaluationResult(name="agrees", score=score),
+        EvaluationValue(score=score),
+        EvaluationResponse(
+            id=uuid.uuid4(),
+            owner_id=uuid.uuid4(),
+            created=now,
+            updated=now,
+            session_id=uuid.uuid4(),
+            name="agrees",
+            data_type=data_type,
+            score=score,
+        ),
+    )
+    for model in models:
+        dumped_py = model.model_dump()["score"]
+        dumped_json = model.model_dump(mode="json")["score"]
+        decoded_json = json.loads(model.model_dump_json())["score"]
+        assert type(dumped_py) is type(score)
+        assert type(dumped_json) is type(score)
+        assert type(decoded_json) is type(score)
+        assert decoded_json == score
+
+
+@pytest.mark.parametrize(
+    "model_type", [EvaluationResult, EvaluationResponse, EvaluationValue]
+)
+def test_score_serialization_schema_matches_validation(
+    model_type: type[EvaluationResult | EvaluationResponse | EvaluationValue],
+) -> None:
+    """Keep the score JSON schema identical in validation and serialization modes."""
+    validation_score = model_type.model_json_schema(mode="validation")["properties"][
+        "score"
+    ]
+    serialization_score = model_type.model_json_schema(mode="serialization")[
+        "properties"
+    ]["score"]
+    assert serialization_score == validation_score
+    assert serialization_score["anyOf"] == [
+        {"type": "number"},
+        {"type": "boolean"},
+        {"type": "null"},
+    ]
