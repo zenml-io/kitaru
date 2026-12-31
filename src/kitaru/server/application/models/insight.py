@@ -15,9 +15,17 @@
 
 import uuid
 from collections.abc import Mapping
-from typing import ClassVar
+from typing import Any, ClassVar
 
-from kitaru.api_models.v1.insight import InsightInput, InsightStatus
+from kitaru.api_models.v1.insight import (
+    InsightAction,
+    InsightCoverage,
+    InsightFinding,
+    InsightHighlight,
+    InsightInput,
+    InsightStatus,
+    SuggestedQuestion,
+)
 from kitaru.base import FrozenModel
 from kitaru.server.base import ListFilter
 from kitaru.server.filtering import (
@@ -59,6 +67,14 @@ class InsightCreate(FrozenModel):
 class InsightUpdate(FrozenModel):
     """Insight update command."""
 
+    name: str | None = None
     title: str | None = None
     summary: str | None = None
     status: InsightStatus | None = None
+    source_provider: str | None = None
+    coverage: InsightCoverage | None = None
+    highlight: InsightHighlight | None = None
+    next_step: InsightAction | None = None
+    findings: list[InsightFinding] | None = None
+    suggested_questions: list[SuggestedQuestion] | None = None
+    metadata: dict[str, Any] | None = None

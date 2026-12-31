@@ -17,6 +17,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import AsyncGenerator
+from pathlib import Path
 
 import pytest
 from pydantic import SecretStr
@@ -57,6 +58,7 @@ from kitaru.api_models.v1.session_node import (
     SessionIngestRequest,
     SessionNodeListParams,
 )
+from kitaru.cli import insights as insight_cli
 from kitaru.cli.output import CLIError
 from kitaru.cli.workspace_push import (
     PUSH_IMPORTED_FROM,
@@ -223,6 +225,55 @@ async def test_push_twice_copies_nothing_the_second_time(
         kind: counts["already_present"] for kind, counts in report.counts.items()
     } == before
     assert report.failures == 0
+
+
+async def test_push_after_updating_pushed_insight_from_file_does_not_duplicate(
+    source: KitaruAPIClient,
+    destination: KitaruAPIClient,
+    tmp_path: Path,
+) -> None:
+    """Updating a pushed insight via --insight-file keeps push idempotent."""
+    await seed_workspace(source)
+    await push(source, destination)
+    [pushed] = (await destination.insights.list(InsightListParams())).items
+
+    revised_file = tmp_path / "revised.json"
+    revised_file.write_text(
+        json.dumps(
+            {
+                "name": "tool-retries-v2",
+                "title": "Edited pushed report",
+                "findings": [
+                    {
+                        "id": "f2",
+                        "title": "Edited finding",
+                        "artifacts": [{"type": "text", "content": "Edited body."}],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    await insight_cli.update_insight(
+        destination,
+        pushed.id,
+        title=None,
+        summary=None,
+        clear_summary=False,
+        status=None,
+        insight_file=revised_file,
+    )
+
+    report = await push(source, destination)
+
+    assert report.counts["insights"]["copied"] == 0
+    assert report.counts["insights"]["already_present"] == 1
+    assert report.failures == 0
+    remaining = (await destination.insights.list(InsightListParams())).items
+    assert len(remaining) == 1
+    assert remaining[0].id == pushed.id
+    assert remaining[0].title == "Edited pushed report"
+    assert PUSH_METADATA_KEY in remaining[0].metadata
 
 
 async def test_push_again_copies_only_new_records_and_maps_old_sessions(

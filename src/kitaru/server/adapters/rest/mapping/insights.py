@@ -110,4 +110,6 @@ def insight_update_to_command(body: InsightUpdateRequest) -> InsightUpdate:
     Returns:
         Update command carrying only the fields the request set.
     """
-    return InsightUpdate(**body.model_dump(exclude_unset=True))
+    return InsightUpdate(
+        **{field: getattr(body, field) for field in body.model_fields_set}
+    )

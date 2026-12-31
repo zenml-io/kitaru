@@ -202,6 +202,30 @@ async def test_update(api_client: KitaruAPIClient) -> None:
     assert updated.summary == "new"
     assert updated.status == "reviewed"
 
+    replaced = await api_client.insights.update(
+        created.id,
+        InsightUpdateRequest(
+            name="insight-v2",
+            title="Insight v2",
+            summary=None,
+            findings=[
+                InsightFinding(
+                    id="f2",
+                    title="Revised finding",
+                    artifacts=[TextArtifact(content="updated")],
+                )
+            ],
+            metadata={"revision": 2},
+        ),
+    )
+    assert replaced.id == created.id
+    assert replaced.name == "insight-v2"
+    assert replaced.title == "Insight v2"
+    assert replaced.summary is None
+    assert replaced.status == "reviewed"
+    assert [finding.id for finding in replaced.findings] == ["f2"]
+    assert replaced.metadata == {"revision": 2}
+
 
 async def test_delete(api_client: KitaruAPIClient) -> None:
     """Delete an insight through the SDK."""

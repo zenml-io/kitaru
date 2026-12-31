@@ -30,6 +30,7 @@ from kitaru.api_models.v1.insight import (
 from kitaru.cli.input_files import read_utf8_file
 from kitaru.cli.output import CLIError, CommandResult, describe_validation_error
 from kitaru.cli.registration import list_params, page_result, resolve_asset
+from kitaru.cli.workspace_push_references import PUSH_METADATA_KEY
 
 
 def _parse_insight_input(value: str) -> InsightInput:
@@ -204,20 +205,55 @@ async def update_insight(
     summary: str | None,
     clear_summary: bool,
     status: InsightStatus | None,
+    insight_file: Path | None = None,
 ) -> CommandResult:
-    """Update only explicitly selected insight fields."""
+    """Update selected insight fields or replace report content from a file."""
+    if insight_file is not None and (
+        title is not None or summary is not None or clear_summary
+    ):
+        raise CLIError(
+            "invalid_arguments",
+            "--insight-file cannot be combined with --title, --summary, or "
+            "--clear-summary.",
+        )
     if summary is not None and clear_summary:
         raise CLIError(
             "invalid_arguments",
             "--summary and --clear-summary cannot be used together.",
         )
     fields: dict[str, Any] = {}
-    if title is not None:
-        fields["title"] = title
-    if summary is not None:
-        fields["summary"] = summary
-    elif clear_summary:
-        fields["summary"] = None
+    if insight_file is not None:
+        items = _parse_insight_file(insight_file)
+        if len(items) != 1:
+            raise CLIError(
+                "invalid_arguments",
+                "--insight-file must contain exactly one insight object.",
+            )
+        parsed = items[0]
+        metadata = dict(parsed.metadata)
+        if PUSH_METADATA_KEY not in metadata:
+            existing = await client.insights.get(insight_id)
+            if PUSH_METADATA_KEY in existing.metadata:
+                metadata[PUSH_METADATA_KEY] = existing.metadata[PUSH_METADATA_KEY]
+        fields = {
+            "name": parsed.name,
+            "title": parsed.title,
+            "summary": parsed.summary,
+            "source_provider": parsed.source_provider,
+            "coverage": parsed.coverage,
+            "highlight": parsed.highlight,
+            "next_step": parsed.next_step,
+            "findings": parsed.findings,
+            "suggested_questions": parsed.suggested_questions,
+            "metadata": metadata,
+        }
+    else:
+        if title is not None:
+            fields["title"] = title
+        if summary is not None:
+            fields["summary"] = summary
+        elif clear_summary:
+            fields["summary"] = None
     if status is not None:
         fields["status"] = status
     if not fields:

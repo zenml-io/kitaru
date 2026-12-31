@@ -18,12 +18,17 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any, NamedTuple
 
 import pytest
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from conftest import pg_session_with_engine, postgres_available
 from kitaru.api_models.v1.filter import FilterOp
 from kitaru.api_models.v1.insight import (
+    InsightAction,
+    InsightCoverage,
     InsightFinding,
+    InsightHighlight,
+    SuggestedQuestion,
     TextArtifact,
 )
 from kitaru.api_models.v1.job import JobKind
@@ -379,6 +384,13 @@ async def test_get_not_found(setup: Setup) -> None:
         await setup.insights.get(missing_id)
 
 
+async def test_get_exclusive(setup: Setup) -> None:
+    """Load an insight with a row lock, a no-op difference for the fake backend."""
+    created = await _create_insight(setup.insights, setup.owner_id, setup.agent_id)
+    loaded = await setup.insights.get(created.id, exclusive=True)
+    assert loaded == created
+
+
 async def test_query_filters_by_agent_id(setup: Setup) -> None:
     """Filter insights scoped to one agent."""
     matching = await _create_insight(setup.insights, setup.owner_id, setup.agent_id)
@@ -628,21 +640,130 @@ async def test_query_walks_pages(setup: Setup) -> None:
 
 
 async def test_update(setup: Setup) -> None:
-    """Persist title, summary, and status changes and renew the updated timestamp."""
-    created = await _create_insight(setup.insights, setup.owner_id, setup.agent_id)
+    """Persist report content and status updates while keeping provenance intact."""
+    analyzer_version_id = await setup.make_analyzer_version_id()
+    import_id = uuid.uuid4()
+    task_id = await setup.make_task_id(analyzer_version_id, import_id)
+    invocation_id = uuid.uuid4()
+    created = await _create_insight(
+        setup.insights,
+        setup.owner_id,
+        setup.agent_id,
+        analyzer_version_id=analyzer_version_id,
+        task_id=task_id,
+        import_id=import_id,
+        invocation_id=invocation_id,
+        analyzer_params={"threshold": 0.5},
+        params_hash="a" * 64,
+        source_provider="Langfuse",
+        coverage=InsightCoverage(sessions_analyzed=5),
+        next_step=InsightAction(label="Check", prompt="Check it."),
+    )
+    created.update_name("renamed-report")
     created.update_title("renamed")
     created.update_summary("new summary")
     created.update_status("reviewed")
+    created.update_source_provider("LangSmith")
+    created.update_coverage(InsightCoverage(sessions_analyzed=12, caveats=["sampled"]))
+    created.update_next_step(None)
+    created.update_findings_and_highlight(
+        [
+            InsightFinding(
+                id="f2",
+                title="Updated finding",
+                artifacts=[TextArtifact(content="updated root cause")],
+            )
+        ],
+        InsightHighlight(finding_id="f2", artifact_index=0),
+    )
+    created.update_suggested_questions([SuggestedQuestion(label="What changed?")])
+    created.update_metadata({"revision": 2})
+
     updated = await setup.insights.update(created)
+    assert updated.name == "renamed-report"
     assert updated.title == "renamed"
     assert updated.summary == "new summary"
     assert updated.status == "reviewed"
+    assert updated.source_provider == "LangSmith"
+    assert updated.coverage == InsightCoverage(
+        sessions_analyzed=12, caveats=["sampled"]
+    )
+    assert updated.highlight == InsightHighlight(finding_id="f2", artifact_index=0)
+    assert updated.next_step is None
+    assert [finding.id for finding in updated.findings] == ["f2"]
+    assert updated.suggested_questions == [SuggestedQuestion(label="What changed?")]
+    assert updated.metadata == {"revision": 2}
+    assert updated.analyzer_version_id == analyzer_version_id
+    assert updated.task_id == task_id
+    assert updated.import_id == import_id
+    assert updated.invocation_id == invocation_id
+    assert updated.analyzer_params == {"threshold": 0.5}
+    assert updated.params_hash == "a" * 64
     assert updated.created == created.created
     assert updated.updated is not None
     assert created.updated is not None
     assert updated.updated >= created.updated
     loaded = await setup.insights.get(created.id)
     assert loaded == updated
+
+
+async def test_update_only_writes_changed_jsonb_columns() -> None:
+    """Skip untouched JSONB columns and no-op writes while flushing type changes."""
+    if not await postgres_available():
+        pytest.skip("PostgreSQL is not reachable")
+    async with pg_session_with_engine() as (session, engine):
+        setup = await _seed_postgres(session)
+        created = await _create_insight(
+            setup.insights,
+            setup.owner_id,
+            setup.agent_id,
+            metadata={"flag": 1},
+        )
+        updates: list[str] = []
+
+        def record_update(
+            _conn: Any,
+            _cursor: Any,
+            statement: str,
+            _parameters: Any,
+            _context: Any,
+            _executemany: bool,
+        ) -> None:
+            if statement.lstrip().upper().startswith("UPDATE"):
+                updates.append(statement)
+
+        event.listen(engine.sync_engine, "before_cursor_execute", record_update)
+        try:
+            noop = await setup.insights.update(created)
+            assert updates == []
+            assert noop.updated == created.updated
+
+            created.update_status("reviewed")
+            reviewed = await setup.insights.update(created)
+            assert len(updates) == 1
+            for column in (
+                "coverage",
+                "highlight",
+                "next_step",
+                "findings",
+                "suggested_questions",
+                "metadata",
+            ):
+                assert column not in updates[0]
+
+            updates.clear()
+            same_status = await setup.insights.update(reviewed)
+            assert updates == []
+            assert same_status.updated == reviewed.updated
+
+            reviewed.update_metadata({"flag": True})
+            typed = await setup.insights.update(reviewed)
+            assert len(updates) == 1
+            assert "metadata" in updates[0]
+            assert "findings" not in updates[0]
+            assert typed.metadata["flag"] is True
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", record_update)
 
 
 async def test_update_not_found(setup: Setup) -> None:

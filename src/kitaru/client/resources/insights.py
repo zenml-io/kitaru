@@ -144,7 +144,7 @@ class InsightsResource:
     async def update(
         self, insight_id: uuid.UUID, request: InsightUpdateRequest
     ) -> InsightResponse:
-        """Update an insight's title and description.
+        """Update an insight's report content or review status.
 
         Args:
             insight_id: Id of the insight.
