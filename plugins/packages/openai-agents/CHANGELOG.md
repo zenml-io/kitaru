@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Allow genai-prices 0.2 through 0.4 so the adapter installs alongside PydanticAI 2.68 and later. Newer genai-prices releases carry updated model prices, so the same call can record a different cost after upgrading; compare costs only between sessions recorded with the same genai-prices version.
+
 ## 0.6.0 - 2026-12-10
 
 - Support `ignore_args` on `baseline`-scoped `history` tool policies so replay matches recorded calls without the listed top-level arguments, and include a redacted argument preview in failing `history` miss messages.
