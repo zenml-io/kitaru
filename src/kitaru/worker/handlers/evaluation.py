@@ -14,9 +14,11 @@
 """Evaluator task handler."""
 
 import uuid
+from importlib.metadata import PackageNotFoundError, version
 
 from kitaru.api_models.v1.task import (
     EvaluationTaskDetails,
+    PackagePluginSpec,
     ScriptPluginSpec,
     TaskSpecResponse,
 )
@@ -32,6 +34,21 @@ from kitaru.worker.process import (
 
 class EvaluationHandler:
     """Builds the kitaru.task evaluate process for an evaluator task."""
+
+    @staticmethod
+    def _can_use_installed_evaluator(name: str, plugin: PackagePluginSpec) -> bool:
+        """Check for a built-in backed by the worker's exact evaluator wheel."""
+        # A custom registration can name the same package or entrypoint. Only
+        # the server can register plugins in the reserved kitaru/ namespace.
+        if not name.startswith("kitaru/") or not plugin.entrypoint.startswith(
+            "kitaru_evaluator."
+        ):
+            return False
+        try:
+            installed = version("kitaru-evaluator")
+        except PackageNotFoundError:
+            return False
+        return plugin.requirement == f"kitaru-evaluator=={installed}"
 
     async def prepare(
         self,
@@ -62,6 +79,8 @@ class EvaluationHandler:
             )
             env["KITARU_TASK_PLUGIN_PATH"] = str(path)
             dependencies = parse_inline_dependencies(path)
+        elif self._can_use_installed_evaluator(spec.details.evaluator_name, plugin):
+            dependencies = []
         else:
             dependencies = [plugin.requirement]
         argv = get_python_run_argv("kitaru.task", ["evaluate"], dependencies)

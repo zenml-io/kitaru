@@ -20,8 +20,10 @@ import sys
 import time
 import tomllib
 import uuid
-from datetime import UTC, datetime, timedelta
+from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -412,24 +414,17 @@ def test_get_python_run_argv_with_dependencies() -> None:
     ]
 
 
-CUTOFF = "2026-09-28T12:00:00Z"
-
-
 @pytest.fixture
-def uv_with_package_age_exceptions(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pretend the installed uv accepts package-specific exclude-newer cutoffs."""
-    monkeypatch.setattr(
-        process_module, "_uv_supports_package_age_exceptions", lambda: True
-    )
+def uv_probe(monkeypatch: pytest.MonkeyPatch) -> Iterator[Mock]:
+    """Isolate the cached uv capability probe from the host installation."""
+    probe = Mock(return_value=subprocess.CompletedProcess([], 0))
+    monkeypatch.setattr(process_module.subprocess, "run", probe)
+    process_module._get_uv_cutoff_format.cache_clear()
+    yield probe
+    process_module._get_uv_cutoff_format.cache_clear()
 
 
-@pytest.fixture
-def fixed_cutoff(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Freeze the package-age cutoff at CUTOFF."""
-    monkeypatch.setattr(process_module, "_get_package_age_cutoff", lambda: CUTOFF)
-
-
-@pytest.mark.usefixtures("uv_with_package_age_exceptions", "fixed_cutoff")
+@pytest.mark.usefixtures("uv_probe")
 def test_get_python_run_argv_allows_fresh_pinned_kitaru_plugins() -> None:
     """New Kitaru releases can resolve under the worker's project cutoff."""
     argv = get_python_run_argv(
@@ -445,9 +440,9 @@ def test_get_python_run_argv_allows_fresh_pinned_kitaru_plugins() -> None:
         sys.executable,
         "--prerelease=allow",
         "--exclude-newer-package",
-        f"kitaru={CUTOFF}",
+        "kitaru=0 days",
         "--exclude-newer-package",
-        f"kitaru-langfuse-importer={CUTOFF}",
+        "kitaru-langfuse-importer=0 days",
         "--with",
         "kitaru-langfuse-importer[api]==0.4.0",
         "--with",
@@ -459,8 +454,9 @@ def test_get_python_run_argv_allows_fresh_pinned_kitaru_plugins() -> None:
     ]
 
 
-@pytest.mark.usefixtures("uv_with_package_age_exceptions", "fixed_cutoff")
-def test_get_python_run_argv_allows_all_released_kitaru_packages() -> None:
+def test_get_python_run_argv_allows_all_released_kitaru_packages(
+    uv_probe: Mock,
+) -> None:
     """Every published first-party plugin can bypass a stale project cutoff."""
     inventory = Path(__file__).resolve().parents[2] / "release/release-units.toml"
     units = tomllib.loads(inventory.read_text())["units"]
@@ -469,80 +465,65 @@ def test_get_python_run_argv_allows_all_released_kitaru_packages() -> None:
         if unit["registry"] != "pypi" or not package.startswith("kitaru-"):
             continue
         argv = get_python_run_argv("kitaru.task", ["evaluate"], [f"{package}==1.0.0"])
-        assert f"{package}={CUTOFF}" in argv, package
+        assert f"{package}=0 days" in argv, package
+    uv_probe.assert_called_once()
 
 
 def test_get_python_run_argv_keeps_legacy_uv_compatible(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    uv_probe: Mock, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Older uv versions use the prior argv and warn once about the cutoff."""
-    calls: list[list[str]] = []
-
-    def old_uv_help(
-        command: list[str], **_: object
-    ) -> subprocess.CompletedProcess[str]:
-        calls.append(command)
-        return subprocess.CompletedProcess(command, 0, "--exclude-newer", "")
-
-    monkeypatch.setattr(process_module.subprocess, "run", old_uv_help)
-    process_module._uv_supports_package_age_exceptions.cache_clear()
-    try:
-        with caplog.at_level(logging.WARNING, logger=process_module.__name__):
-            for _ in range(2):
-                argv = get_python_run_argv(
-                    "kitaru.task", ["import"], ["kitaru-langfuse-importer[api]==0.4.0"]
-                )
-                assert argv == [
-                    "uv",
-                    "run",
-                    "--no-project",
-                    "--python",
-                    sys.executable,
-                    "--prerelease=allow",
-                    "--with",
-                    "kitaru-langfuse-importer[api]==0.4.0",
-                    "python",
-                    "-m",
-                    "kitaru.task",
-                    "import",
-                ]
-    finally:
-        process_module._uv_supports_package_age_exceptions.cache_clear()
-    assert calls == [["uv", "run", "--help"]]
-    assert (
-        len([record for record in caplog.records if "upgrade uv" in record.message])
-        == 1
-    )
+    uv_probe.return_value = subprocess.CompletedProcess([], 2)
+    with caplog.at_level(logging.WARNING, logger=process_module.__name__):
+        for _ in range(2):
+            argv = get_python_run_argv(
+                "kitaru.task", ["import"], ["kitaru-langfuse-importer[api]==0.4.0"]
+            )
+            assert argv == [
+                "uv",
+                "run",
+                "--no-project",
+                "--python",
+                sys.executable,
+                "--prerelease=allow",
+                "--with",
+                "kitaru-langfuse-importer[api]==0.4.0",
+                "python",
+                "-m",
+                "kitaru.task",
+                "import",
+            ]
+    assert uv_probe.call_count == 2
+    assert sum("upgrade uv" in record.message for record in caplog.records) == 1
 
 
-@pytest.mark.parametrize("dependency", ["kitaru-custom==1.0.0", "kitaru-custom>=1"])
-def test_get_python_run_argv_keeps_custom_plugins_under_cutoff(
-    dependency: str,
+@pytest.mark.parametrize(
+    "dependency",
+    ["kitaru-custom==1.0.0", "kitaru-custom>=1", "kitaru-evaluator==1.*", "kitaru>=1"],
+)
+def test_get_python_run_argv_keeps_other_requirements_under_cutoff(
+    dependency: str, uv_probe: Mock
 ) -> None:
-    """A custom plugin cannot bypass the worker's package-age cutoff."""
+    """Only exact first-party pins qualify for a package-age exception."""
     argv = get_python_run_argv("kitaru.task", ["import"], [dependency])
     assert "--exclude-newer-package" not in argv
+    uv_probe.assert_not_called()
 
 
-@pytest.mark.usefixtures("uv_with_package_age_exceptions")
-def test_get_python_run_argv_passes_an_absolute_cutoff() -> None:
-    """Relative durations like "0 days" break uv releases before 0.9.17."""
-    argv = get_python_run_argv("kitaru.task", ["evaluate"], ["kitaru==1.0.0"])
-    cutoff = argv[argv.index("--exclude-newer-package") + 1].removeprefix("kitaru=")
-    parsed = datetime.strptime(cutoff, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-    assert abs(datetime.now(UTC) - parsed) < timedelta(minutes=1)
-
-
-@pytest.mark.usefixtures("uv_with_package_age_exceptions")
-def test_get_python_run_argv_reads_the_cutoff_per_call(
-    monkeypatch: pytest.MonkeyPatch,
+def test_get_python_run_argv_refreshes_absolute_cutoffs_for_older_uv(
+    uv_probe: Mock,
 ) -> None:
-    """A long-running worker accepts plugins released after it started."""
-    cutoffs = iter(["2026-09-28T12:00:00Z", "2026-09-29T12:00:00Z"])
-    monkeypatch.setattr(
-        process_module, "_get_package_age_cutoff", lambda: next(cutoffs)
-    )
-    first = get_python_run_argv("kitaru.task", ["evaluate"], ["kitaru==1.0.0"])
-    second = get_python_run_argv("kitaru.task", ["evaluate"], ["kitaru==1.0.0"])
+    """Versions 0.8.4 through 0.9.16 accept timestamps but reject durations."""
+    uv_probe.side_effect = [
+        subprocess.CompletedProcess([], 2),
+        subprocess.CompletedProcess([], 0),
+    ]
+    with patch.object(process_module, "datetime") as clock:
+        clock.now.side_effect = [
+            datetime(2026, 9, 28, 12, tzinfo=UTC),
+            datetime(2026, 9, 29, 12, tzinfo=UTC),
+        ]
+        first = get_python_run_argv("kitaru.task", ["evaluate"], ["kitaru==1.0.0"])
+        second = get_python_run_argv("kitaru.task", ["evaluate"], ["kitaru==1.0.0"])
     assert "kitaru=2026-09-28T12:00:00Z" in first
     assert "kitaru=2026-09-29T12:00:00Z" in second

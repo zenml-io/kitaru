@@ -13,9 +13,12 @@
 #  permissions and limitations under the License.
 """Tests for the Modal ephemeral worker backend."""
 
+import asyncio
 import uuid
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any, NamedTuple
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import SecretStr
@@ -23,6 +26,7 @@ from pydantic import SecretStr
 pytest.importorskip("modal")
 
 import modal
+from modal.exception import NotFoundError
 
 from kitaru import images
 from kitaru.server.adapters.ephemeral_workers.modal import ModalEphemeralWorkers
@@ -49,6 +53,7 @@ class _CallRecorder:
     async def _aio(self, *args: Any, **kwargs: Any) -> Any:
         """Record an asynchronous call and return the configured result."""
         self.calls.append((args, kwargs))
+        await asyncio.sleep(0)
         return self._result
 
     @property
@@ -280,14 +285,59 @@ async def test_start_defaults_to_the_published_worker_image(
     ]
 
 
-async def test_start_reuses_the_client_across_starts(
+async def test_start_reuses_the_client_and_app_across_starts(
     fake_modal: _FakeModal,
 ) -> None:
-    """Open the Modal client once and reuse it for every start."""
+    """Concurrent starts share the lookup but keep their own sandboxes."""
     ephemeral_workers = ModalEphemeralWorkers(_settings())
+    trusted = _spec().model_copy(update={"env": {"SECRET": SecretStr("private")}})
+    untrusted = _spec().model_copy(update={"worker_token": SecretStr("other")})
 
-    await ephemeral_workers.start(_spec())
-    await ephemeral_workers.start(_spec())
+    await asyncio.gather(
+        ephemeral_workers.start(trusted), ephemeral_workers.start(untrusted)
+    )
 
     assert len(fake_modal.from_credentials.calls) == 1
+    assert len(fake_modal.app_lookup.calls) == 1
     assert len(fake_modal.sandbox_create.calls) == 2
+    envs = {
+        kwargs["name"]: kwargs["env"] for _, kwargs in fake_modal.sandbox_create.calls
+    }
+    assert envs[trusted.name]["SECRET"] == "private"
+    assert "SECRET" not in envs[untrusted.name]
+    assert envs[untrusted.name]["KITARU_API_TOKEN"] == "other"
+
+
+async def test_start_retries_a_failed_app_lookup(
+    fake_modal: _FakeModal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed lookup cannot poison later starts or launch a sandbox."""
+    lookup = AsyncMock(side_effect=[RuntimeError("lookup failed"), fake_modal.app])
+    monkeypatch.setattr(modal.App, "lookup", SimpleNamespace(aio=lookup))
+    ephemeral_workers = ModalEphemeralWorkers(_settings())
+
+    with pytest.raises(RuntimeError, match="lookup failed"):
+        await ephemeral_workers.start(_spec())
+    assert not fake_modal.sandbox_create.calls
+    await ephemeral_workers.start(_spec())
+    await ephemeral_workers.start(_spec())
+
+    assert lookup.await_count == 2
+    assert len(fake_modal.sandbox_create.calls) == 2
+
+
+async def test_start_refreshes_a_missing_app_on_the_next_job(
+    fake_modal: _FakeModal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing app invalidates the lookup without retrying sandbox creation."""
+    create = AsyncMock(side_effect=[NotFoundError("missing app"), None])
+    monkeypatch.setattr(modal.Sandbox, "create", SimpleNamespace(aio=create))
+    ephemeral_workers = ModalEphemeralWorkers(_settings())
+
+    with pytest.raises(NotFoundError):
+        await ephemeral_workers.start(_spec())
+    create.assert_awaited_once()
+    await ephemeral_workers.start(_spec())
+
+    assert len(fake_modal.app_lookup.calls) == 2
+    assert create.await_count == 2

@@ -17,7 +17,7 @@ import hashlib
 import json
 import sys
 import uuid
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import pytest
@@ -35,6 +35,7 @@ from kitaru.api_models.v1.task import (
     AnalysisTaskDetails,
     ApiImportSourceSpec,
     BlobImportSourceSpec,
+    EvaluationTaskDetails,
     PackagePluginSpec,
     ScriptPluginSpec,
     TaskKind,
@@ -212,6 +213,89 @@ async def test_evaluation_handler_package_plugin_skips_materialization(
         "kitaru.task",
         "evaluate",
     ]
+
+
+_COST = "kitaru_evaluator.basic:cost"
+_PIN = "kitaru-evaluator==1.0"
+
+
+@pytest.mark.parametrize(
+    ("name", "entrypoint", "requirement", "installed", "direct"),
+    [
+        ("kitaru/cost", _COST, _PIN, "1.0", True),
+        ("kitaru/cost", _COST, _PIN, None, False),
+        ("kitaru/cost", _COST, _PIN, "1.0+dev", False),
+        ("kitaru/cost", _COST, _PIN, "2.0", False),
+        ("custom", _COST, _PIN, "1.0", False),
+        ("kitaru/cost", "custom:cost", _PIN, "1.0", False),
+        ("kitaru/cost", _COST, "custom==1.0", "1.0", False),
+        ("kitaru/cost", _COST, "kitaru-evaluator[extra]==1.0", "1.0", False),
+        ("kitaru/cost", _COST, "kitaru-evaluator>=1.0", "1.0", False),
+        ("kitaru/cost", _COST, "kitaru-evaluator==1.*", "1.0", False),
+        ("kitaru/cost", _COST, _PIN + "; python_version >= '3'", "1.0", False),
+    ],
+)
+async def test_evaluation_handler_only_reuses_the_exact_builtin(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    entrypoint: str,
+    requirement: str,
+    installed: str | None,
+    direct: bool,
+) -> None:
+    """Only a matching, preinstalled built-in can skip uv."""
+
+    def installed_version(package: str) -> str:
+        if installed is None:
+            raise PackageNotFoundError(package)
+        return installed
+
+    monkeypatch.setattr("kitaru.worker.handlers.evaluation.version", installed_version)
+    task_id = uuid.uuid4()
+    plugin = PackagePluginSpec(entrypoint=entrypoint, requirement=requirement)
+    spec = make_evaluator_spec(task_id, plugin=plugin)
+    assert isinstance(spec.details, EvaluationTaskDetails)
+    spec.details.evaluator_name = name
+    ctx = _ctx(tmp_path, FakeKitaruAPIClient())
+
+    process = await EvaluationHandler().prepare(ctx, task_id, spec, "task-token")
+
+    if direct:
+        assert process.command == [sys.executable, "-m", "kitaru.task", "evaluate"]
+    else:
+        assert process.command[:2] == ["uv", "run"]
+        assert process.command[-6:] == [
+            "--with",
+            requirement,
+            "python",
+            "-m",
+            "kitaru.task",
+            "evaluate",
+        ]
+
+
+async def test_evaluation_script_keeps_its_inline_evaluator_dependency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An inline pin does not turn a script into a built-in evaluator."""
+    monkeypatch.setattr("kitaru.worker.handlers.evaluation.version", lambda _: "1.0")
+    content = b"# /// script\n# dependencies = ['kitaru-evaluator==1.0']\n# ///\n"
+    blob_id = uuid.uuid4()
+    client = FakeKitaruAPIClient()
+    client.blobs.content[blob_id] = content
+    plugin = ScriptPluginSpec(
+        entrypoint="evaluate", blob_id=blob_id, sha256=_digest(content)
+    )
+    task_id = uuid.uuid4()
+    spec = make_evaluator_spec(task_id, plugin=plugin)
+
+    process = await EvaluationHandler().prepare(
+        _ctx(tmp_path, client), task_id, spec, "token"
+    )
+
+    assert process.command[:2] == ["uv", "run"]
+    assert "kitaru-evaluator==1.0" in process.command
 
 
 async def test_evaluation_handler_reuses_cached_plugin(tmp_path: Path) -> None:

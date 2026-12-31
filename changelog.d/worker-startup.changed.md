@@ -1,0 +1,1 @@
+- Release worker images include the built-in evaluators, so workers can skip uv when the installed version matches the requested pin. Workers use stable package-age exceptions for pinned Kitaru packages on uv 0.9.17 or newer. The server reuses the Modal app across sandbox launches.
