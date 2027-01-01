@@ -16,7 +16,7 @@ Never hand-write a migration from scratch. Generate it against the schema state 
 
 1. Create a separate baseline worktree from current `origin/develop` under the repository's `.worktrees/` directory. Keep the active feature checkout on its branch.
 2. From the baseline worktree, migrate a uniquely named disposable database to its head revision. Do not reuse another task's database.
-3. From the feature checkout, point Alembic at that same disposable database and run `alembic revision --autogenerate -m "<short name>"`. The database must still contain the baseline schema when autogenerate compares it with the feature branch's ORM metadata.
+3. From the feature checkout, point Alembic at that same disposable database and run `alembic revision --autogenerate --rev-id "<next_id>" -m "<short name>"`, replacing the placeholders. The database must still contain the baseline schema when autogenerate compares it with the feature branch's ORM metadata.
 4. Review and modify the generated script as needed for backfills or operations autogenerate cannot detect. Validate it with the migration checks.
 5. Remove the baseline worktree and drop only the disposable database created for this task.
 

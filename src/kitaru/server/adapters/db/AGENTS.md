@@ -2,7 +2,7 @@
 
 This file covers repository, ORM, and transaction mechanics.
 
-- ORM classes live one module per resource under `orm/`, extend `Base` plus `UUIDPrimaryKeyMixin` and `TimestampMixin`, and are exported from `orm/__init__.py`.
+- ORM classes live one module per resource under `orm/`, extend `Base`, use `UUIDPrimaryKeyMixin` for UUID primary keys and `TimestampMixin` for resources with both creation and update timestamps, and are exported from `orm/__init__.py`.
 - Columns are declared with `Mapped[...]` annotations. Use a bare annotation when the column needs no arguments and `mapped_column(...)` only when it does. Nullability follows the annotation (`Mapped[str | None]` is nullable).
 - ORM classes are named with an `ORM` suffix (`AccountORM`, `SecretORM`). Never use a `Schema` or `Table` suffix. "Schema" refers to API models in the FastAPI ecosystem and to the database schema in the DDL sense, so it stays out of class and module names here.
 - Table names are singular (`__tablename__ = "agent"`, not `"agents"`).

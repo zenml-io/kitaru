@@ -8,7 +8,7 @@ Kitaru documentation is split across three surfaces:
 
 - **Hand-written docs** (concepts, guides, adapters, getting-started, etc.) live in **GitBook** at **`docs.zenml.io/kitaru`**, sourced from **`docs/book/`** (GitBook Git Sync, plain Markdown). Edit those `.md` files directly.
 - **Generated SDK reference** is served by **this FumaDocs app** at **`sdkdocs.kitaru.ai`** (mirrors `sdkdocs.zenml.io`).
-- **`kitaru.ai/docs/*`** redirects to those two surfaces (`docs/worker/redirect.mjs` + `wrangler.redirect.toml`, worker `kitaru-site`).
+- **`kitaru.ai/docs/*`** redirects to GitBook, the SDK reference, or the changelog (`docs/worker/redirect.mjs` + `wrangler.redirect.toml`, worker `kitaru-site`).
 
 **This app is reference-only** — its content is the generated `content/docs/reference/python/` and `content/docs/cli/` plus a landing `index.mdx`. Do not add hand-written pages here; those belong in `docs/book/` (GitBook).
 
@@ -29,7 +29,7 @@ It lives entirely within `docs/` and has no dependency on the root repo's Python
 
 ## Deploying sdkdocs.kitaru.ai
 
-**Automatic path:** the `SDK Reference Docs` workflow (`.github/workflows/docs.yml`) regenerates the SDK reference via `scripts/generate_sdk_docs.py` (the v2 generator: a `PUBLIC_API` allowlist over `kitaru.client` and `kitaru.task`), builds the static export, and tests the redirect worker.
+**Automatic path:** the `SDK Reference Docs` workflow (`.github/workflows/docs.yml`) regenerates the SDK reference via `scripts/generate_sdk_docs.py` (the v2 generator: the `PUBLIC_API` allowlist, which also includes public API models and JSON Pointer utilities), builds the static export, and tests the redirect worker.
 
 Deployment is limited to:
 
@@ -45,7 +45,7 @@ PRs build and test only; they do not deploy or create preview Workers. The workf
 npx wrangler deploy --config wrangler.redirect.toml   # kitaru.ai/docs redirect worker
 ```
 
-The redirect worker (`wrangler.redirect.toml`) has no build output and only changes when redirect rules in `docs/worker/redirect.mjs` change.
+The redirect worker (`wrangler.redirect.toml`) has no build output. Behavior lives in `docs/worker/redirect.mjs` and `docs/worker/docs-routing.mjs`, including the installer routes and legacy marketing redirects. Production deploys redeploy it alongside the SDK reference.
 
 ## Key Rules
 
@@ -78,7 +78,7 @@ These are registered globally in `mdx-components.tsx`:
 - `<Steps>` / `<Step>` — numbered procedure walkthroughs
 - `<Cards>` / `<Card>` — linking to related pages
 - `<Accordions>` / `<Accordion>` — collapsible FAQ items
-- `<PyFunction>`, `<PyAttribute>`, `<PySourceCode>`, `<PyFunctionReturn>` — Python SDK reference components (from `fumadocs-python/components`, used in generated pages only)
+- `<PyFunction>`, `<PyAttribute>`, `<PySourceCode>`, `<PyFunctionReturn>` — Python SDK reference components (used in generated pages only; `PySourceCode` is overridden by `components/py-source-code.tsx`)
 
 ## Development
 
@@ -87,7 +87,7 @@ These are registered globally in `mdx-components.tsx`:
 just docs           # Start dev server at localhost:3000
 just docs-build     # Full static build
 just docs-lint      # Biome lint + format check
-just docs-validate  # Validate the static export as served under /docs
+pnpm --dir docs run start # Serve the built export at the domain root
 
 # Or from docs/:
 pnpm run dev        # Dev server
@@ -97,7 +97,7 @@ pnpm run lint       # Biome lint + format check
 pnpm run format     # Biome format
 ```
 
-The `SDK Reference Docs` workflow runs `pnpm run lint` on every PR that touches `docs/`, and root `just check` does not cover it, so run `just docs-lint` before pushing. `pnpm exec biome check --write` applies the safe fixes (formatting, import order). Rule exceptions live in `biome.jsonc` with a comment explaining each one.
+The `SDK Reference Docs` workflow runs `pnpm run lint` on non-draft PRs that touch `docs/`, and root `just check` does not cover it, so run `just docs-lint` before pushing. `pnpm exec biome check --write` applies the safe fixes (formatting, import order). Rule exceptions live in `biome.jsonc` with a comment explaining each one.
 
 **Important:** Generated content (the local/reference changelog page and SDK reference) is gitignored. On a fresh clone, run `uv sync --extra cli` (the CLI generator runs `kitaru schema` in-process), `pnpm install` in `docs/`, then `uv pip install ./docs/node_modules/fumadocs-python`, then `just generate-docs` to materialize the reference before `just docs` shows the full sidebar.
 
@@ -108,7 +108,7 @@ The `SDK Reference Docs` workflow runs `pnpm run lint` on every PR that touches 
 | `content/docs/index.mdx`, `content/docs/meta.json` | Python/docs developers (reference-site landing + top-level navigation) |
 | `content/docs/changelog.mdx`, `content/docs/reference/**` | Generation scripts — do not hand-edit or commit generated output |
 | `app/`, `components/`, `lib/` | Designer / frontend (layout, theme, routes, metadata) |
-| `global.css` | Designer (branding) |
+| `app/global.css` | Designer (branding) |
 | `mdx-components.tsx` | Shared (component registration) |
 
 ## Cross-surface docs guidance
@@ -125,7 +125,7 @@ These rules apply to Kitaru documentation on any surface (GitBook `docs/book/`, 
 ### Accuracy rules for what we describe
 
 - Treat `KITARU_*` environment variables as the public configuration surface in docs and examples. Mention `ZENML_*` only as a compatibility note when needed.
-- Agent-facing CLI docs should describe the version-1 structured contract: success documents include `schema_version`, `command`, `ok`, `warnings`, `links`, and `next_actions`, plus `item` or `items`, `count`, and `page`; streaming commands emit JSONL events.
+- Agent-facing CLI docs should describe the version-1 structured contract: success documents include `schema_version`, `command`, `ok`, `warnings`, `links`, and `next_actions`, plus either `item` or the list fields `items`, `count`, and `page`; streaming commands emit JSONL events.
 - Login docs/guidance should treat `kitaru login SERVER` as managed or self-hosted login and `kitaru login --local` as provisioning or reusing the CLI-owned Docker or Podman Compose deployment. The local deployment defaults to `http://localhost:8000`; `--port` takes precedence over `KITARU_LOCAL_PORT`, and the selected port persists with the deployment.
 - Treat `src/kitaru/cli/app.py`, the offline `kitaru schema` output, and the generated OpenAPI document as the command and API authorities. Do not document v1 runtime commands such as `kitaru init`, `kitaru stack`, `kitaru model`, or `kitaru executions` unless they are reintroduced in v2 source and tests.
 - Native MCP documentation must match `tests/mcp/snapshots/metrics.json` and `src/kitaru/mcp/registry.py`. Do not copy tool counts into prose; run `just mcp-schema-check` and describe the tools present in the current snapshot. The native v2 MCP server does not expose stack or model-alias management.

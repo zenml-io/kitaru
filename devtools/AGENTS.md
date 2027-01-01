@@ -23,7 +23,7 @@ Everything is deterministic. The same seed and flags produce the same sessions, 
 | `check_mastra_processor_decisions.py` | Prove Mastra decision recording and replay on a local worker |
 | `check_typescript_evaluators.py` | Check the TypeScript evaluator bridge through a disposable worker stack |
 | `check_importer_sdks.py` | Smoke-test trace importer SDKs against local MLflow/Phoenix servers and live or stub cloud APIs |
-| `publish.sh` | Build and push dev images and chart, create a ZenML Pro workspace |
+| `publish.sh` | Build and push dev images and chart; create a ZenML Pro workspace only with `--deploy` |
 
 Requires `uv sync --extra server` and Docker for Postgres. Add `--extra cli` when you shell out to `kitaru`. `check_importer_sdks.py` runs from the plugins workspace instead (`uv run --project plugins --no-sync python devtools/check_importer_sdks.py`), uses Docker for Arize Phoenix and `uvx` for MLflow, and uses live read-only cloud probes when `LANGFUSE_*`, `LOGFIRE_READ_TOKEN`, `BRAINTRUST_API_KEY` + `BRAINTRUST_PROJECT_ID`, or `LANGSMITH_API_KEY` are set (pass `--require-live` to forbid local stub fallbacks).
 
@@ -31,7 +31,7 @@ The `.mjs` agent scripts are type-checked against the built packages by `devtool
 
 ## Isolate your stack
 
-`devtools/.run/server.json` holds exactly one server record. A second `stack.py up` overwrites it, and `stack.py down` and `status` then target the wrong server. Another agent or a background session may already own it.
+`devtools/.run/server.json` holds exactly one server record. A second local `stack.py up` reuses a live recorded server and can replace a stale record. `stack.py up --docker` does not write this file. Another agent or a background session may already own it.
 
 Always pass an explicit `--db-name` that no one else would pick. Never assume the recorded stack is yours: check `stack.py status` and `git worktree list` before acting on it.
 
@@ -79,7 +79,7 @@ uv run kitaru session import traces.jsonl --importer 'dummy-jsonl@1' --agent 'du
 
 `traces.py --malformed N` caps at the number of canned broken lines. Asking for more is clamped, not an error.
 
-`dbstats.py --db-name` defaults to the running stack's database. `dbstats.py enable` restarts the Postgres container to preload `pg_stat_statements`, which interrupts every other stack on that container.
+`dbstats.py --db-name` defaults to the running stack's database. If `pg_stat_statements` is not already preloaded, `dbstats.py enable` restarts the Postgres container and interrupts every other stack on it.
 
 ## Injecting failures
 

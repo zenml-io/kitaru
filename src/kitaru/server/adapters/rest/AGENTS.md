@@ -3,7 +3,7 @@
 - One router module per resource under `routers/`, registered in `server/api/app.py` with a `/api/v1/<resource>` prefix and matching tag.
 - Status codes: 201 for create, 200 for read and update.
 - The update body carries only the mutable fields.
-- PATCH always flows through `<x>_update_to_command` on `set_fields`, even for one-field bodies, so an absent field and an explicit null stay distinguishable.
+- PATCH always flows through `<x>_update_to_command` with `model_dump(exclude_unset=True)`, even for one-field bodies, so an absent field and an explicit null stay distinguishable.
 - Routes pass the `actor` from their `authorize` dependency to the service as `actor=actor`.
 - Domain errors map to responses in the app-level exception handlers (404 for `NotFoundError`, 409 for `ConflictError`, 422 for `ValidationError`). Routers never catch domain errors and never raise `HTTPException` for them.
 - One mapping module per resource under `mapping/`. Response functions construct DTOs explicitly field by field and assert timestamps are not `None`; `just python-standards-check` (KIT007) rejects `from_attributes`.
