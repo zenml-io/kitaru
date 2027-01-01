@@ -20,7 +20,7 @@ Do **not** put hand-written docs in `docs/content/docs/` — that is the referen
 
 ## Links
 
-- **Within this space:** relative `.md` paths — `../concepts/checkpoints.md`. Section index → `../concepts/README.md`.
+- **Within this space:** relative `.md` paths — `../concepts/agents-and-sessions.md`. Section index → `../concepts/README.md`.
 - Link other pages without an anchor; same-file anchors (`#section`) are fine. GitBook's Git Sync rewrites cross-file anchors into broken URLs.
 - **SDK / CLI reference:** `https://sdkdocs.kitaru.ai` — the separate reference site, not part of this GitBook space.
 - **Other ZenML docs:** absolute `https://docs.zenml.io/...`.
@@ -39,7 +39,7 @@ Diagrams are **static PNG images hosted on Cloudflare R2** and referenced as:
 <figure><img src="https://assets.kitaru.ai/docs/diagrams/<slug>.png" alt="..."><figcaption></figcaption></figure>
 ```
 
-The visual source of truth is the React components in `docs/components/diagrams.tsx`. Updating or adding a diagram is a deliberate render-and-upload step (render the component to PNG, then `wrangler r2 object put` into the `kitaru-assets` bucket under `docs/diagrams/`). The one-off render harness used during the migration was removed after the initial render; recover it from git history (`docs/scripts/render-diagrams.mjs`) if you need to regenerate.
+The visual source of truth is the React components in `docs/components/diagrams.tsx`. Updating or adding a diagram is a deliberate render-and-upload step (render the component to PNG, then `wrangler r2 object put` into the `kitaru-assets` bucket under `docs/diagrams/`).
 
 ## Style
 

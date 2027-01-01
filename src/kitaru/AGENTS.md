@@ -4,7 +4,7 @@ The import-linter contract covers five shared/runtime parts. `client` and `serve
 
 - `analytics/`: Async analytics client and event source tracking.
 - `api_models/`: Versioned request and response DTOs shared by server and SDK.
-- `transport.py`: Retrying HTTP transport shared by every outbound client.
+- `transport.py`: Retrying HTTP transport shared by the SDK and control-plane client.
 - `client/`: Async SDK making REST calls.
 - `server/`: FastAPI server in layers (API, application, domain, infrastructure adapters).
 
@@ -12,7 +12,7 @@ The package also has four first-class delivery surfaces outside that five-part c
 
 - `cli/`: Optional Cyclopts CLI and structured output rendering.
 - `mcp/`: Optional native MCP server and capability-filtered tool registry.
-- `task/`: Importer and evaluator task subprocess entrypoints.
+- `task/`: Analyzer, evaluator, and importer task subprocess entrypoints.
 - `worker/`: Worker lifecycle, task dispatch, and task handlers.
 
 Module naming: modules that define per-entity types are singular (`domain/order.py`, `orm/order.py`, `application/models/order.py`, `api_models/v1/order.py`). Routers and client resources are named after the URL segment they serve (`/api/v1/orders` → `orders.py`), and mapping modules follow their router.
@@ -33,4 +33,4 @@ Adding a new persistent public API resource named `Order` touches these places. 
 10. `api_models/v1/order.py`: request, list params, and response DTOs.
 11. `client/resources/orders.py`: SDK resource, registered in `client/api_client.py`.
 12. Regenerate `openapi/openapi.json` via `scripts/generate_openapi.py`, then the generated TypeScript types via `pnpm run generate`.
-13. Tests for all surfaces listed in `tests/AGENTS.md`, plus a fake repository in `tests/conftest.py`.
+13. Tests for all surfaces listed in `tests/AGENTS.md`, plus a fake repository in `tests/kitaru_test_support/`.

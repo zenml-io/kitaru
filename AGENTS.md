@@ -1,6 +1,6 @@
 # Repository Guidelines
 
-Kitaru is a mixed Python + docs repo. It produces the Python package (SDK and server) and the SDK reference docs app. The public marketing site and `kitaru.ai` runtime live in the sibling `zenml-io-v2` repository, not here.
+Kitaru contains the Python SDK and server, Python plugins, TypeScript packages, and the SDK reference docs app. The public marketing site lives in the sibling `zenml-io-v2` repository; this repo owns the `kitaru.ai` redirects and installer routes.
 
 Positioning surfaces (README, docs leads, PyPI description) lead with insights, in the Kitaru product page's four steps: bring your traces, get insights across every session, turn findings into checks, and replay a fix before it ships. Replay is how a fix gets tested, not the headline.
 
@@ -10,6 +10,8 @@ Positioning surfaces (README, docs leads, PyPI description) lead with insights, 
 - `src/kitaru/api_models/`: versioned request/response DTOs shared by server and SDK
 - `src/kitaru/client/`: async SDK making REST calls
 - `src/kitaru/server/`: FastAPI server (API, application, domain, adapters layers)
+- `plugins/`: Python plugin workspace; see `plugins/AGENTS.md`
+- `packages/`: TypeScript SDK and adapters
 - `tests/`: pytest suite; see `tests/AGENTS.md` when working there
 - `examples/`: runnable SDK examples, grouped as `python/` and `typescript/`
 - `docs/book/`: hand-written GitBook docs; see `docs/book/AGENTS.md`
@@ -44,7 +46,7 @@ Use `uv` for Python dependency management and `just` for the normal command stac
 - Test parallelism: Run pytest serially (`just test`) or with at most `-n 4`; never `-n auto`. Measured on an 18-core laptop, `-n auto` finished `tests/server` only about 20% sooner than serial while using about 8x the CPU, and several agent sessions often test at once. Both `pyproject.toml` and `plugins/pyproject.toml` cap pytest-xdist at 4 workers via `--maxprocesses=4`.
 - `just build`: build wheel and sdist locally
 
-During iteration, format changed files and run tests for the changed behavior. `just fix` rewrites Python files and workflow YAML across the checkout; prefer file-scoped formatters for narrow changes and review incidental edits after a full fix.
+During iteration, format changed files and run tests for the changed behavior. `just fix` rewrites Python files, workflow YAML, and Markdown across the checkout; prefer file-scoped formatters for narrow changes and review incidental edits after a full fix.
 
 Before handing off a code PR, run `just check` and the relevant test suites. Run the full core suite for shared core behavior or changes spanning several core modules; plugin changes follow `plugins/AGENTS.md`. Documentation-only changes need relevant documentation checks, not the product test suite. Repeat successful checks only when subsequent edits affect them, failures occur, or unresolved evidence warrants it.
 
@@ -95,7 +97,7 @@ The quickstart example lives in `examples/python/pydantic_ai_ticket_resolver/`. 
 
 ## Git, Commits, and PRs
 
-- Default branch is `develop`; PRs normally target `develop`. During the v2 migration, v2 feature work may target its explicitly named integration branch.
+- Default branch is `develop`; PRs normally target `develop`.
 - `main` tracks the latest released version only; do not push directly.
 - Use short, imperative commit subjects such as `Add ...` or `Update ...`.
 - Keep commit titles concise, around 50 characters when practical.

@@ -14,6 +14,8 @@ src/kitaru/           # Python package (src layout) — see src/kitaru/AGENTS.md
   api_models/         # Versioned request/response DTOs shared by server and SDK
   client/             # Async SDK making REST calls
   server/             # FastAPI server (API, application, domain, adapters layers)
+plugins/              # Python plugin workspace — see plugins/AGENTS.md
+packages/             # TypeScript SDK and adapters
 tests/                # pytest tests — see tests/AGENTS.md
 examples/             # Runnable SDK examples: python/ (adapter examples) and typescript/ (SDK + adapter examples)
 docs/                 # Three docs surfaces — see "Documentation surfaces" below
@@ -69,7 +71,7 @@ This project uses [just](https://github.com/casey/just) as a command stack. Run 
 | Command | What it does | When to run |
 |---|---|---|
 | **`just check`** | Runs root and plugin lint/types, import and schema contracts, example coverage, formatting, and repository checks | Before handing off a code PR |
-| **`just fix`** | Auto-fixes formatting, lint issues, and yaml | When `just check` reports fixable issues — handles most linting problems automatically |
+| **`just fix`** | Auto-fixes Python formatting and lint, workflow YAML, and Markdown wrapping | When `just check` reports fixable issues — handles most linting problems automatically |
 | **`just test`** | Runs the full pytest suite | After code changes and before committing/pushing |
 
 **Typical loop:** write code → `just fix` (auto-fix what it can) → `just check` (verify everything passes) → `just test` (make sure nothing is broken) → commit.
@@ -87,7 +89,7 @@ When working with Python, invoke the relevant /astral:<skill> for uv, ty, and ru
 
 ## Architecture
 
-The server follows a layered architecture (API, application, domain, infrastructure adapters). The client SDK and server never import each other and both sit on the shared `api_models` package. The binding conventions, including the new-resource checklist, live in scoped `AGENTS.md` files: `src/kitaru/AGENTS.md`, the per-layer files under `src/kitaru/server/`, `src/kitaru/api_models/AGENTS.md`, `src/kitaru/client/AGENTS.md`, and `tests/AGENTS.md`.
+The server follows a layered architecture (API, application, domain, infrastructure adapters). The client SDK and server never import each other and both sit on shared `api_models`, `analytics`, and `transport`. The binding conventions, including the new-resource checklist, live in scoped `AGENTS.md` files: `src/kitaru/AGENTS.md`, the per-layer files under `src/kitaru/server/`, `src/kitaru/api_models/AGENTS.md`, `src/kitaru/client/AGENTS.md`, and `tests/AGENTS.md`.
 
 For adapter, importer, specialized UI API, docs, CI, and release work, load the matching Kitaru repo skill under `.claude/skills/`. The same logical skills live under `.agents/skills/` for Codex; keep host-neutral guidance synchronized and diverge only for a documented host-specific reason.
 
